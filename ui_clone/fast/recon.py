@@ -277,9 +277,10 @@ def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str
     ]
     if not picked:
         return []
+    scroll_to_offset(browser, 0)
     selectors = json.dumps([s["selector"] for s in picked])
     script = (
-        "(() => { scrollTo(0, 0); const sels = " + selectors + "; return sels.map((sel) => {"
+        "(() => { const sels = " + selectors + "; return sels.map((sel) => {"
         " let el = null; try { el = document.querySelector(sel); } catch (_) {}"
         " if (!el) return { selector: sel, found: false };"
         " const r = el.getBoundingClientRect(); let fixed = false;"
@@ -354,15 +355,38 @@ def detect_reference_variants(browser: AgentBrowser, out_dir: Path, settle_ms: i
     }
 
 
+def page_scroll_height(browser: AgentBrowser) -> int:
+    """Return the reachable page height, including element-backed Lenis roots."""
+    result = browser.eval_json(
+        "(() => { const nativeHeight = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);"
+        " const l = window.lenis; const limit = Number(l && l.limit);"
+        " const custom = !!(l && l.options && l.options.wrapper && l.options.wrapper !== window);"
+        " return { height: custom && Number.isFinite(limit) ? Math.ceil(limit + innerHeight) : nativeHeight,"
+        "   custom }; })()"
+    )
+    if isinstance(result, dict):
+        return max(0, int(result.get("height") or 0))
+    return max(0, int(result or 0))
+
+
+def scroll_to_offset(browser: AgentBrowser, offset: int) -> None:
+    """Move native or Lenis scrolling to an exact offset without easing drift."""
+    browser.eval_json(
+        "(() => { const y = " + str(max(0, offset)) + "; const l = window.lenis;"
+        " if (l && typeof l.scrollTo === 'function') { l.scrollTo(y, { immediate: true, force: true }); return true; }"
+        " window.scrollTo(0, y); return true; })()"
+    )
+
+
 def settle_scroll(browser: AgentBrowser, viewport_height: int) -> None:
     """Scroll top -> bottom in viewport-height steps, then back to top, to
     trigger lazy content before the page-level probes run."""
-    doc_height = browser.eval_json("(() => document.documentElement.scrollHeight)()")
+    doc_height = page_scroll_height(browser)
     steps = max(1, int(doc_height // viewport_height) + 1)
-    for _ in range(steps):
-        browser.scroll("down", viewport_height)
+    for step in range(1, steps + 1):
+        scroll_to_offset(browser, min(step * viewport_height, doc_height))
         browser.wait_ms(150)
-    browser.eval_json("(() => { window.scrollTo(0, 0); return true; })()")
+    scroll_to_offset(browser, 0)
     browser.wait_ms(150)
 
 
@@ -386,7 +410,10 @@ def detect_clipped_content(browser: AgentBrowser) -> list[dict[str, Any]]:
         "   const sib = [...(e.parentElement ? e.parentElement.children : [])].filter((c) => c.tagName === e.tagName);"
         "   if (sib.length > 1) p += ':nth-of-type(' + (sib.indexOf(e) + 1) + ')'; parts.unshift(p); }"
         "   return 'body > ' + parts.join(' > '); };"
+        " const l = window.lenis; const scrollRoot = l && l.options && l.options.wrapper;"
+        " const scrollContent = l && l.options && l.options.content;"
         " for (const el of [...document.querySelectorAll('body *')].slice(0, 4000)) {"
+        "   if (el === scrollRoot || el === scrollContent) continue;"
         "   const cs = getComputedStyle(el); if (!/clip|hidden/.test(cs.overflowY)) continue;"
         "   const r = el.getBoundingClientRect(); if (r.height < vh) continue;"
         "   let bottom = r.top; for (const c of el.children) bottom = Math.max(bottom, c.getBoundingClientRect().bottom);"
@@ -562,30 +589,33 @@ def _run_recon_with_browser(
         step_name = f"tokens-sweep-{width}"
         try:
             browser.set_viewport(width, DEFAULT_VIEWPORT_HEIGHT)
-            browser.wait_ms(300)
+            # Responsive runtimes often cache viewport-dependent scroll limits
+            # during boot. Reload after resizing so Lenis/ScrollTrigger and the
+            # CSS layout agree before measuring the reachable height.
+            browser.reload()
+            browser.wait_ms(max(300, int(manifest.get("introSettleMs") or 0)))
             tokens = browser.eval_json("(() => tokensProbe())()")
             tokens_by_width[width] = tokens
             tokens_path = out_dir / f"tokens-{width}.json"
             tokens_path.write_text(json.dumps(tokens, indent=2), encoding="utf-8")
             manifest["artifacts"][f"tokens-{width}"] = str(tokens_path)
 
-            doc_height = int(browser.eval_json("(() => document.documentElement.scrollHeight)()") or 0)
+            doc_height = page_scroll_height(browser)
             manifest["docHeightByWidth"][str(width)] = doc_height
             width_sweep_dir = sweep_dir / str(width)
             width_sweep_dir.mkdir(parents=True, exist_ok=True)
             offsets: list[int] = []
             offset = 0
             index = 0
-            browser.eval_json("(() => { window.scrollTo(0, 0); return true; })()")
             while True:
+                scroll_to_offset(browser, offset)
+                browser.wait_ms(100)
                 slice_path = width_sweep_dir / f"slice-{index:03d}.png"
                 browser.screenshot(slice_path)
                 offsets.append(offset)
                 index += 1
                 if offset + DEFAULT_VIEWPORT_HEIGHT >= doc_height or index > 60:
                     break
-                browser.scroll("down", DEFAULT_VIEWPORT_HEIGHT)
-                browser.wait_ms(150)
                 offset += DEFAULT_VIEWPORT_HEIGHT
             manifest["artifacts"][f"sweep-{width}"] = {"dir": str(width_sweep_dir), "offsets": offsets, "docHeight": doc_height}
             steps.append(StepResult(step_name, True, detail={"sliceCount": index}))

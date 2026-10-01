@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fast recon and QA now measure and scroll element-backed Lenis pages through
+  the active Lenis instance, exclude its wrapper/content pair from clipping
+  warnings, and reload after each viewport change so responsive scroll limits
+  cannot leak across widths.
+- Component extraction now resolves a compatible Bash and an explicit Python
+  interpreter (preferring the checkout virtual environment), so macOS system
+  Bash and missing `python` aliases no longer break the default clone flow.
+
 ### Added
 
 - `python -m ui_clone.teardown <ref-dir> [--out PATH]` (also `ui-clone

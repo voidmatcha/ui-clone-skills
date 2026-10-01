@@ -20,6 +20,36 @@ from PIL import Image
 
 from ui_clone.fast import qa
 
+
+def test_scroll_to_uses_lenis_when_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    scripts: list[str] = []
+
+    def record_scroll(_session: str, script: str) -> str:
+        scripts.append(script)
+        return "0"
+
+    monkeypatch.setattr(qa, "_eval_text", record_scroll)
+
+    qa._scroll_to("page", 900)
+
+    assert "window.lenis.scrollTo" in scripts[0]
+    assert "immediate: true" in scripts[0]
+    assert "window.scrollTo(0, y)" in scripts[0]
+
+
+def test_doc_height_includes_lenis_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    scripts: list[str] = []
+
+    def record_height(_session: str, script: str) -> str:
+        scripts.append(script)
+        return "17504"
+
+    monkeypatch.setattr(qa, "_eval_text", record_height)
+
+    assert qa._doc_height("page") == 17504
+    assert "l.limit + innerHeight" in scripts[0]
+    assert "l.options.wrapper !== window" in scripts[0]
+
 # --------------------------------------------------------------------------
 # mask painting / GPU rect projection
 # --------------------------------------------------------------------------

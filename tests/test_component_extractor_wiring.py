@@ -17,6 +17,13 @@ def test_component_extractor_uses_canonical_measured_producers() -> None:
     ):
         assert f'$VD/{producer}' in text
     assert 'scripts/extract/extract-asset-metadata.sh' in text
-    assert text.index('bash "$ASSET_METADATA"') < text.index('bash "$VD/extract-dom.sh"')
+    assert '[ -x "$PROJECT_ROOT/.venv/bin/python" ]' in text
+    assert 'export PYTHON_BIN' in text
+    assert 'from ui_clone.shell import bash_bin' in text
+    assert 'PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}"' in text
+    assert text.index('"$BASH_BIN" "$ASSET_METADATA"') < text.index(
+        '"$BASH_BIN" "$VD/extract-dom.sh"'
+    )
+    assert 'bash "$ASSET_METADATA"' not in text
     assert 'agent-browser --session "$SESSION"' in text
     assert "trap cleanup EXIT INT TERM" in text

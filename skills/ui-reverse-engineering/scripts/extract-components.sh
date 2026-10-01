@@ -41,6 +41,17 @@ command -v agent-browser >/dev/null 2>&1 || {
   echo "extract-components: agent-browser not found" >&2
   exit 2
 }
+if [ -z "${PYTHON_BIN:-}" ]; then
+  if [ -x "$PROJECT_ROOT/.venv/bin/python" ]; then
+    PYTHON_BIN="$PROJECT_ROOT/.venv/bin/python"
+  elif command -v python >/dev/null 2>&1; then
+    PYTHON_BIN="$(command -v python)"
+  else
+    PYTHON_BIN="$(command -v python3)"
+  fi
+fi
+export PYTHON_BIN
+BASH_BIN="${UI_CLONE_BASH_BIN:-$(PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BIN" -c 'from ui_clone.shell import bash_bin; print(bash_bin())')}"
 
 cleanup() {
   agent-browser --session "$SESSION" close >/dev/null 2>&1 || true
@@ -62,12 +73,12 @@ agent-browser --session "$SESSION" eval '(() => { window.scrollTo(0, 0); return 
   echo "extract-components: asset metadata producer not found: $ASSET_METADATA" >&2
   exit 2
 }
-bash "$ASSET_METADATA" "$SESSION" "$REF_DIR" "$URL" >/dev/null
+"$BASH_BIN" "$ASSET_METADATA" "$SESSION" "$REF_DIR" "$URL" >/dev/null
 
-bash "$VD/extract-dom.sh" "$REF_DIR" "$SESSION" "$SELECTOR"
-bash "$VD/extract-section-map.sh" "$REF_DIR" "$SESSION"
-bash "$VD/extract-styles.sh" "$REF_DIR"
-bash "$VD/dom-scaffold.sh" "$REF_DIR"
-bash "$VD/scaffold-to-jsx.sh" "$REF_DIR" "$IMPL_DIR"
+"$BASH_BIN" "$VD/extract-dom.sh" "$REF_DIR" "$SESSION" "$SELECTOR"
+"$BASH_BIN" "$VD/extract-section-map.sh" "$REF_DIR" "$SESSION"
+"$BASH_BIN" "$VD/extract-styles.sh" "$REF_DIR"
+"$BASH_BIN" "$VD/dom-scaffold.sh" "$REF_DIR"
+"$BASH_BIN" "$VD/scaffold-to-jsx.sh" "$REF_DIR" "$IMPL_DIR"
 
 echo "extract-components: wrote deterministic section components to $IMPL_DIR/src/components"

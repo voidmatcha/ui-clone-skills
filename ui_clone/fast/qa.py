@@ -167,16 +167,27 @@ def _unwrap_eval_json(raw: str) -> Any:
 
 
 def _scroll_to(session: str, y: float) -> None:
-    _run_agent_browser(
-        ["agent-browser", "--session", session, "eval", f"(() => window.scrollTo(0, {y}))()"]
+    _eval_text(
+        session,
+        "(() => { const y = "
+        + str(y)
+        + "; if (window.lenis && typeof window.lenis.scrollTo === 'function') {"
+        " window.lenis.scrollTo(y, { immediate: true, force: true }); return y; }"
+        " window.scrollTo(0, y); return y; })()",
     )
 
 
 def _doc_height(session: str) -> float:
-    raw = _eval_text(session, "(() => document.documentElement.scrollHeight)()")
+    raw = _eval_text(
+        session,
+        "(() => { const l = window.lenis;"
+        " const custom = !!(l && l.options && l.options.wrapper && l.options.wrapper !== window);"
+        " return custom && Number.isFinite(l.limit)"
+        " ? l.limit + innerHeight : document.documentElement.scrollHeight; })()",
+    )
     try:
-        return float(raw.strip().strip('"'))
-    except ValueError:
+        return float(_unwrap_eval_json(raw))
+    except (TypeError, ValueError):
         return 0.0
 
 
@@ -1673,9 +1684,9 @@ def impl_gpu_surfaces(
         _set_viewport(session, REFERENCE_BBOX_WIDTH, DEFAULT_VIEWPORT_HEIGHT)
         _reload(session)
         time.sleep(min(settle_ms or 2_000, 15_000) / 1000.0)
-        _eval_text(session, "(() => { scrollTo(0, document.documentElement.scrollHeight); return 1; })()")
+        _scroll_to(session, _doc_height(session))
         time.sleep(1.0)
-        _eval_text(session, "(() => { scrollTo(0, 0); return 1; })()")
+        _scroll_to(session, 0)
         time.sleep(1.0)
         data = _unwrap_eval_json(_eval_text(session, "(() => JSON.stringify(surfaceMap()))()"))
     except Exception:  # noqa: BLE001 - liveness is skipped, not failed, when the probe cannot run
