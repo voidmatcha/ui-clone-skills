@@ -23,6 +23,8 @@ DIFF_IMG="${4:?Missing diff image path}"
 OUTPUT="${5:-}"
 VIEW_W="${VIEW_W:-1440}"
 VIEW_H="${VIEW_H:-900}"
+SCROLL_Y="${SCROLL_Y:-}"
+SCROLL_PCT="${SCROLL_PCT:-}"
 
 if [ ! -f "$DIFF_IMG" ]; then
   echo "ERROR: diff image not found: $DIFF_IMG"
@@ -151,9 +153,21 @@ agent-browser --session "$SESSION_ORIG" eval "$DISMISS_PRELOADER_JS" >/dev/null 
 # not "static".
 DIFF_BASENAME=$(basename "$DIFF_IMG" .png)
 DIFF_DIR=$(basename "$(dirname "$DIFF_IMG")")
+PARENT_DIR=""
 
 SCROLL_SCRIPT=""
-if [ "$DIFF_DIR" = "diff" ]; then
+if [[ "$SCROLL_Y" =~ ^[0-9]+$ ]]; then
+  SCROLL_SCRIPT="(() => { window.scrollTo(0, ${SCROLL_Y}); return 'scrolled to y=${SCROLL_Y}'; })()"
+elif [[ "$SCROLL_PCT" =~ ^([0-9]|[1-9][0-9]|100)$ ]]; then
+  SCROLL_SCRIPT="(() => {
+    const h = document.documentElement.scrollHeight - window.innerHeight;
+    window.scrollTo(0, h * ${SCROLL_PCT} / 100);
+    return 'scrolled to ${SCROLL_PCT}%';
+  })()"
+elif [ -n "$SCROLL_Y" ] || [ -n "$SCROLL_PCT" ]; then
+  echo "ERROR: SCROLL_Y must be a non-negative integer and SCROLL_PCT must be 0..100" >&2
+  exit 2
+elif [ "$DIFF_DIR" = "diff" ]; then
   PARENT_DIR=$(basename "$(dirname "$(dirname "$DIFF_IMG")")")
   if [ "$PARENT_DIR" = "sections" ]; then
     # Section crop — scroll section into view by matching section name
@@ -275,7 +289,8 @@ echo ""
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC2086
-bash "$SCRIPT_DIR/computed-diff.sh" "$SESSION" "$ORIG_URL" "$IMPL_URL" $SELECTORS
+SCROLL_Y="$SCROLL_Y" SCROLL_PCT="$SCROLL_PCT" \
+  bash "$SCRIPT_DIR/computed-diff.sh" "$SESSION" "$ORIG_URL" "$IMPL_URL" $SELECTORS
 
 # ── Step 4: Save results ──
 if [ -n "$OUTPUT" ]; then

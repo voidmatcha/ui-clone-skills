@@ -12,8 +12,8 @@ Design notes:
   so parallel pytest workers and concurrent local dev servers don't collide.
 - One server per session (pytest session scope) — opening + closing Chrome on
   every test already dominates wall time, and the fixture HTML is read-only.
-- subprocess timeouts are intentionally generous (60s) — capture-states.sh has
-  a 5s in-page wall-clock cap and capture-hover.sh can take 12.5s worst-case
+- subprocess timeouts are intentionally generous (60s) — capture-hover.sh can
+  take 12.5s worst-case
   per the script header. Set them well above worst-case to avoid spurious
   timeouts on a busy machine.
 """

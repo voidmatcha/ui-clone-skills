@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # find-impl-root.sh — shared resolver for impl directory location.
 # Single source of truth so gate.py, bundle-impl-coverage-check.sh,
-# transition-spec-coverage.sh, verify-loop.sh, measure.py, and future
+# visual comparison scripts, measure.py, and future
 # impl-source checks all locate the same target — even when the agent
 # renamed `impl/` to `<component>-clone/` etc.
 #

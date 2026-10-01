@@ -848,6 +848,59 @@ def test_live_capture_pairs_impl_with_recovered_reference_scroll(
     assert calls == [("ref", None), ("impl", 600.0)]
 
 
+def test_ref_calib_extra_loads_capture_additional_independent_samples(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SECTION_CAPTURE_REF_CALIB_EXTRA_LOADS=1 must capture a THIRD
+    independent ref sample (sections/ref-calib-3/) in addition to the
+    original sections/ref-calib/ — multi-load ref sampling for
+    ui_clone.section_palette so a legitimately per-load-varying reference
+    (e.g. orange one load, blue another) is not judged against only two
+    samples."""
+    section_dir = tmp_path / "sections"
+    section_dir.mkdir()
+    monkeypatch.setenv("SECTION_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.setenv("SECTION_CAPTURE_SESSION_REF", "ref-session")
+    monkeypatch.setenv("SECTION_CAPTURE_SESSION_IMPL", "impl-session")
+    monkeypatch.setenv("SECTION_CAPTURE_REF_CALIB", "1")
+    monkeypatch.setenv("SECTION_CAPTURE_REF_CALIB_EXTRA_LOADS", "1")
+    monkeypatch.setenv("SECTION_CAPTURE_REF_URL", "https://example.test/")
+    monkeypatch.delenv("SECTION_CAPTURE_REUSE_FROZEN_REF", raising=False)
+
+    browser_calls: list[list[str]] = []
+    monkeypatch.setattr(
+        section_capture, "_run_agent_browser", lambda cmd: browser_calls.append(cmd)
+    )
+
+    capture_calls: list[tuple[str, str, str]] = []
+
+    def fake_capture_one(**kwargs: object) -> dict[str, float]:
+        capture_calls.append((str(kwargs["side"]), str(kwargs["name"]), str(kwargs["session"])))
+        return {}
+
+    monkeypatch.setattr(section_capture, "_capture_one", fake_capture_one)
+
+    section_capture.capture_matched_sections(
+        [
+            {
+                "name": "hero",
+                "ref": {"rect": {"top": 0, "left": 0, "width": 300, "height": 400}},
+                "impl": {"rect": {"top": 0, "left": 0, "width": 300, "height": 400}},
+            }
+        ]
+    )
+
+    calib_calls = [c for c in capture_calls if c[0].startswith("ref-calib")]
+    assert ("ref-calib", "hero", "ref-session-cal") in calib_calls
+    assert ("ref-calib-3", "hero", "ref-session-cal3") in calib_calls
+    assert (section_dir / "ref-calib").is_dir()
+    assert (section_dir / "ref-calib-3").is_dir()
+    # Each load opens and closes its own independent session.
+    opened_sessions = [c[2] for c in browser_calls if len(c) > 3 and c[3] == "open"]
+    assert "ref-session-cal" in opened_sessions
+    assert "ref-session-cal3" in opened_sessions
+
+
 @pytest.mark.parametrize("frozen", [False, True])
 def test_recapture_replaces_empty_metadata_without_destroying_frozen_reference(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen: bool

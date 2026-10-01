@@ -109,10 +109,6 @@ def test_shared_hook_venv_contract_is_present_everywhere_it_must_be() -> None:
     assert "UV_PROJECT_ENVIRONMENT" in bin_ui_clone
     assert "--no-dev" in bin_ui_clone and "--frozen" in bin_ui_clone
 
-    auto_verify = (REPO_ROOT / "scripts" / "verify" / "auto-verify.sh").read_text(encoding="utf-8")
-    assert "UI_CLONE_HOOK_VENV" in auto_verify
-    assert "--no-dev --frozen" in auto_verify
-
     for skill_md in (
         REPO_ROOT / "skills" / "ui-capture" / "SKILL.md",
         REPO_ROOT / "skills" / "ui-reverse-engineering" / "SKILL.md",
@@ -121,17 +117,6 @@ def test_shared_hook_venv_contract_is_present_everywhere_it_must_be() -> None:
         assert "UV_PROJECT_ENVIRONMENT" in text, skill_md
         assert "PYTHONPATH" in text, skill_md
         assert "--no-dev" in text and "--frozen" in text, skill_md
-
-    # run_gate (ui_clone/hooks/_common.py) is the nested `uv run --project`
-    # every hook gate actually spawns (section_gate.py, pre_generate.py,
-    # pre_bash_rules/dispatcher.py) — it inherits UV_PROJECT_ENVIRONMENT
-    # from whichever shim.sh invocation started the hook, so omitting
-    # --no-dev/--frozen here was the one mirror-caller three independent
-    # fable reviews found left behind: it synced the dev group (pytest,
-    # mypy, ruff, ...) into the shared venv inside its own 30s timeout.
-    common_py = (REPO_ROOT / "ui_clone" / "hooks" / "_common.py").read_text(encoding="utf-8")
-    assert '"--no-dev",\n            "--frozen",' in common_py
-
 
 def test_codex_install_uses_personal_projection_marketplace() -> None:
     text = INSTALL_SH.read_text(encoding="utf-8")
@@ -154,40 +139,21 @@ def test_codex_install_uses_personal_projection_marketplace() -> None:
     assert 'CODEX_PLUGIN_SOURCE_PATH_LEGACY="./plugins/$PLUGIN_NAME"' in text
 
 
-def test_codex_install_projects_and_installs_native_agents() -> None:
+def test_codex_install_projects_public_plugin_surface() -> None:
     text = INSTALL_SH.read_text(encoding="utf-8")
 
-    assert 'CODEX_NATIVE_AGENTS_DIR="${CODEX_HOME:-$HOME/.codex}/agents"' in text
     assert 'CODEX_PUBLIC_SKILLS="ui-reverse-engineering ui-capture visual-debug"' in text
     assert (
-        'CODEX_PLUGIN_PROJECTION_ITEMS=".claude-plugin .codex-plugin .codex/agents bin hooks scripts'
+        'CODEX_PLUGIN_PROJECTION_ITEMS=".claude-plugin .codex-plugin bin hooks scripts'
         in text
     )
     projection_match = re.search(r'^CODEX_PLUGIN_PROJECTION_ITEMS="([^"]+)"', text, re.MULTILINE)
     assert projection_match is not None
     assert "README_detail" in projection_match.group(1).split()
-    assert "install_codex_native_agents" in text
     assert "for item in $CODEX_PLUGIN_PROJECTION_ITEMS" in text
     assert "for item in .codex-plugin .codex skills hooks scripts" not in text
     assert "for skill in $CODEX_PUBLIC_SKILLS" in text
     assert 'ln -s "$src" "$dst"' in text
-
-
-def test_codex_native_agent_relink_repairs_symlink_left_broken_by_a_rename() -> None:
-    """Renaming the checkout leaves every projected agent symlink dangling at the
-    old path. Re-running the installer must repair them, but the existence test
-    guarding the relink is ``[ -e "$dst" ]``, which FOLLOWS the link and is
-    therefore false for a broken one — so the guard does not fire, execution
-    reaches ``ln -s`` on a path that already exists, and the link stays broken
-    forever. A broken link must be replaced, not stepped over."""
-    text = INSTALL_SH.read_text(encoding="utf-8")
-    marker = 'dst="$CODEX_NATIVE_AGENTS_DIR/$(basename "$src")"'
-    assert marker in text, "codex native agent relink loop moved — update this test"
-    body = text.split(marker, 1)[1].split("write_codex_personal_marketplace", 1)[0]
-    assert '[ -L "$dst" ] && [ ! -e "$dst" ]' in body, (
-        "relink loop never clears a dangling symlink before ln -s"
-    )
-
 
 def test_projection_prune_removes_a_dangling_symlink() -> None:
     """The projection cleanup loop skips entries failing ``[ -e ]``. A symlink
@@ -253,7 +219,7 @@ def _write_cache_faking_codex(
         else "  # deliberately leave the cache unchanged\n"
     )
     listing = (
-        '  printf "ui-clone-skills@local  installed, enabled  0.8.17  %s\\n" "$src"\n'
+        '  printf "ui-clone-skills@local  installed, enabled  0.9.0  %s\\n" "$src"\n'
         if listed
         else "  :\n"
     )
@@ -692,13 +658,6 @@ def test_uninstall_removes_owned_artifacts_and_preserves_conflicts(
     conflicting_skill = agents_skills / "visual-debug"
     shutil.copytree(REPO_ROOT / "skills" / "visual-debug", conflicting_skill)
 
-    native_agents = sorted((REPO_ROOT / ".codex" / "agents").glob("*.toml"))
-    assert len(native_agents) >= 2
-    owned_agent = codex_home / "agents" / native_agents[0].name
-    owned_agent.symlink_to(native_agents[0])
-    conflicting_agent = codex_home / "agents" / native_agents[1].name
-    conflicting_agent.write_text("user owned\n", encoding="utf-8")
-
     marketplace = home / ".agents" / "plugins" / "marketplace.json"
     marketplace.parent.mkdir(parents=True)
     marketplace.write_text(
@@ -783,8 +742,6 @@ def test_uninstall_removes_owned_artifacts_and_preserves_conflicts(
     assert not (agents_skills / "ui-reverse-engineering").exists()
     assert not (agents_skills / "ui-capture").exists()
     assert not conflicting_skill.exists()
-    assert not owned_agent.is_symlink()
-    assert conflicting_agent.read_text() == "user owned\n"
     assert (plugin_dir / "user-note.txt").read_text() == "keep me\n"
     assert not (plugin_dir / ".codex-plugin").exists()
     assert not (plugin_dir / "bin").exists()
@@ -1019,9 +976,10 @@ def test_legacy_skill_history_removes_untouched_and_preserves_unknown(
     def environment(home: Path) -> dict[str, str]:
         env = os.environ.copy()
         env.update(
-            {
-                "HOME": str(home),
-                "AGENTS_SKILLS_DIR": str(home / ".agents" / "skills"),
+                {
+                    "HOME": str(home),
+                    "CODEX_HOME": str(home / ".codex"),
+                    "AGENTS_SKILLS_DIR": str(home / ".agents" / "skills"),
                 "UI_CLONE_LOCAL_BIN_DIR": str(home / ".local" / "bin"),
                 "COMMAND_LOG": str(command_log),
                 "PATH": f"{fake_bin}:{env['PATH']}",
@@ -1390,21 +1348,15 @@ def test_uninstall_removes_recognized_legacy_projection_symlink(
     assert (old_source / ".claude-plugin" / "plugin.json").is_file()
 
 
-def test_uninstall_cleans_up_legacy_bare_codex_symlink_and_new_agents_parent(
+def test_uninstall_cleans_up_legacy_bare_codex_symlink(
     tmp_path: Path,
 ) -> None:
     """fable-20260910 (Codex dev-hook parity review, finding 6).
 
-    CODEX_PLUGIN_PROJECTION_ITEMS was narrowed from the bare ".codex" to
-    ".codex/agents" so a maintainer-local ".codex/hooks.json" can never be
-    projected. Two uninstall gaps that narrowing introduced/exposed:
-    (a) a pre-existing install whose $CODEX_PLUGIN_DIR/.codex is ITSELF a
-        whole-directory symlink (the old projection shape) is invisible to
-        the new per-item removal loop and was never cleaned up;
-    (b) even a freshly-narrowed, cleanly-owned install left the now-empty
-        real $CODEX_PLUGIN_DIR/.codex parent directory behind, which made
-        the final rmdir of $CODEX_PLUGIN_DIR fail and print a misleading
-        "preserving user-owned path" warning on an otherwise fully-owned tree.
+    CODEX_PLUGIN_PROJECTION_ITEMS no longer contains the bare ".codex" so a
+    maintainer-local ".codex/hooks.json" can never be projected. The uninstall
+    still cleans a pre-existing install whose $CODEX_PLUGIN_DIR/.codex is
+    itself a whole-directory symlink.
     """
     home = tmp_path / "home"
     plugin_dir = home / "plugins" / "ui-clone-skills"
@@ -2164,7 +2116,7 @@ def test_install_runs_an_installed_hook_from_the_host_cache(tmp_path: Path) -> N
     assert uv_log.is_file(), "the installer never executed a hook from the cache"
     invocations = uv_log.read_text(encoding="utf-8")
     cache = home / ".claude" / "plugins" / "cache" / "voidmatcha" / "ui-clone-skills"
-    assert "ui_clone.hooks.section_gate" in invocations, (
+    assert "ui_clone.hooks.default_done" in invocations, (
         f"probe must run a real hook module; got:\n{invocations}"
     )
     assert str(cache) in invocations, (
@@ -2265,13 +2217,6 @@ def test_install_self_heals_stale_same_version_claude_cache(
         # alone (no eviction triggered) rather than silently deleted.
         assert "Detected stale cached bytes" not in combined, combined
         assert cache_file.read_text(encoding="utf-8") == "stale same-version bytes\n"
-
-
-def test_claude_launch_notice_does_not_double_load_plugin_dir() -> None:
-    text = INSTALL_SH.read_text(encoding="utf-8")
-    notice = text[text.index("loop_setup_notice()") : text.index("register_marketplace()")]
-    assert 'claude --plugin-dir "$CODEX_PLUGIN_DIR"' not in notice
-    assert "--plugin-dir, which would load a second development copy" in notice
 
 
 def test_install_refuses_a_claude_source_that_resolves_inside_the_checkout(

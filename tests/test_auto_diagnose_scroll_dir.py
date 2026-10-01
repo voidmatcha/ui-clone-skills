@@ -32,3 +32,16 @@ def test_auto_diagnose_recognizes_static_scroll_layout() -> None:
         'elif [ "$PARENT_DIR" = "static" ] || [ "$PARENT_DIR" = "scroll" ]; then'
         in script
     ), "PARENT_DIR check must accept both the legacy static/ and the static/scroll/ layout"
+
+
+def test_explicit_scroll_context_reaches_computed_diff() -> None:
+    scripts = _project_root() / "skills" / "visual-debug" / "scripts"
+    auto = (scripts / "auto-diagnose.sh").read_text(encoding="utf-8")
+    computed = (scripts / "computed-diff.sh").read_text(encoding="utf-8")
+
+    assert 'PARENT_DIR=""' in auto
+    assert 'SCROLL_Y="$SCROLL_Y" SCROLL_PCT="$SCROLL_PCT"' in auto
+    assert 'SCROLL_Y="${SCROLL_Y:-}"' in computed
+    assert 'SCROLL_PCT="${SCROLL_PCT:-}"' in computed
+    assert 'agent-browser --session "$SESSION_ORIG" eval "$SCROLL_SCRIPT"' in computed
+    assert 'agent-browser --session "$SESSION_IMPL" eval "$SCROLL_SCRIPT"' in computed

@@ -14,8 +14,6 @@ from types import ModuleType
 import pytest
 from PIL import Image
 
-from ui_clone.gate import Gate
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "extract" / "capture-region-artifacts.py"
 
@@ -298,8 +296,8 @@ def _run(
             encoding="utf-8",
         )
     if verification_signals is not None:
-        (ref_dir / "verification-plan.json").write_text(
-            json.dumps({"signals": verification_signals, "requiredChecks": []}),
+        (ref_dir / "motion.json").write_text(
+            json.dumps({"signals": verification_signals}),
             encoding="utf-8",
         )
     for relative, content in (source_files or {}).items():
@@ -500,7 +498,7 @@ def test_dedupes_hover_regions_and_writes_explicit_artifacts(tmp_path: Path) -> 
         "triggerType": "scroll",
         "reason": (
             "auto dispatch-only region was not live-captured and current "
-            "verification-plan signals are false"
+            "capture signals are false"
         ),
     }
 
@@ -561,16 +559,6 @@ def test_dedupes_hover_regions_and_writes_explicit_artifacts(tmp_path: Path) -> 
             "reason": "auto interaction selector was not live-captured",
         }
     ]
-    (ref_dir / "bundle-map.json").write_text(json.dumps({"chunks": []}), encoding="utf-8")
-    (ref_dir / "external-sdks.json").write_text(json.dumps({"sdks": []}), encoding="utf-8")
-    (ref_dir / "verification-plan.json").write_text(
-        json.dumps({"signals": {"hasHover": True}, "requiredChecks": []}),
-        encoding="utf-8",
-    )
-    failures = [result for result in Gate(ref_dir).gate_spec() if result.status == "fail"]
-    assert failures == []
-
-
 def test_missing_selector_region_is_dropped_without_artifacts(tmp_path: Path) -> None:
     proc, ref_dir, _ = _run(
         tmp_path,
@@ -622,14 +610,6 @@ def test_style_only_change_is_captured_without_pixel_corroboration(tmp_path: Pat
     # it, and that has to travel with the claim rather than be assumed away.
     assert animation["changedProperties"] == ["transform"]
     assert animation["pixelCorroborated"] is False
-
-    bundles = ref_dir / "bundles"
-    bundles.mkdir()
-    (bundles / "app.js").write_text("// fixture", encoding="utf-8")
-    (ref_dir / "scroll-engine.json").write_text(json.dumps({"type": "native"}), encoding="utf-8")
-    results = Gate(ref_dir).gate_bundle()
-    assert [r.label for r in results if r.status == "fail"] == []
-    assert "style-only transition evidence" in [r.label for r in results if r.status == "warn"]
 
     interactions = json.loads((ref_dir / "interactions-detected.json").read_text())
     assert [entry["target"] for entry in interactions["interactions"]] == [".same"]

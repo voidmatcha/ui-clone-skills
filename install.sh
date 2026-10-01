@@ -70,22 +70,12 @@ PLUGIN_NAME="ui-clone-skills"
 CODEX_MARKETPLACE_NAME="local"
 CODEX_PERSONAL_MARKETPLACE="$HOME/.agents/plugins/marketplace.json"
 CODEX_PLUGIN_DIR="$HOME/plugins/$PLUGIN_NAME"
-CODEX_NATIVE_AGENTS_DIR="${CODEX_HOME:-$HOME/.codex}/agents"
 LOCAL_BIN_DIR="${UI_CLONE_LOCAL_BIN_DIR:-$HOME/.local/bin}"
 LOCAL_CLI_BIN="$LOCAL_BIN_DIR/ui-clone"
 CODEX_PUBLIC_SKILLS="ui-reverse-engineering ui-capture visual-debug"
 AGENTS_SKILLS_DIR="${AGENTS_SKILLS_DIR:-$HOME/.agents/skills}"
 PUBLIC_SKILLS_OWNERSHIP="$HOME/.config/ui-clone-skills/public-skills.json"
-# Codex dev-hook parity design: ".codex/agents" not the bare
-# ".codex" — the only tracked/shipped content under .codex/ is .codex/agents/
-# (`git ls-files .codex`); the bare item projected/copied the WHOLE directory
-# into the Codex plugin symlink farm (line ~871), the Claude plugin staging
-# copy (line ~947, real files via cp -RL, not symlinks), and the uninstall
-# removal loop (line ~2018). A maintainer-only, this-repo-local dev file like
-# `.codex/hooks.json` (see that file's own header comment) must never be
-# swept into any of those three paths — narrowing to .codex/agents makes that
-# structural rather than incidental.
-CODEX_PLUGIN_PROJECTION_ITEMS=".claude-plugin .codex-plugin .codex/agents bin hooks scripts ui_clone docs README_detail AGENTS.md README.md package.json pyproject.toml uv.lock LICENSE.txt"
+CODEX_PLUGIN_PROJECTION_ITEMS=".claude-plugin .codex-plugin bin hooks scripts ui_clone docs README_detail AGENTS.md README.md package.json pyproject.toml uv.lock LICENSE.txt"
 CODEX_PLUGIN_PROJECTION_KEEP="$CODEX_PLUGIN_PROJECTION_ITEMS skills"
 # Claude and Codex cannot share one source directory. Codex reads its install
 # in place, so symlinks keep it live with the checkout; `claude plugin install`
@@ -409,31 +399,6 @@ cache_ttl_notice() {
 
   Then **restart Claude Code** — the running process inherits env at launch,
   not on rc-file edit. See README → Token management.
-EOF
-}
-
-loop_setup_notice() {
-  # Print-only. /plugin install runs inside the Claude app and ~/.codex/config.toml
-  # may already have a [features] section we shouldn't blindly edit.
-  printf "\n%sOptional: enable goal-driven continuation (loop until done)%s\n" "$C_WARN" "$C_RST"
-  cat <<EOF
-
-  Claude Code — restart after installation, then open a normal session and
-  describe the goal. The installed user-scope plugin loads automatically; do
-  not add --plugin-dir, which would load a second development copy:
-      claude
-      > Drive the ui-clone-skills pipeline for tmp/ref/<component> until
-      > python -m ui_clone.goal tmp/ref/<component> --check-done exits 0.
-
-  Codex (CLI ≥ 0.128.0) — enable the native /goal feature:
-      # Append to ~/.codex/config.toml:
-      [features]
-      goals = true
-      # The ui-reverse-engineering skill configures gate hooks per workspace.
-      # Restart Codex, then in the REPL run:
-      /goal Drive the ui-clone-skills pipeline for tmp/ref/<component> until python -m ui_clone.goal tmp/ref/<component> --check-done exits 0.
-
-  See README → Goal-driven continuation.
 EOF
 }
 
@@ -865,10 +830,10 @@ verify_claude_plugin_delivery() {
   local probe_dir probe_status=0
   probe_dir="$(mktemp -d 2>/dev/null)" || return 0
   mkdir -p "$probe_dir/tmp/ref"
-  # stop_hook_active short-circuits section_gate to a clean exit, so the probe
-  # exercises loading without evaluating anybody's pipeline state.
+  # stop_hook_active short-circuits the default completion guard, so the probe
+  # exercises loading without evaluating a clone's QA state.
   CLAUDE_PROJECT_DIR="$probe_dir" PLUGIN_ROOT="$cache_dir" \
-    bash "$cache_dir/hooks/shim.sh" ui_clone.hooks.section_gate \
+    bash "$cache_dir/hooks/shim.sh" ui_clone.hooks.default_done \
     <<< '{"hook_event_name":"Stop","stop_hook_active":true}' \
     >/dev/null 2>&1 || probe_status=$?
   rm -rf "$probe_dir"
@@ -876,11 +841,11 @@ verify_claude_plugin_delivery() {
   if [ "$probe_status" -ne 0 ]; then
     err "Hook delivery probe FAILED: the installed Stop hook did not run from the host cache (exit $probe_status)."
     err "  cache: $cache_dir"
-    err "  reproduce: CLAUDE_PROJECT_DIR=<dir containing tmp/ref> bash $cache_dir/hooks/shim.sh ui_clone.hooks.section_gate"
+    err "  reproduce: CLAUDE_PROJECT_DIR=<dir containing tmp/ref> bash $cache_dir/hooks/shim.sh ui_clone.hooks.default_done"
     err "  (override, for a broken probe only: UI_CLONE_SKIP_HOOK_PROBE=1)"
     return 1
   fi
-  ok "hook delivery probe: section_gate ran from the host cache"
+  ok "hook delivery probe: default_done ran from the host cache"
 
   # The probe above is also the FIRST real sync of the shared hook venv
   # (UV_PROJECT_ENVIRONMENT in hooks/shim.sh). `[tool.uv] package = false`
@@ -1285,44 +1250,6 @@ install_local_cli_bin() {
   esac
 }
 
-install_codex_native_agents() {
-  # Codex native subagents are discovered from CODEX_HOME agents, not from the
-  # plugin manifest. Symlink this plugin's role adapters so installed Codex
-  # sessions can dispatch agent_type names such as generation-planner.
-  local src_dir="$REPO_ROOT/.codex/agents"
-  if [ ! -d "$src_dir" ]; then
-    return
-  fi
-
-  mkdir -p "$CODEX_NATIVE_AGENTS_DIR"
-
-  local src dst existing
-  for src in "$src_dir"/*.toml; do
-    [ -e "$src" ] || continue
-    dst="$CODEX_NATIVE_AGENTS_DIR/$(basename "$src")"
-    if [ -L "$dst" ]; then
-      existing="$(readlink "$dst")"
-      if [ "$existing" = "$src" ]; then
-        skip "Codex native agent $(basename "$dst")"
-        continue
-      fi
-    fi
-    # A rename of the checkout leaves this link dangling at the old path.
-    # `-e` follows the link, so a broken one reads as absent and slips past the
-    # user-copy guard below straight into `ln -s`, which then fails because the
-    # path does exist. Clear it first so the reinstall can repair it.
-    if [ -L "$dst" ] && [ ! -e "$dst" ]; then
-      rm -f "$dst"
-    fi
-    if [ -e "$dst" ]; then
-      warn "Codex native agent $(basename "$dst") already exists — leaving user copy"
-      continue
-    fi
-    ln -s "$src" "$dst"
-    ok "Codex native agent → $dst"
-  done
-}
-
 write_codex_personal_marketplace() {
   local marketplace="$CODEX_PERSONAL_MARKETPLACE"
   mkdir -p "$(dirname "$marketplace")"
@@ -1477,7 +1404,6 @@ register_codex_marketplace() {
   prepare_claude_plugin_source || return
   prepare_plugin_projection || return
   install_local_cli_bin || return
-  install_codex_native_agents || return
   write_codex_personal_marketplace || return
 
   act "Installing Codex plugin from personal marketplace"
@@ -1881,18 +1807,6 @@ remove_installed_public_skills() {
   done
 }
 
-remove_codex_native_agents() {
-  local src_dir="$REPO_ROOT/.codex/agents"
-  local src dst
-  [ -d "$src_dir" ] || return 0
-
-  for src in "$src_dir"/*.toml; do
-    [ -e "$src" ] || continue
-    dst="$CODEX_NATIVE_AGENTS_DIR/$(basename "$src")"
-    remove_owned_symlink "$dst" "$src" "Codex native agent"
-  done
-}
-
 remove_owned_editable_install() {
   local python ownership found=0
   while IFS= read -r python; do
@@ -2130,13 +2044,8 @@ remove_plugin_projection() {
     return 0
   fi
 
-  # Codex dev-hook parity review, finding 6: a legacy
-  # install from before CODEX_PLUGIN_PROJECTION_ITEMS was narrowed from the
-  # bare ".codex" to ".codex/agents" left $CODEX_PLUGIN_DIR/.codex ITSELF as
-  # a symlink to $REPO_ROOT/.codex (a whole-directory link, not a per-item
-  # one) — remove_owned_symlink below only knows about the new per-item path
-  # ($CODEX_PLUGIN_DIR/.codex/agents) and safely no-ops on a dst that isn't a
-  # symlink at that exact path, leaving the legacy link behind forever.
+  # Remove the whole-directory projection used by releases before project-local
+  # Codex hooks were separated from the plugin projection.
   if [ -L "$CODEX_PLUGIN_DIR/.codex" ]; then
     local legacy_codex_target
     legacy_codex_target="$(readlink "$CODEX_PLUGIN_DIR/.codex")"
@@ -2161,12 +2070,6 @@ remove_plugin_projection() {
   done
 
   rmdir "$CODEX_PLUGIN_DIR/skills" 2>/dev/null || true
-  # ".codex/agents" is a per-item symlink one level DEEPER than every other
-  # projection item, so its now-empty real parent directory ($CODEX_PLUGIN_DIR
-  # /.codex, created by `mkdir -p "$(dirname "$dst")"` at install time) needs
-  # its own rmdir — without this, $CODEX_PLUGIN_DIR itself is never empty and
-  # the final rmdir below always falls into the misleading "preserving
-  # user-owned path" warning even on a fully-owned, cleanly uninstalled tree.
   rmdir "$CODEX_PLUGIN_DIR/.codex" 2>/dev/null || true
   if ! rmdir "$CODEX_PLUGIN_DIR" 2>/dev/null && path_present "$CODEX_PLUGIN_DIR"; then
     warn "preserving user-owned path: $CODEX_PLUGIN_DIR"
@@ -2251,7 +2154,6 @@ uninstall_all() {
     warn "Uninstall incomplete; retained remaining local artifacts for a safe retry."
     return 1
   fi
-  remove_codex_native_agents
   remove_plugin_projection
   remove_install_marker
   warn "System dependencies and user-managed Codex config.toml settings were not installed by this script and were left in place."
@@ -2369,7 +2271,6 @@ EOF
   fi
 
   cache_ttl_notice
-  loop_setup_notice
 }
 
 main "$@"

@@ -42,36 +42,106 @@ import os, shlex
 # is not one: without `=` git prints its exec path and exits, so a following
 # word is never a subcommand. Options written `--opt=value` are one word.
 _GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"}
-_GIT_SEPS = {";", "&&", "||", "|", "&", "(", ")", ";;", "|&", "&>", ">", "<", ">>"}
-def git_push(cmd):
-    """(dir, push_args) for the first `git [global-opts] push`, else None.
+# shlex (punctuation_chars) emits each run of these as one token: a run with
+# `<`/`>` is a redirection (`>`, `>>`, `>&`, `<&`, `&>`, `<<<`), any other run
+# is a control operator (`;`, `&&`, `||`, `|`, `|&`, `&`, `(`, `)`) that ends
+# the simple command.
+_SHELL_PUNCT = set("();<>|&")
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+def _is_op(t):
+    return bool(t) and set(t) <= _SHELL_PUNCT
+def _words(cmd):
+    """shlex words of cmd with every redirection removed.
 
-    A word walker, not a regex: skips each global option (and the separate
-    value of a value-taking one) so `git --work-tree X push` and
-    `git --git-dir .git push` resolve by rule, not by accident.
+    shlex splits `2>&1` into `2`, `>&`, `1`: the operator, its target word and
+    an fd number right before it are dropped, so `push 2>&1` never reads `2`
+    as the remote.
     """
     try:
         lex = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=True)
         lex.whitespace_split = True
         lex.commenters = ""
-        toks = list(lex)
+        raw = list(lex)
     except ValueError:
-        toks = cmd.split()
-    # A simple leading `cd <dir> &&` moves the shell before git runs: a
-    # relative -C resolves against it, not against the hook cwd.
-    base = ""
-    if len(toks) > 2 and toks[0] == "cd" and toks[2] == "&&" and not toks[1].startswith("-"):
-        base = os.path.expandvars(os.path.expanduser(toks[1]))
-    for i, t in enumerate(toks):
-        if os.path.basename(t) != "git":
+        # Unbalanced quotes: still split operators off words (`dir;`).
+        import re
+        raw = re.findall(r"[();<>|&]+|[^\s();<>|&]+", cmd)
+    toks, k = [], 0
+    while k < len(raw):
+        t = raw[k]
+        if _is_op(t) and ("<" in t or ">" in t):
+            if toks and toks[-1].isdigit():
+                toks.pop()
+            k += 2 if k + 1 < len(raw) and not _is_op(raw[k + 1]) else 1
             continue
-        j, d = i + 1, ""
-        while j < len(toks) and toks[j] not in _GIT_SEPS:
+        toks.append(t)
+        k += 1
+    return toks
+def git_push(cmd, cwd="", depth=0):
+    """(dir, push_args) for the first `git [global-opts] push`, else None.
+
+    A word walker, not a regex: skips each global option (and the separate
+    value of a value-taking one) so `git --work-tree X push` and
+    `git --git-dir .git push` resolve by rule, not by accident. `dir` is where
+    git runs ("" = the hook cwd): the directory earlier `cd <dir>` commands in
+    the chain moved to, then the `-C` chain resolved against it. A push inside
+    `bash|sh|zsh -c "..."` or `eval "..."` is found by walking that string
+    (at most 3 levels deep).
+    """
+    toks = _words(cmd)
+    start = True
+    for i, t in enumerate(toks):
+        if _is_op(t):
+            start = True
+            continue
+        at_start, start = start, False
+        nxt = toks[i + 1] if i + 1 < len(toks) and not _is_op(toks[i + 1]) else None
+        if at_start and t == "cd":
+            # `cd` alone goes home; `cd -`/options cannot be resolved here.
+            a = "~" if nxt is None else nxt
+            if not a.startswith("-"):
+                # shlex drops the quotes but not `~`/`$VAR`: expand them as
+                # the shell would, from the hook environment.
+                a = os.path.expandvars(os.path.expanduser(a))
+                cwd = a if os.path.isabs(a) or not cwd else os.path.join(cwd, a)
+            continue
+        b = os.path.basename(t)
+        if depth < 3 and (b in _SHELLS or t == "eval"):
+            j, script, has_c = i + 1, None, t == "eval"
+            words = []
+            while j < len(toks) and not _is_op(toks[j]):
+                words.append(toks[j])
+                j += 1
+            if t == "eval":
+                script = " ".join(words)
+            else:
+                m = 0
+                while m < len(words):
+                    w = words[m]
+                    if w in ("-o", "+o", "-O", "+O"):
+                        m += 2
+                        continue
+                    if w.startswith("--") or w in ("-", "+"):
+                        m += 1
+                        continue
+                    if w.startswith(("-", "+")):
+                        has_c = has_c or "c" in w[1:]
+                        m += 1
+                        continue
+                    script = w if has_c else None
+                    break
+            if script:
+                r = git_push(script, cwd, depth + 1)
+                if r is not None:
+                    return r
+            continue
+        if b != "git":
+            continue
+        j, d = i + 1, cwd
+        while j < len(toks) and not _is_op(toks[j]):
             w = toks[j]
             if w in _GIT_VALUE_OPTS:
                 if w == "-C" and j + 1 < len(toks):
-                    # shlex drops the quotes but not `~`/`$VAR`: expand them
-                    # as the shell would, from the hook environment.
                     c = os.path.expandvars(os.path.expanduser(toks[j + 1]))
                     d = c if os.path.isabs(c) or not d else os.path.join(d, c)
                 j += 2
@@ -82,11 +152,9 @@ def git_push(cmd):
             if w == "push":
                 args = []
                 for a in toks[j + 1:]:
-                    if a in _GIT_SEPS:
+                    if _is_op(a):
                         break
                     args.append(a)
-                if d and base and not os.path.isabs(d):
-                    d = os.path.join(base, d)
                 return d, args
             break
     return None

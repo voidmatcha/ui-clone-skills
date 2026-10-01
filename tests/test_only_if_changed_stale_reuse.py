@@ -43,10 +43,19 @@ def _setup(tmp_path: Path, result_body: str) -> tuple[Path, Path]:
 
 
 def _run(ref: Path, src: Path) -> subprocess.CompletedProcess[str]:
-    env_prefix = {"ONLY_IF_CHANGED": "1", "IMPL_SRC_DIR": str(src)}
+    fake_bin = ref.parent / "fake-bin"
+    fake_bin.mkdir(exist_ok=True)
+    fake_browser = fake_bin / "agent-browser"
+    fake_browser.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    fake_browser.chmod(0o755)
     import os
 
-    env = {**os.environ, **env_prefix}
+    env = {
+        **os.environ,
+        "ONLY_IF_CHANGED": "1",
+        "IMPL_SRC_DIR": str(src),
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+    }
     return subprocess.run(
         [
             "bash",

@@ -1,12 +1,11 @@
 """agent-browser-preflight.sh pure-logic guards.
 
-ab_reap's global steps (close --all, pkill agent-browser-chrome) are destructive
-and daemon-dependent, so they are NOT exercised here. Instead this locks the
-pure, CI-safe helpers the reap/health path is built from:
+ab_reap's real global steps are destructive and daemon-dependent, so tests use
+fake process tools. This locks the pure helpers and the strict reap contract:
   - _ab_prune_engines : stale *.engine pruning, scoped to a temp home
   - _ab_health_verdict: readyState string -> healthy/unhealthy verdict
-  - ab_reap UI_CLONE_AB_REAP=0 : the disable path is a true no-op (returns
-    before any destructive step and prunes nothing)
+  - ab_reap: waits until marked browser processes disappear before success
+  - UI_CLONE_AB_REAP=0: true no-op (no destructive step or pruning)
 """
 from __future__ import annotations
 
@@ -66,3 +65,37 @@ def test_reap_disabled_is_noop(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert (tmp_path / "live.engine").exists(), "disabled reap must prune nothing"
+
+
+def test_reap_closes_all_and_waits_for_marked_processes(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    state = tmp_path / "marked-process"
+    state.write_text("alive")
+    log = tmp_path / "commands.log"
+    for name, body in {
+        "agent-browser": 'printf "agent-browser %s\\n" "$*" >> "$AB_TEST_LOG"\n',
+        "pgrep": '[ -f "$AB_TEST_STATE" ]\n',
+        "pkill": 'printf "pkill %s\\n" "$*" >> "$AB_TEST_LOG"\nrm -f "$AB_TEST_STATE"\n',
+    }.items():
+        script = bin_dir / name
+        script.write_text(f"#!/usr/bin/env bash\nset -euo pipefail\n{body}")
+        script.chmod(0o755)
+    engine_home = tmp_path / "home"
+    engine_home.mkdir()
+    (engine_home / "stale.engine").write_text("x")
+    proc = _bash(
+        "ab_reap",
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "AB_TEST_LOG": str(log),
+            "AB_TEST_STATE": str(state),
+            "AGENT_BROWSER_HOME": str(engine_home),
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    commands = log.read_text()
+    assert "agent-browser close --all" in commands
+    assert "pkill -TERM -f [a]gent-browser-chrome-" in commands
+    assert not state.exists()
+    assert not (engine_home / "stale.engine").exists()

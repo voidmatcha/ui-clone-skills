@@ -3309,7 +3309,7 @@ def _is_disclosure_control_attr(node, attr):
 
 # Max autoplay delay the transition-fires probe can observe within its per-probe
 # wait budget. The clone never emits a delay above this (would read as dead); the
-# probe's carousel wait (transition-fires-check.sh) is kept strictly above it.
+# runtime carousel probes keep their wait strictly above it.
 _SWIPER_DELAY_CEIL_MS = 5000
 
 # Runtime-only classes Swiper writes onto the live DOM; stale in a static clone.

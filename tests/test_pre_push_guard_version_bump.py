@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -507,8 +508,32 @@ def _walker_source() -> str:
         # A leading `cd <dir> &&` is the base for a relative -C only.
         ("cd /r && git -C sub push origin x", ("/r/sub", ["origin", "x"])),
         ("cd /r && git -C /abs push", ("/abs", [])),
-        ("cd /r && git push", ("", [])),
+        # ...and, without -C, the directory git runs in.
+        ("cd /r && git push", ("/r", [])),
         ("cd - && git -C sub push", ("sub", [])),
+        ("cd /r; cd sub && git push origin x", ("/r/sub", ["origin", "x"])),
+        ("cd sub && git push", ("sub", [])),
+        ("echo cd /x && git push", ("", [])),
+        ("cd /r && bash -c 'git push'", ("/r", [])),
+        # Redirections are not push arguments: `2>&1` lexes as `2`, `>&`, `1`.
+        ("git push 2>&1 | tail -5", ("", [])),
+        ("git push origin x 2>&1", ("", ["origin", "x"])),
+        ("git push origin x >/dev/null 2>&1", ("", ["origin", "x"])),
+        ("git push origin x &> log; echo", ("", ["origin", "x"])),
+        ("git push origin x <&0 >> log", ("", ["origin", "x"])),
+        ("git push origin x |& tee log", ("", ["origin", "x"])),
+        ("git 2>/dev/null push origin x", ("", ["origin", "x"])),
+        # A push inside a shell string or eval is walked, not skipped.
+        ('bash -lc "git push origin main"', ("", ["origin", "main"])),
+        ("sh -c 'git -C /r push'", ("/r", [])),
+        ("/bin/zsh -e -c 'cd /r && git push' zsh", ("/r", [])),
+        ("eval 'git push origin main 2>&1'", ("", ["origin", "main"])),
+        ("bash -c \"sh -c 'git push --all'\"", ("", ["--all"])),
+        ("bash -o pipefail -c 'git push'", ("", [])),
+        ("bash deploy.sh 'git push'", None),
+        ("bash -c 'echo hi'", None),
+        # Unbalanced quotes fall back to a split that still peels operators.
+        ("cd /r; git push origin x 'oops", ("/r", ["origin", "x", "'oops"])),
     ],
 )
 def test_git_push_word_walker(command: str, expected: tuple[str, list[str]] | None) -> None:
@@ -556,7 +581,7 @@ def test_dash_c_directory_that_cannot_be_entered_blocks(tmp_path: Path) -> None:
     work = _make_repo_pushed_at(tmp_path, "1.0.0")
     proc = _run_guard(work, None, 'd=/x; git -C "$GUARD_TEST_UNSET_DIR" push origin main')
     assert proc.returncode == 2, proc.stdout + proc.stderr
-    assert "cannot enter the 'git -C' directory" in proc.stderr
+    assert "cannot enter the push's directory" in proc.stderr
     assert "decision: block" in proc.stderr
 
 
@@ -595,6 +620,19 @@ def test_walker_expands_tilde_and_env_in_dash_c(monkeypatch: pytest.MonkeyPatch)
     walker = ns["git_push"]
     assert walker("git -C ~/repo push") == ("/home/u/repo", [])  # type: ignore[operator]
     assert walker('git -C "$REPO_DIR" push origin main') == ("/srv/repo", ["origin", "main"])  # type: ignore[operator]
+    assert walker('cd "$REPO_DIR" && git push') == ("/srv/repo", [])  # type: ignore[operator]
+    assert walker("cd && git push") == ("/home/u", [])  # type: ignore[operator]
+
+
+def test_walker_nesting_is_bounded() -> None:
+    ns: dict[str, object] = {}
+    exec(_walker_source(), ns)  # noqa: S102 - the guard's own snippet
+    walker = ns["git_push"]
+    script = "git push origin main"
+    for _ in range(3):
+        script = "eval " + shlex.quote(script)
+    assert walker(script) == ("", ["origin", "main"])  # type: ignore[operator]
+    assert walker("eval " + shlex.quote(script)) is None  # type: ignore[operator]
 
 
 def test_relative_dash_c_after_leading_cd_is_guarded(tmp_path: Path) -> None:
@@ -610,3 +648,98 @@ def test_relative_dash_c_after_leading_cd_is_guarded(tmp_path: Path) -> None:
     proc = _run_guard_env(outside, f"cd {work.parent} && git -C {work.name} push origin main", env)
     assert proc.returncode == 2, proc.stdout + proc.stderr
     assert "already the version live on origin/main" in proc.stderr
+
+
+def _commit_unbumped_change(work: Path) -> None:
+    (work / "README.md").write_text("changed\n")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "change without bump")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push origin feature 2>&1",
+        "git push origin feature 2>&1 | tail -5",
+        "git push 2>&1",
+        "git push origin feature >/dev/null 2>&1",
+        "git push origin feature &> push.log",
+    ],
+)
+def test_feature_branch_push_with_redirection_is_not_misread_as_main(
+    tmp_path: Path, command: str
+) -> None:
+    # shlex splits `2>&1` into `2`, `>&`, `1`: `2` was read as the remote,
+    # failed the configured-remote check, and fell back to target=main,
+    # falsely blocking an ordinary feature-branch push.
+    work = _make_repo_pushed_at(tmp_path, "1.0.0")
+    _git(work, "checkout", "-q", "-b", "feature")
+    _commit_unbumped_change(work)
+    proc = _run_guard(work, None, command)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_main_push_with_redirection_still_enforces_bump(tmp_path: Path) -> None:
+    work = _make_repo_pushed_at(tmp_path, "1.0.0")
+    _commit_unbumped_change(work)
+    proc = _run_guard(work, None, "git push origin main 2>&1 | tail -5")
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "already the version live on origin/main" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'bash -lc "git push origin main"',
+        "sh -c 'git push origin main'",
+        "zsh -c 'git push origin main 2>&1'",
+        "eval 'git push origin main'",
+        "bash -c \"eval 'git push origin main'\"",
+    ],
+)
+def test_push_wrapped_in_a_shell_string_is_guarded(tmp_path: Path, command: str) -> None:
+    # The whole string is one shlex word, so the walker returned None and the
+    # guard exited 0 without running any check.
+    work = _make_repo_pushed_at(tmp_path, "1.0.0")
+    _commit_unbumped_change(work)
+    proc = _run_guard(work, None, command)
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "already the version live on origin/main" in proc.stderr
+
+
+@pytest.mark.parametrize("form", ["and", "semicolon", "shell_string"])
+def test_leading_cd_retargets_the_checked_repo(tmp_path: Path, form: str) -> None:
+    # `cd X && git push` pushes X's repo: from a non-git cwd every tier used
+    # to be skipped.
+    work = _make_repo_pushed_at(tmp_path, "1.0.0")
+    _commit_unbumped_change(work)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    command = {
+        "and": f"cd {work} && git push origin main",
+        "semicolon": f"cd {work.parent}; cd {work.name} && git push origin main",
+        "shell_string": f"cd {work} && bash -lc 'git push origin main'",
+    }[form]
+    proc = _run_guard(work, None, command, cwd=outside)
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "already the version live on origin/main" in proc.stderr
+
+
+def test_leading_cd_to_another_repo_does_not_check_the_hook_cwd(tmp_path: Path) -> None:
+    # Hook cwd holds an unbumped main; the command pushes a clean, different
+    # repo. Checking the hook cwd's repo falsely blocked it.
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    dirty = _make_repo_pushed_at(tmp_path / "a", "1.0.0")
+    _commit_unbumped_change(dirty)
+    clean = _make_repo_pushed_at(tmp_path / "b", "1.0.0")
+    proc = _run_guard(dirty, None, f"cd {clean} && git push origin main")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_leading_cd_directory_that_cannot_be_entered_blocks(tmp_path: Path) -> None:
+    work = _make_repo_pushed_at(tmp_path, "1.0.0")
+    proc = _run_guard(work, None, 'cd "$GUARD_TEST_UNSET_DIR" && git push origin main')
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "cannot enter the push's directory" in proc.stderr
+    assert "decision: block" in proc.stderr

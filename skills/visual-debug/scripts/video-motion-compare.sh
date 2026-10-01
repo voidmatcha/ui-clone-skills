@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# video-motion-compare.sh — verification-plan dispatch entry for 60fps motion compare.
+# video-motion-compare.sh — 60fps motion comparison entry point.
 #
 # Why this wrapper:
 #   scripts/verify/video-transition-compare.sh is signature
-#   <session> <orig> <impl> <out-dir> <action>. The verification-plan dispatch
-#   uses <orig-url> <impl-url> <session> <ref-dir>. This wrapper adapts arg
+#   <session> <orig> <impl> <out-dir> <action>. Final QA uses
+#   <orig-url> <impl-url> <session> <ref-dir>. This wrapper adapts arg
 #   shape and runs video-transition-compare.sh in whichever motion modes the
 #   site's signals demand (splash / scroll). Aggregates results into a single
 #   text artifact gate_post_implement can scan for ❌.
@@ -29,7 +29,7 @@
 # Usage:
 #   bash video-motion-compare.sh <orig-url> <impl-url> <session> <ref-dir>
 #
-# Reads <ref-dir>/verification-plan.json signals; runs:
+# Reads <ref-dir>/motion.json signals; runs:
 #   - "splash" if hasSplash=true
 #   - "scroll" if hasScrollScrub=true OR hasIOReveal=true
 # Output: <ref-dir>/transitions/video-motion-result.txt (❌ on any failure).
@@ -81,26 +81,44 @@ if [ ! -x "$COMPARE" ] && [ ! -f "$COMPARE" ]; then
   exit 2
 fi
 
-PLAN="$REF_DIR/verification-plan.json"
 HAS_SCROLL="false"
 HAS_SPLASH="false"
 HAS_IO="false"
-# F13: read the plan signals with python (always present), NOT jq. Gating this on
-# `command -v jq` meant that on a host without jq the signals stayed "false", every
-# mode loop was skipped, RUN_COUNT hit 0, and the script wrote "no motion signals —
-# skipped" + exit 0 EVEN WHEN the plan declared scroll/splash — a silent clean pass
-# for an unmeasured motion page. python is already a hard dependency of this script.
-if [ -f "$PLAN" ]; then
-  read -r HAS_SCROLL HAS_SPLASH HAS_IO < <(python3 - "$PLAN" <<'PY'
+if [ -f "$REF_DIR/motion.json" ]; then
+  # motion.json is produced by `ui_clone.fast recon` and carries the raw
+  # instrumentation this check needs: non-empty intersectionObservers is a
+  # direct hasIOReveal signal, scrollTrigger/scrollTimelines/lenis are direct
+  # scroll-scrub signals, and a WAAPI animation is a splash/intro signal.
+  # Over-triggering here is safer than silently skipping a real motion class.
+  read -r HAS_SCROLL HAS_SPLASH HAS_IO < <(python3 - "$REF_DIR/motion.json" <<'PY'
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
 except Exception:
     d = {}
-s = d.get("signals") if isinstance(d.get("signals"), dict) else {}
-out = ["true" if s.get(k) else "false"
-       for k in ("hasScrollScrub", "hasSplash", "hasIOReveal")]
-print(*out)
+if not isinstance(d, dict):
+    d = {}
+
+
+def truthy_list(key):
+    v = d.get(key)
+    return isinstance(v, list) and len(v) > 0
+
+
+has_io = truthy_list("intersectionObservers") or bool(
+    (d.get("summary") or {}).get("ioCount") or 0
+) if isinstance(d.get("summary"), dict) else truthy_list("intersectionObservers")
+has_scroll = (
+    truthy_list("scrollTrigger")
+    or truthy_list("scrollTimelines")
+    or bool(d.get("lenis"))
+)
+has_splash = truthy_list("waapi")
+print(
+    "true" if has_scroll else "false",
+    "true" if has_splash else "false",
+    "true" if has_io else "false",
+)
 PY
 )
   HAS_SCROLL="${HAS_SCROLL:-false}"; HAS_SPLASH="${HAS_SPLASH:-false}"; HAS_IO="${HAS_IO:-false}"
@@ -392,8 +410,7 @@ if [ "$HAS_SCROLL" = "true" ] || [ "$HAS_IO" = "true" ]; then
 fi
 
 if [ "$RUN_COUNT" -eq 0 ]; then
-  # No motion signals — verification-plan should not have added this row.
-  # Pass cleanly so the gate is not blocked by a no-op.
+  # No motion signals: pass cleanly without running a no-op comparison.
   echo "✅ no motion signals — video compare skipped" >> "$RESULT"
 fi
 
@@ -411,9 +428,7 @@ fi
 } >> "$RESULT"
 
 echo "Wrote $RESULT"
-# Exit-code contract: dispatchers (run-required-checks.sh) and exit-code-based
-# tooling must see divergence as failure — the text-scan gate already does,
-# but `exit 0` on ❌ rows left every exit-code consumer reporting clean.
+# Exit-code tooling must see divergence as failure.
 if [ "$FAIL_COUNT" -gt 0 ]; then
   exit 1
 fi

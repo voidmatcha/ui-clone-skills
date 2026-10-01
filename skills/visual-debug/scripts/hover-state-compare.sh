@@ -45,8 +45,7 @@
 #                            in <ref-dir>/transitions/hover-state/<WxH>/<name>/.
 #                            Default empty = single-viewport (back-compat); the
 #                            inner script's VIEW_W/VIEW_H apply. Comprehensive-
-#                            tier callers should pass the four
-#                            verification-plan.json viewports to catch
+#                            thorough callers should pass all four viewports to catch
 #                            responsive hover regressions (mobile has no
 #                            :hover; tablet collapses hover-to-tap; desktop
 #                            fires the actual arc).
@@ -1470,28 +1469,21 @@ OUT_DIR="$REF_DIR/transitions/hover-state"
 mkdir -p "$OUT_DIR"
 RESULT="$REF_DIR/transitions/hover-state-result.txt"
 
-# Scheduling-signal artifacts. verification-plan.sh adds this gate with
-# severity=block whenever .signals.hasHover=true, but on a Lenis-driven site
-# the regions.json producer emits a single full-page region with no triggerType,
-# so the triggerType jq below finds nothing. Without a cross-check the gate
-# would self-certify PASS while the site ships hover motion completely
-# unverified. These artifacts independently prove hover exists and also carry
-# real selectors we can synthesize targets from.
-PLAN="$REF_DIR/verification-plan.json"
+# Scheduling-signal artifacts. On a Lenis-driven site the regions.json producer
+# may emit a single full-page region with no triggerType, so the triggerType jq
+# below finds nothing. These artifacts independently prove hover exists and
+# carry real selectors from which targets can be synthesized.
 HOVER_CSS="$REF_DIR/hover-css-rules.json"
 HOVER_CAND="$REF_DIR/hover-candidates.json"
 HOVER_MANIFEST="$REF_DIR/states/hover/manifest.json"
 
-# hover_expected — true when the scheduling signal (or any non-empty hover
-# artifact) says hover is present, so an empty target list is a real failure
+# hover_expected — true when any non-empty hover artifact says hover is present,
+# so an empty target list is a real failure
 # rather than a legitimate "nothing to compare" skip. On hosts without jq we
 # cannot read the JSON, so we return non-zero (no FAIL) — the gate's own
 # measurement-row guard is the backstop there.
 hover_expected() {
   command -v jq >/dev/null 2>&1 || return 1
-  if [ -f "$PLAN" ]; then
-    [ "$(jq -r '.signals.hasHover // false' "$PLAN" 2>/dev/null)" = "true" ] && return 0
-  fi
   if [ -f "$HOVER_CSS" ]; then
     [ "$(jq -r 'if type=="array" then length else (.rules // [] | length) end' "$HOVER_CSS" 2>/dev/null || echo 0)" -gt 0 ] 2>/dev/null && return 0
   fi
@@ -1666,15 +1658,27 @@ NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
   echo
 } > "$RESULT"
 
-if [ ! -f "$REGIONS" ]; then
-  if hover_expected; then
-    echo "❌ regions.json missing but signals.hasHover=true / hover artifacts present — hover motion UNVERIFIED" >> "$RESULT"
-    echo "Wrote $RESULT"
-    exit 1
+# Fast recon ref dirs do not produce regions.json; it is a legacy capture
+# artifact that may still exist in older evidence directories.
+# (scripts/extract/capture-region-artifacts.py). The old gate here treated
+# a missing regions.json as proof there was nothing to check and skipped
+# unconditionally once hover_expected() also came back empty, which it
+# always does in default mode (PLAN/HOVER_CSS/HOVER_CAND/HOVER_MANIFEST are
+# all legacy capture artifacts too) — hover motion went completely
+# unverified. Bootstrap a live hover-css-rules.json against the reference
+# URL first (the same probe strict extraction runs, decoupled from the
+# pipeline it was written for) so the target-resolution pass below has real
+# data to work with instead of silently no-opping.
+if [ ! -f "$REGIONS" ] && [ ! -f "$HOVER_CSS" ] && [ ! -f "$HOVER_CAND" ] \
+  && [ ! -f "$HOVER_MANIFEST" ]; then
+  EXTRACT_HOVER_CSS="$PROJECT_ROOT/scripts/extract/extract-hover-css-rules.sh"
+  if [ -f "$EXTRACT_HOVER_CSS" ]; then
+    bash "$EXTRACT_HOVER_CSS" "$SESSION-hover-bootstrap" "$REF_DIR" "$ORIG_URL" \
+      >/dev/null 2>&1 || true
+    # The extractor leaves its session open; a leaked Chrome per run slowed a
+    # CI run into timeouts.
+    agent-browser --session "$SESSION-hover-bootstrap" close >/dev/null 2>&1 || true
   fi
-  echo "✅ no regions.json — hover-state compare skipped (verification-plan should not have required this row)" >> "$RESULT"
-  echo "Wrote $RESULT"
-  exit 0
 fi
 
 # Extract (name, triggerType, selector) tuples where triggerType matches the
@@ -2244,7 +2248,7 @@ hover_fallback_has_unmeasured_entries() {
   PLAN_FILE="$(mktemp "${TMPDIR:-/tmp}/hover-fallback-plan.XXXXXX")"
   track_temp_file "$PLAN_FILE"
   if ! PYTHONPATH="$SCRIPT_PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
-      python3 -m ui_clone.gates.hover_probe plan "$REF_DIR" > "$PLAN_FILE" 2>/dev/null; then
+      python3 -m ui_clone.hover_probe plan "$REF_DIR" > "$PLAN_FILE" 2>/dev/null; then
     return 0
   fi
   python3 - "$PLAN_FILE" "$MEASURED_SEL_FILE" <<'PY'

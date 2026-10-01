@@ -37,6 +37,10 @@ EXCLUDED_DIRS = {
     # Gitignored root-level clone output (`/impl`); the generated site keeps
     # its own name, and no shipped surface has an `impl/` directory.
     "impl",
+    # Gitignored `lake build` output under formal/lean/ (formal/lean/.gitignore).
+    # Its .olean/.setup.json artifacts bake in this machine's absolute build
+    # path; never shipped and never checked into git.
+    ".lake",
 }
 # Host-integration surfaces that ARE scanned (agent definitions and manifests
 # ship to users): .claude-plugin/, .codex-plugin/, .codex/, docs/.

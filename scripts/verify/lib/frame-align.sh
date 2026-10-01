@@ -337,3 +337,29 @@ arc_calibrated_verdict() {
   echo "  ❌ arc(cal): impl arc differs from both ref recordings by ${impl_delta} frames (> live-calibrated tol ${tol}) — wrong splash timeline"
   return 1
 }
+
+# self_calibrated_pass <ssim> <threshold> <self_ssim> <margin>
+#   Frame-level self-calibration for non-splash (selector-driven) modes —
+#   click-state-compare.sh's opt-in fix for a ROI whose content is not fully
+#   deterministic across two independent page loads (e.g. a background
+#   canvas bleeding into a small crop): a frame passes when its impl SSIM
+#   meets min(threshold, self_ssim - margin), where self_ssim is the SAME
+#   frame's ref-vs-refcal (ref recorded twice) SSIM — the reference's own
+#   measured noise floor at that frame. This can only WIDEN the effective
+#   threshold, never narrow it past the static one: when the reference is
+#   perfectly reproducible (self_ssim ~= 1.0) the static threshold applies
+#   unchanged, and a floor below zero is not possible (SSIM is bounded).
+#   Prints "<is_pass:0|1>\t<effective_threshold>". A missing/empty self_ssim
+#   (refcal frame absent) falls back to the static threshold — calibration
+#   can only help, never silently substitute for a missing measurement.
+self_calibrated_pass() {
+  local ssim="$1" threshold="$2" self_ssim="${3:-}" margin="${4:-0.03}"
+  local effective="$threshold"
+  if [[ -n "$self_ssim" ]]; then
+    effective=$(awk -v t="$threshold" -v s="$self_ssim" -v m="$margin" \
+      'BEGIN { floor = s - m; print (floor < t) ? floor : t }')
+  fi
+  local is_pass
+  is_pass=$(awk -v a="$ssim" -v b="$effective" 'BEGIN{print (a+0 >= b+0) ? 1 : 0}')
+  printf '%s\t%s\n' "$is_pass" "$effective"
+}

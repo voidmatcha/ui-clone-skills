@@ -1977,7 +1977,7 @@ def _prune_auto_dispatch_regions(
                         "triggerType": trigger,
                         "reason": (
                             "auto dispatch-only region was not live-captured "
-                            "and current verification-plan signals are false"
+                            "and current capture signals are false"
                         ),
                     }
                 )
@@ -2016,12 +2016,15 @@ def _signal_keys_for_trigger(trigger: str) -> tuple[str, ...]:
     return ()
 
 
-def _verification_signals(ref_dir: Path) -> dict[str, Any]:
+def _capture_signals(ref_dir: Path) -> dict[str, Any]:
+    """Read optional normalized capture signals from the recon motion artifact."""
     try:
-        plan = json.loads((ref_dir / "verification-plan.json").read_text(encoding="utf-8"))
+        motion = json.loads((ref_dir / "motion.json").read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         return {}
-    signals = plan.get("signals") if isinstance(plan, dict) else None
+    if not isinstance(motion, dict):
+        return {}
+    signals = motion.get("signals")
     return signals if isinstance(signals, dict) else {}
 
 
@@ -2705,7 +2708,7 @@ def main(argv: list[str] | None = None) -> int:
     session = summary["session"]
     if auto_spec:
         regions = _prune_auto_dispatch_regions(
-            regions, summary["skipped"], _verification_signals(ref_dir)
+            regions, summary["skipped"], _capture_signals(ref_dir)
         )
     dispatch_is_obligation = not _spec_is_bridge_owned(ref_dir)
     capturable_count = sum(
@@ -2784,7 +2787,7 @@ def _unlock_scroll_cap(session: str) -> None:
     bounds, so the hit-test correctly reports it as present but unreachable
     ("selector matches N elements but none are hoverable") — not a capture
     bug, but a real gap this script had relative to section-compare.sh and
-    runtime-text-sequence-check.sh, which already carry this unlock.
+    later diagnostics, which already carry this unlock.
 
     Directly nulling the inline max-height is instant and does not touch
     scroll position or trigger a real scroll journey — unlike a wheel-scroll

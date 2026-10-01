@@ -474,9 +474,9 @@ with open(json_path, "w") as f:
     json.dump(rows, f, indent=2, default=str)
 
 # ── Status sidecar (gate-readable) ──
-# tree-diff.json is raw-pair data; verification-plan gates need a top-level
-# `status` field to decide pass/fail. Write a separate sidecar that the
-# gate consumer reads. status=fail when any critical/major/layout-major
+# tree-diff.json is raw-pair data; consumers need a top-level `status` field to
+# decide pass/fail. Write a separate sidecar. status=fail when any
+# critical/major/layout-major
 # pair exists — same definition as the exit code below.
 status_path = os.path.join(out_dir, "tree-diff-status.json")
 total_fail = counts["critical"] + counts["major"] + counts["layout-major"]

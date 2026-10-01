@@ -174,20 +174,16 @@ js = os.path.join(out_dir, "keyframes-diff.json")
 with open(js, "w") as f:
     json.dump(payload, f, indent=2)
 
-# run-required-checks dispatches this check into <ref-dir>/transitions because
-# verification-plan declares transitions/keyframes-diff-result.txt. Keep the
-# legacy root JSON too so transition-proof-rollup's historical read path
-# (<ref-dir>/keyframes-diff.json) remains populated.
+# Keep transition artifacts under <ref-dir>/transitions. Preserve the legacy
+# root JSON for existing diagnostic consumers.
 if os.path.basename(out_dir) == "transitions":
     root_js = os.path.join(os.path.dirname(out_dir), "keyframes-diff.json")
     with open(root_js, "w") as f:
         json.dump(payload, f, indent=2)
 
 # ── Canonical result artifact ──
-# verification-plan declares this check's artifact as
-# transitions/keyframes-diff-result.txt; without writing it the gate keeps
-# reporting MISSING_ARTIFACT even after the check runs (producer/plan
-# filename drift). Verdict follows the plan's "warn" severity contract:
+# The stable result artifact is transitions/keyframes-diff-result.txt.
+# Verdict remains advisory:
 # PASS when ref and impl keyframes match, WARN when names are missing or
 # shared keyframes diverge.
 result = os.path.join(out_dir, "keyframes-diff-result.txt")

@@ -548,9 +548,7 @@ def _looks_like_clone_tool(tool_name: str, tool_input: dict[str, Any]) -> bool:
         signal in blob
         for signal in (
             "tmp/ref/",
-            "ui_clone.gate",
-            "ui_clone.pipeline",
-            "ui_clone.goal",
+            "ui_clone.fast",
             "section-compare",
             "transition-compare",
             "visual-debug",

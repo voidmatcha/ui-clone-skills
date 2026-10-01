@@ -20,7 +20,7 @@ LAUNCH_KEYS = (
 )
 
 
-@pytest.mark.parametrize("kind", ["hover", "scroll", "states"])
+@pytest.mark.parametrize("kind", ["hover", "scroll"])
 @pytest.mark.parametrize("configured", [False, True])
 def test_reuse_preserves_caller_browser_identity(
     tmp_path: Path, kind: str, configured: bool
@@ -110,7 +110,7 @@ def test_reuse_preserves_caller_browser_identity(
     assert proc.returncode == 0, proc.stderr
 
 
-@pytest.mark.parametrize("kind", ["hover", "scroll", "states"])
+@pytest.mark.parametrize("kind", ["hover", "scroll"])
 @pytest.mark.parametrize("wrong_origin", [False, True])
 @pytest.mark.parametrize("reuse", [False, True])
 def test_capture_validates_recorded_redirect(

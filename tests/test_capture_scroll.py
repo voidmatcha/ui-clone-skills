@@ -714,8 +714,7 @@ def test_derived_session_wait_uses_splash_summary_duration(tmp_path: Path) -> No
 
 def test_reuse_session_flag_uses_callers_session(tmp_path: Path) -> None:
     """--reuse-session → caller's session directly (no -scroll suffix). For
-    when capture-scroll.sh runs sequentially after capture-states.sh on a
-    shared session orchestrated by capture.sh."""
+    when capture-scroll.sh runs on a caller-owned shared session."""
     ref_dir = tmp_path / "ref"
     stops = [_stop(0, 0)]
     bin_dir = _make_fake_agent_browser(

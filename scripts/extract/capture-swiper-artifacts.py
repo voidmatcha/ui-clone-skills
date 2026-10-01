@@ -628,13 +628,19 @@ def _unsupported_authored_swipers(ref_dir: Path) -> list[dict[str, str]]:
 
 def _has_swiper_signal(ref_dir: Path) -> bool:
     try:
-        plan: Any = json.loads(
-            (ref_dir / "verification-plan.json").read_text(encoding="utf-8")
+        motion: Any = json.loads(
+            (ref_dir / "motion.json").read_text(encoding="utf-8")
         )
     except (FileNotFoundError, json.JSONDecodeError):
         return False
-    signals = plan.get("signals") if isinstance(plan, dict) else None
-    return isinstance(signals, dict) and signals.get("hasSwiper") is True
+    if not isinstance(motion, dict):
+        return False
+    libraries = motion.get("libraries")
+    if isinstance(libraries, list) and any(
+        "swiper" in str(item).lower() for item in libraries
+    ):
+        return True
+    return any("swiper" in str(key).lower() and bool(value) for key, value in motion.items())
 
 
 def main(argv: list[str] | None = None) -> int:

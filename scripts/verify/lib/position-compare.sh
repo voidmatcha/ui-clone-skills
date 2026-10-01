@@ -22,7 +22,7 @@
 #   Compares same-named *.png pairs (sorted). Per-pair SSIM via ffmpeg; pairs
 #   under threshold get an AE diff image in <diff-dir> and a table row.
 #   Prints "Total positions compared: N" and "Pass: X, Fail: Y" (the tally
-#   shape transition-proof-rollup.sh and the post-implement gate parse).
+#   shape used by motion diagnostics).
 #   Returns 0 only when N > 0 and Y == 0. Anti-bypass: 0 compared pairs is a
 #   vacuous run and returns 1 — an empty capture must never pass. A ref
 #   position with no same-named impl frame is a FAIL row, never a skip.

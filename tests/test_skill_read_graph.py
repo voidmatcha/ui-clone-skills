@@ -185,7 +185,7 @@ def test_skill_reads_command_reports_and_flags_budget(
 
     assert review_checks.report_skill_reads() == 0
     out = capsys.readouterr().out
-    assert "reverse-engineering-full-clone: mandatory path" in out
+    assert "reverse-engineering-default-clone: mandatory path" in out
     assert "WARNING:" not in out
 
     monkeypatch.setattr(

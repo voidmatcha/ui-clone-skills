@@ -77,8 +77,9 @@ Choose one route and read only its linked material:
    [references/standalone-driver.md](references/standalone-driver.md). Run the
    deterministic driver before manual probes. A successful reference-only run
    is terminal for this skill.
-2. **A structured driver failure names one signal, or `<local-url>` requires a
-   matching capture:** read
+2. **The caller names extra evidence recon does not take (transition video,
+   scroll trajectory, hover inventory, click states), a named recon step
+   failed, or `<local-url>` requires a matching capture:** read
    [references/manual-capture.md](references/manual-capture.md), then only the
    phase document it routes to.
 3. **Only when a concrete element, scroll state machine, hover absence, replay
@@ -98,7 +99,7 @@ UI_CLONE_ROOT="${PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${UI_CL
 if [ -z "$UI_CLONE_ROOT" ]; then
   UI_CLONE_ROOT="$(cat "$HOME/.config/ui-clone-skills/root" 2>/dev/null || true)"
 fi
-[ -n "$UI_CLONE_ROOT" ] && [ -f "$UI_CLONE_ROOT/ui_clone/pipeline.py" ] || {
+[ -n "$UI_CLONE_ROOT" ] && [ -f "$UI_CLONE_ROOT/ui_clone/fast/recon.py" ] || {
   echo "ui-capture: installed plugin root is unavailable" >&2
   exit 2
 }
@@ -110,8 +111,8 @@ URL='<reference-url>'
 COMPONENT='<component-or-capture>'
 SESSION='<project-name>'
 WORK_DIR="$PWD"
-uv run --project "$UI_CLONE_ROOT" --no-dev --frozen python -m ui_clone.pipeline \
-  "$URL" "$COMPONENT" "$SESSION" run --phases 0A,1,2
+uv run --project "$UI_CLONE_ROOT" --no-dev --frozen python -m ui_clone.fast recon \
+  "$URL" "$COMPONENT" "$SESSION" --intent capture
 CAPTURE_STATUS=$?
 if [ "$PWD" != "$WORK_DIR" ]; then
   echo "ui-capture: driver changed the caller workspace" >&2
@@ -130,28 +131,33 @@ another pipeline: it can turn a failed capture into exit 0. Preserve the driver
 status in `CAPTURE_STATUS` exactly as shown.
 
 **Standalone success is terminal.** Do not run
-the manual Phase 1/2 commands or open another agent-browser session after a
+the manual capture commands or open another agent-browser session after a
 successful reference-only run. Report the canonical ref directory and stop.
 
 ## Capture contract
 
-The baseline driver owns session reset, viewport-before-navigation, splash
-calibration, scroll and DOM state capture, hover inventory, screenshots,
-recording, extraction, and the reference gate. Stop on its structured
-`capture-error.json`; do not replace a failed driver stage with an improvised
-parallel corpus.
+The recon driver owns session reset, viewport-before-navigation, intro-settle
+calibration, per-width design tokens, GPU/motion surface probing, and the
+per-section spec sweep; it writes `tmp/ref/<component>/recon.json` as its
+index with a per-step `captureStatus`. A nonzero exit means `recon.json` has at
+least one `"ok": false` step — read that step's `error` field before retrying;
+do not replace a failed step with an improvised parallel corpus.
 
-Only when manual transition work is routed, run [detection.md](detection.md)
-first, classify the trigger before recording, and follow
-[capture-transitions.md](capture-transitions.md). Every `regions.json` entry with
-`triggerType` must list its concrete files in `artifacts`; consumers do not infer
-filenames. Validate the inventory with
+Recon does not record scroll/hover/click video, a fuller scroll trajectory, or
+a `:hover` CSS/JS inventory. Only when the caller asked for that evidence, read
+[references/manual-capture.md](references/manual-capture.md) for the standalone
+scripts that produce it from the live URL alone, using the recon directory as
+their shared input. Only for a manual transition recording, run
+[detection.md](detection.md) first, classify the trigger before recording, and
+follow [capture-transitions.md](capture-transitions.md). Every `regions.json`
+entry with `triggerType` must list its concrete files in `artifacts`; consumers
+do not infer filenames. Validate the inventory with
 `capture-artifact-inventory-check.sh` before handoff.
 
-## Phase 1 and later manual work
+## Manual and comparison work
 
-Manual phases are conditional diagnostics, not the fresh-capture default. Only
-when route 2 applies, read the single phase document routed from
+Manual capture is conditional, not the fresh-capture default. Only when route 2
+applies, read the single phase document routed from
 `references/manual-capture.md`.
 
 Scroll controller signals such as `window.scrollTo`, `scrollYProgress`,
@@ -160,9 +166,9 @@ shape `initial → active/expanded → settled/returned`. A single endpoint fram
 does not prove a scroll state-machine. Replay evidence must follow the paired
 track and manifest contract described in the conditional reference.
 
-When `<local-url>` is supplied, reproduce the same states and timing, then run
-`../visual-debug/verification.md` Phase D only. Produce numeric evidence and
-[comparison-page.md](comparison-page.md). A mismatch returns evidence to
+When `<local-url>` is supplied, reproduce the same states and timing, run the
+applicable comparison script named by [visual-debug](../visual-debug/SKILL.md),
+and produce numeric evidence plus [comparison-page.md](comparison-page.md). A mismatch returns evidence to
 `visual-debug` or the caller; `ui-capture` does not diagnose or auto-fix it.
 
 ## Completion
@@ -179,5 +185,5 @@ agent-browser --session <session-name> close
 ```
 
 Return the canonical ref directory and status. If called by
-`ui-reverse-engineering`, return evidence to its active pipeline; capture success
-alone never satisfies that pipeline's completion contract.
+`ui-reverse-engineering`, return evidence to its active recon/build/QA flow;
+capture success alone never satisfies that flow's completion contract.

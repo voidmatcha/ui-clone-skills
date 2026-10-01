@@ -18,9 +18,9 @@ import re
 import subprocess
 import sys
 
-from ui_clone.hooks._common import extract_tool_command as _extract_tool_command
-from ui_clone.hooks._common import find_project_root as _find_project_root
-from ui_clone.hooks._common import find_ref_dir as _find_ref_dir
+from ui_clone.hooks._default import extract_tool_command as _extract_tool_command
+from ui_clone.hooks._default import find_project_root as _find_project_root
+from ui_clone.hooks._default import find_ref_dir as _find_ref_dir
 
 # Single-call snippet: idempotently install error listeners (first call) and
 # collect accumulated errors. Folds the previous inject + collect pair into one
@@ -176,10 +176,8 @@ def main() -> None:
     search_root = project_root / "tmp" / "ref"
     ref_dir = _find_ref_dir(search_root)
 
-    # Only run if inside a ui-re project with an active WIP marker
+    # Only run inside a project with a default-flow recon capture.
     if ref_dir is None:
-        sys.exit(0)
-    if not (ref_dir / ".ui-re-active").is_file():
         sys.exit(0)
 
     # Parse bash command from stdin

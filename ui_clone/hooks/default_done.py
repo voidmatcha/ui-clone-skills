@@ -1,0 +1,286 @@
+"""Default-flow "done" guard: no done without a passing, fresh fast QA.
+
+Default clone mode (skills/ui-reverse-engineering/SKILL.md) runs
+`python -m ui_clone.fast recon` (writes `tmp/ref/<component>/recon.json`) and
+closes out with `python -m ui_clone.fast qa ... --impl-root impl` (writes
+`tmp/ref/<component>/fast-qa.json` with a top-level `"pass"` boolean). A
+default-flow ref is identified by `recon.json`
+(`ui_clone.hooks._default.is_default_mode_ref`). This is the only completion
+guard for the default flow and never fires outside a clone project (no
+`tmp/ref/` at all).
+
+Two call sites:
+  - `main()` — a Stop hook. Blocks the stop ONCE per turn (never loops: a
+    re-entrant stop, `stop_hook_active` true, is always allowed) when any
+    default-mode ref this session touched has missing, failing, or stale fast
+    QA.
+  - `declaration_block_reason()` — called from `pre_bash.main()` on every Bash
+    command. Denies a
+    declaration command (`git commit`/`git push`, `gh pr create`/`merge`)
+    under the same condition, including through `git -C <dir>`, `git -c k=v`,
+    and `command`/`env` wrappers (handled by `_is_declaration_command`'s
+    `CMD_WRAPPED_POSITION_PREFIX`).
+
+Escape hatch: `UI_RE_SKIP_DEFAULT_DONE=1` disables both call sites.
+
+Usage: python -m ui_clone.hooks.default_done
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+from ui_clone.hooks._default import (
+    CMD_WRAPPED_POSITION_PREFIX,
+    _flag_value,
+    _module_args,
+    _shell_tokens,
+    find_project_root,
+    is_default_mode_ref,
+    load_json_safe,
+    sanitize_command_for_deny,
+    session_id_from_payload,
+    should_enforce_ref_for_session,
+    target_ref_dir_for_ui_re_command,
+)
+
+IMPL_ROOT_MARKER_NAME = ".default-done-impl-root"
+
+# Excluded when scanning implementation source for staleness: build/dependency
+# output that changes on every `npm install`/`npm run build` without the agent
+# touching source, which would otherwise make a genuinely fresh fast-qa look
+# stale forever.
+_EXCLUDED_IMPL_DIR_NAMES = frozenset({"node_modules", "dist", ".git", "build", ".next"})
+
+_GIT_GLOBAL_OPTS = (
+    r"(?:(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path)\s+\S+\s+"
+    r"|--?[\w-]+(?:=\S+)?\s+)*"
+)
+_DECLARATION_PATTERNS = re.compile(
+    rf"{CMD_WRAPPED_POSITION_PREFIX}(?:"
+    rf"git\s+{_GIT_GLOBAL_OPTS}(?:commit|push)\b"
+    r"|gh\s+pr\s+(?:create|merge|close)\b"
+    r")"
+)
+
+
+def _is_declaration_command(cmd: str) -> bool:
+    """Return whether *cmd* publishes or declares completion.
+
+    Quoted arguments and heredoc bodies are blanked before matching so prose
+    such as a commit message containing ``git push`` cannot trigger the guard.
+    """
+    if not cmd:
+        return False
+    return bool(_DECLARATION_PATTERNS.search(sanitize_command_for_deny(cmd).lstrip()))
+
+
+def record_fast_impl_root(cmd: str, project_root: Path, cwd: Path | None = None) -> None:
+    """Remember the `--impl-root` passed to a `ui_clone.fast qa` command.
+
+    fast-qa.json's `domStrategy` records only a strategy label, not the impl
+    root path, so the freshness check below has nothing else to resolve
+    "the implementation source tree for this ref" from. Writes a small marker
+    file under the targeted ref dir; best-effort, never raises (called from
+    the Bash PreToolUse hook, which must never break on bookkeeping).
+    """
+    tokens = _shell_tokens(cmd)
+    if not tokens:
+        return
+    fast_args = _module_args(tokens, "ui_clone.fast")
+    if not fast_args or fast_args[0] != "qa":
+        return
+    impl_root = _flag_value(fast_args[1:], "--impl-root")
+    if not impl_root:
+        return
+    ref_dir = target_ref_dir_for_ui_re_command(cmd, project_root, cwd=cwd)
+    if ref_dir is None:
+        return
+    try:
+        ref_dir.mkdir(parents=True, exist_ok=True)
+        (ref_dir / IMPL_ROOT_MARKER_NAME).write_text(impl_root, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _resolve_impl_root(ref_dir: Path, project_root: Path) -> Path:
+    """Priority: UI_CLONE_IMPL_ROOT env, the recorded `--impl-root` marker,
+    else the default-mode convention `<project>/impl`."""
+    env_root = os.environ.get("UI_CLONE_IMPL_ROOT", "").strip()
+    if env_root:
+        candidate = Path(env_root)
+        if candidate.is_dir():
+            return candidate
+    marker = ref_dir / IMPL_ROOT_MARKER_NAME
+    if marker.is_file():
+        try:
+            value = marker.read_text(encoding="utf-8").strip()
+        except OSError:
+            value = ""
+        if value:
+            candidate = Path(value)
+            if not candidate.is_absolute():
+                candidate = project_root / candidate
+            return candidate
+    return project_root / "impl"
+
+
+def _newest_impl_mtime(impl_root: Path) -> float | None:
+    """Newest file mtime under `impl_root` (preferring `impl_root/src`),
+    excluding build/dependency output directories."""
+    src = impl_root / "src" if (impl_root / "src").is_dir() else impl_root
+    if not src.is_dir():
+        return None
+    newest: float | None = None
+    for path in src.rglob("*"):
+        if any(part in _EXCLUDED_IMPL_DIR_NAMES for part in path.parts):
+            continue
+        if not path.is_file():
+            continue
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if newest is None or mtime > newest:
+            newest = mtime
+    return newest
+
+
+def _qa_problem(ref_dir: Path, project_root: Path) -> str | None:
+    """Blocking reason for `ref_dir`'s fast QA, or None when it is clean."""
+    component = ref_dir.name
+    qa_path = ref_dir / "fast-qa.json"
+    if not qa_path.is_file():
+        return (
+            f"'{component}': fast QA has not been run ({qa_path} is missing). "
+            f"Run: python -m ui_clone.fast qa <ref-url> <impl-url> {component} <session> "
+            f"--ref-root {ref_dir.parent} --impl-root impl"
+        )
+    report: dict[str, Any] | None = load_json_safe(qa_path)
+    if report is None:
+        return (
+            f"'{component}': fast QA report at {qa_path} is unreadable/corrupt. "
+            f"Re-run: python -m ui_clone.fast qa <ref-url> <impl-url> {component} <session> "
+            f"--ref-root {ref_dir.parent} --impl-root impl"
+        )
+    if report.get("pass") is not True:
+        return (
+            f"'{component}': fast QA did not pass (pass={report.get('pass')!r}) at {qa_path}. "
+            f"Fix the reported diffs, then re-run fast qa."
+        )
+    scope = report.get("scope")
+    if not isinstance(scope, dict) or scope.get("acceptanceEligible") is not True:
+        return (
+            f"'{component}': {qa_path} is an iteration-only QA report, not final acceptance evidence. "
+            "Run fast qa without --widths so the complete canonical sweep is recorded."
+        )
+    impl_root = _resolve_impl_root(ref_dir, project_root)
+    if impl_root.is_dir():
+        try:
+            qa_mtime = qa_path.stat().st_mtime
+        except OSError:
+            qa_mtime = None
+        newest = _newest_impl_mtime(impl_root)
+        if qa_mtime is not None and newest is not None and newest > qa_mtime:
+            return (
+                f"'{component}': fast QA at {qa_path} is stale — implementation source under "
+                f"{impl_root} changed after it was written. Re-run: python -m ui_clone.fast qa "
+                f"<ref-url> <impl-url> {component} <session> --ref-root {ref_dir.parent} "
+                f"--impl-root {impl_root}"
+            )
+    return None
+
+
+def _touched_default_mode_refs(project_root: Path, session_id: str) -> list[Path]:
+    """Default-mode refs this session touched (session ownership markers)."""
+    search_root = project_root / "tmp" / "ref"
+    if not search_root.is_dir():
+        return []
+    refs: list[Path] = []
+    for entry in sorted(search_root.iterdir()):
+        if not entry.is_dir() or not is_default_mode_ref(entry):
+            continue
+        if should_enforce_ref_for_session(entry, session_id):
+            refs.append(entry)
+    return refs
+
+
+def _skip_enforcement() -> bool:
+    return os.environ.get("UI_RE_SKIP_DEFAULT_DONE", "").strip() == "1"
+
+
+def _block_reason(project_root: Path, session_id: str) -> str | None:
+    """Combined blocking reason across every touched default-mode ref, or None."""
+    problems = [
+        problem
+        for ref_dir in _touched_default_mode_refs(project_root, session_id)
+        if (problem := _qa_problem(ref_dir, project_root)) is not None
+    ]
+    if not problems:
+        return None
+    header = (
+        "⛔ UI-RE default-mode done guard: fast QA is not clean for this clone. "
+        "Declaring done (or stopping) before it passes ships an unverified clone."
+    )
+    return "\n\n".join([header, *problems])
+
+
+def declaration_block_reason(cmd: str, project_root: Path, session_id: str) -> str | None:
+    """Block reason for a declaration command (commit/push/PR), or None to allow.
+
+    Called from `pre_bash.main()` on every Bash command;
+    `_is_declaration_command` already recognizes `git -C <dir>`, `git -c k=v`,
+    and `command`/`env` wrapper forms.
+    """
+    if _skip_enforcement() or not _is_declaration_command(cmd):
+        return None
+    return _block_reason(project_root, session_id)
+
+
+def _coerce_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() == "true"
+    return False
+
+
+def main() -> None:
+    if _skip_enforcement():
+        sys.exit(0)
+
+    raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+    data: dict[str, Any] = {}
+    if raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            data = parsed
+
+    # Re-entrancy guard: never loop. A stop hook re-invoked because THIS (or
+    # any other) Stop hook already blocked once carries stop_hook_active=true;
+    # allow it through unconditionally rather than blocking a second time.
+    if _coerce_bool(data.get("stop_hook_active")):
+        sys.exit(0)
+
+    project_root = find_project_root()
+    if not (project_root / "tmp" / "ref").is_dir():
+        # Not a clone project at all — no enforcement.
+        sys.exit(0)
+
+    session_id = session_id_from_payload(data)
+    reason = _block_reason(project_root, session_id)
+    if reason is None:
+        sys.exit(0)
+    print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

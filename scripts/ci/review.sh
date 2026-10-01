@@ -10,7 +10,6 @@
 #   [] Tests pass
 #   [] Security gate passes
 #   [] Sub-doc step numbers match SKILL.md pipeline
-#   [] Gate artifact checks match sub-doc output timing
 #   [] No stale refs to deleted files (validate-gate.sh, run-pipeline.sh, ui_skills.*)
 #   [] README numbers accurate (sub-doc count, token count, FPS)
 #   [] Cross-skill refs use correct relative paths (../visual-debug/...)
@@ -78,25 +77,11 @@ fi
 # ── 3. Step numbering consistency ──
 section "Step numbering"
 
-# bundle-analysis.md must say Step 5c-a (split from 5c in v0.4.3)
-if head -1 skills/ui-reverse-engineering/bundle-analysis.md | grep -q "Step 5c-a"; then
-  ok "bundle-analysis.md: Step 5c-a"
+# bundle-analysis.md belongs to the default flow's recon step (Step 1)
+if head -1 skills/ui-reverse-engineering/bundle-analysis.md | grep -q "Step 1"; then
+  ok "bundle-analysis.md: Step 1"
 else
-  err "bundle-analysis.md: title should say Step 5c-a (not Step 5c, not Step 6)"
-fi
-
-# bundle-verification.md must say Step 5c-b (split from 5c in v0.4.3)
-if head -1 skills/ui-reverse-engineering/bundle-verification.md | grep -q "Step 5c-b"; then
-  ok "bundle-verification.md: Step 5c-b"
-else
-  err "bundle-verification.md: title should say Step 5c-b"
-fi
-
-# animation-detection.md must say Step 6
-if head -1 skills/ui-reverse-engineering/animation-detection.md | grep -q "Step 6"; then
-  ok "animation-detection.md: Step 6"
-else
-  err "animation-detection.md: title should say Step 6"
+  err "bundle-analysis.md: title should say Step 1 (default-flow recon)"
 fi
 
 # ── 4. Stale references ──
@@ -208,51 +193,6 @@ else
   err "skill evals reference repo artifacts that do not exist (run: python3 scripts/ci/review_checks.py eval-grounding)"
 fi
 
-# ── 4c. Scoped-evidence producer release manifest ──
-section "Scoped producer hashes"
-
-if python3 scripts/ci/review_checks.py scoped-producers; then
-  ok "scoped-evidence producers match ui_clone/scoped_producers.sha256.json"
-else
-  err "scoped producer changed without regenerating the manifest (run: python -m ui_clone.scoped_producers --write)"
-fi
-
-# ── 5. Gate-artifact timing ──
-section "Gate-artifact timing"
-
-# external-sdks.json must appear in gate_spec, not gate_bundle. Post-Item-5
-# refactor: Gate methods live in ui_clone/gates/<area>.py (one module per
-# gate). Inspect each gate file's AST so the check stays correct as helper
-# methods are added near the gate function (string-slicing misclassified the
-# paid-features cross-validator that scans extraction artifacts).
-if uv run python -c "
-import ast, pathlib, sys
-def gate_body(path: str, fn_name: str) -> str | None:
-    if not pathlib.Path(path).is_file():
-        return None
-    tree = ast.parse(open(path).read())
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == fn_name:
-            return ast.unparse(node)
-    return None
-
-bundle_body = gate_body('ui_clone/gates/bundle.py', 'gate_bundle')
-spec_body = gate_body('ui_clone/gates/spec.py', 'gate_spec')
-if bundle_body is None or spec_body is None:
-    print('gate_bundle / gate_spec missing from ui_clone/gates/', file=sys.stderr)
-    sys.exit(1)
-if 'external-sdks' in bundle_body:
-    print('external-sdks.json is in gate_bundle (should be in gate_spec)', file=sys.stderr)
-    sys.exit(1)
-if 'external-sdks' not in spec_body:
-    print('external-sdks.json missing from gate_spec', file=sys.stderr)
-    sys.exit(1)
-" 2>/dev/null; then
-  ok "external-sdks.json in gate_spec (not gate_bundle)"
-else
-  err "external-sdks.json gate placement wrong"
-fi
-
 # ── 6. Section name keyword sync ──
 section "Section keyword sync"
 
@@ -280,15 +220,6 @@ fi
 
 # ── 7. README accuracy ──
 section "README accuracy"
-
-# Sub-doc count
-ACTUAL_SUBDOCS=$(find skills -name "*.md" ! -name "SKILL.md" ! -path '*/prompts/*' | wc -l | tr -d ' ')
-README_COUNT=$(grep -oE '[0-9]+ focused sub-docs' README.md | grep -oE '[0-9]+')
-if [ "$ACTUAL_SUBDOCS" = "$README_COUNT" ]; then
-  ok "sub-doc count matches README ($ACTUAL_SUBDOCS)"
-else
-  err "sub-doc count: actual=$ACTUAL_SUBDOCS, README=$README_COUNT"
-fi
 
 # FPS default
 FPS_DEFAULT=$(grep -oE 'FPS="\$\{FPS:-[0-9]+\}"' scripts/verify/video-transition-compare.sh | grep -oE '[0-9]+')
@@ -374,31 +305,6 @@ else
   ok "subprocess.run without timeout= at baseline ($NO_TIMEOUT_COUNT)"
 fi
 
-# ── 9a. gates.md thinness guard ──
-# docs/gates.md is re-read whenever an agent touches a gate (AGENTS.md points at
-# it), so it MUST stay a thin per-gate lookup. Round-by-round narrative belongs
-# in docs/gate-hardening-history.md.
-section "gates.md thinness"
-GATES_MD="docs/gates.md"
-GATES_MAXLINE=1500
-GATES_MAXBYTES=20000
-if [ -f "$GATES_MD" ]; then
-  GATES_MAXLEN=$(awk '{ if (length($0) > m) m = length($0) } END { print m + 0 }' "$GATES_MD")
-  GATES_SIZE=$(wc -c < "$GATES_MD" | tr -d ' ')
-  if [ "$GATES_MAXLEN" -gt "$GATES_MAXLINE" ]; then
-    err "docs/gates.md has a ${GATES_MAXLEN}-char line (limit ${GATES_MAXLINE}) — relocate narrative prose to docs/gate-hardening-history.md"
-  else
-    ok "docs/gates.md longest line ${GATES_MAXLEN} ≤ ${GATES_MAXLINE}"
-  fi
-  if [ "$GATES_SIZE" -gt "$GATES_MAXBYTES" ]; then
-    err "docs/gates.md is ${GATES_SIZE}B (limit ${GATES_MAXBYTES}B) — relocate history to docs/gate-hardening-history.md"
-  else
-    ok "docs/gates.md size ${GATES_SIZE}B ≤ ${GATES_MAXBYTES}"
-  fi
-else
-  warn "docs/gates.md not found — skipping thinness guard"
-fi
-
 # ── 10. Language consistency ──
 section "Language"
 
@@ -415,19 +321,16 @@ fi
 # ── 11. .codex/ tracked-content invariant ──
 section ".codex/ tracked content"
 
-# Follow-up review (MINOR): install.sh's
-# CODEX_PLUGIN_PROJECTION_ITEMS narrows the ".codex" projection to
-# ".codex/agents" specifically so a maintainer-local, gitignored
-# ".codex/hooks.json" (the Codex analogue of .claude/settings.json) can never
-# reach the distributed plugin projection/cache. That narrowing is only
-# correct as long as ".codex/agents" stays the ONLY thing actually tracked in
-# git under ".codex/" — this turns that assumption from an install.sh comment
-# into an enforced invariant.
-CODEX_TRACKED=$(git ls-files .codex 2>/dev/null | grep -v '^\.codex/agents/' || true)
+# `.codex/hooks.json` is a maintainer-local development file. The distributed
+# plugin no longer ships native strict-pipeline agents, so no file under
+# `.codex/` may be tracked or projected into the install cache.
+CODEX_TRACKED=$(git ls-files .codex 2>/dev/null | while IFS= read -r path; do
+  [ -e "$path" ] && printf '%s\n' "$path"
+done)
 if [ -z "$CODEX_TRACKED" ]; then
-  ok ".codex/ tracks only agents/ (install.sh's projection narrowing is sound)"
+  ok ".codex/ contains no tracked distribution files"
 else
-  err ".codex/ tracks files outside agents/ — install.sh's CODEX_PLUGIN_PROJECTION_ITEMS=\".codex/agents\" no longer covers everything shipped, or a maintainer-local file was accidentally committed: $CODEX_TRACKED"
+  err ".codex/ contains tracked maintainer-local files: $CODEX_TRACKED"
 fi
 
 # ── Summary ──

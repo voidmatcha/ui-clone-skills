@@ -2,27 +2,26 @@
 
 Generate `$OUT_DIR/compare.html` for side-by-side human review of original vs clone.
 
-## Phase 4A: Pixel-Perfect Visual Gate (MANDATORY — run BEFORE generating compare.html)
+## Numeric comparison (run before generating compare.html)
 
-> **Read and execute `visual-debug/verification.md` Phase D1 (Visual Gate) for each major section of the page.**
-> Visual Gate (clip screenshot diff) is the objective pass/fail criterion. If it fails, run Phase D2 (Numerical Diagnosis) to find and fix the CSS mismatch, then re-run Phase D1.
+Run `python -m ui_clone.fast qa` for the page-level comparison. For an extra
+state that QA does not capture, use the applicable paired motion script named
+in `ui-reverse-engineering/final-qa.md`.
 
 For each section in `regions.json` plus any static-only sections (header, footer, hero):
-1. Follow `visual-debug/verification.md` Phase D1 to capture clip screenshots and run pixel diff
-2. Run `visual-debug/verification.md` Phase D2 (`computed-diff.sh` per selector) and keep its printed table
+1. Record the corresponding `fast-qa.json` slice row or paired-state result.
+2. On failure, run `computed-diff.sh` for its selectors and keep the printed table.
 
-The D2 table must be embedded in the compare.html output (see HTML structure
-below). There is no `pixel-perfect-diff.json` at page level — that file is the
-scoped-clone artifact of `python -m ui_clone.scoped_diff` and the hooks deny
-writing it by hand.
+Embed those rows in the compare.html output (see HTML structure below).
 
 Gate before generating compare.html:
 ```
-□ Every D1 clip pair at AE 0 / SSIM >= 0.995 (Visual Gate criterion)
-□ `computed-diff.sh` exits 0 for every selector (Numerical Diagnosis criterion)
+□ Every applicable fast-QA or paired-state row passes
+□ `computed-diff.sh` explains each remaining mismatch
 ```
 
-Both must pass. If Visual Gate fails or mismatches > 0 → fix CSS → re-run Phase 1 + Phase 2 → THEN generate compare.html.
+If a row fails, return the evidence to `visual-debug`; `ui-capture` does not fix
+the implementation.
 
 ---
 
@@ -56,9 +55,9 @@ Both must pass. If Visual Gate fails or mismatches > 0 → fix CSS → re-run Ph
   <h1>Original vs Clone</h1>
 
   <h2>Pixel-Perfect Visual Gate</h2>
-  <!-- Embed the Phase D results as a table: D1 clip AE/SSIM per element and state, D2 computed-diff.sh rows -->
+  <!-- Embed fast-QA or paired-state rows plus any computed-diff.sh diagnosis. -->
   <!-- Show: element, state (idle/active), ae, ssim, status; then property, ref value, impl value, status -->
-  <!-- Source: the D1 compare output and the printed computed-diff.sh table (no page-level JSON artifact) -->
+  <!-- Source: fast-qa.json, paired-state outputs, and the printed computed-diff.sh table. -->
   <!-- Summary line: "N elements failed" in red if any, "All pass — pixel perfect" in green if none -->
 
   <button id="play-all">▶ Play All</button>

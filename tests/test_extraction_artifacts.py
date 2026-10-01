@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 from ui_clone.extraction_artifacts import (
@@ -176,6 +177,39 @@ def test_refresh_extracted_leaves_current_handoff_mtime_unchanged(
 
     assert actions == {}
     assert (ref / "extracted.json").stat().st_mtime_ns == before
+
+
+def test_refresh_extracted_reassembles_after_hover_inventory_changes(
+    tmp_path: Path,
+) -> None:
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    _write_json(
+        ref / "interactions-detected.json",
+        {"interactions": [{"selector": ".old", "trigger": "hover"}]},
+    )
+    _write_json(
+        ref / "extracted.json",
+        {
+            "schemaVersion": 1,
+            "source": "ui_clone.extraction_artifacts",
+            "interactions": [{"selector": ".old", "trigger": "hover"}],
+        },
+    )
+    extracted_mtime = (ref / "extracted.json").stat().st_mtime_ns
+    _write_json(
+        ref / "interactions-detected.json",
+        {"interactions": [{"selector": ".new", "trigger": "hover"}]},
+    )
+    interactions = ref / "interactions-detected.json"
+    os.utime(interactions, ns=(extracted_mtime + 1_000_000_000,) * 2)
+    assert interactions.stat().st_mtime_ns > extracted_mtime
+
+    actions = refresh_extracted_artifact(ref)
+
+    assert "extracted.json" in actions
+    payload = json.loads((ref / "extracted.json").read_text(encoding="utf-8"))
+    assert payload["interactions"] == [{"selector": ".new", "trigger": "hover"}]
 
 
 def test_live_hover_inventory_drives_interactions_and_transitions(tmp_path: Path) -> None:

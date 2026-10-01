@@ -28,6 +28,9 @@ OUT="$REF_DIR/capture-artifact-inventory.json"
 python3 - "$REF_DIR" "$REGIONS" "$OUT" <<'PY'
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 from hashlib import sha256
 from pathlib import Path
@@ -35,11 +38,82 @@ from typing import Any
 
 from PIL import Image, UnidentifiedImageError
 
-from ui_clone.gates.spec import (
-    _reference_media_is_decodable,
-    _reference_media_tokens,
-    _resolve_reference_media,
+
+_MEDIA_EXTENSIONS = frozenset(
+    {".gif", ".jpeg", ".jpg", ".m4v", ".mov", ".mp4", ".png", ".webm", ".webp"}
 )
+_IMAGE_EXTENSIONS = frozenset({".gif", ".jpeg", ".jpg", ".png", ".webp"})
+_MEDIA_PATH_RE = re.compile(
+    r'''(?<![\w])([^"'<>\s]+?\.(?:gif|jpe?g|m4v|mov|mp4|png|webm|webp))'''
+    r'''(?=$|[\s,;)\]}])''',
+    re.IGNORECASE,
+)
+
+
+def _reference_media_tokens(value: Any) -> list[str]:
+    entries = [value] if isinstance(value, str) else value
+    if not isinstance(entries, list):
+        return []
+    return [
+        match.group(1)
+        for entry in entries
+        if isinstance(entry, str)
+        for match in _MEDIA_PATH_RE.finditer(entry)
+    ]
+
+
+def _resolve_reference_media(
+    ref_dir: Path, token: str, sibling_dir: Path | None
+) -> Path | None:
+    raw_path = Path(token)
+    candidates = [raw_path if raw_path.is_absolute() else ref_dir / raw_path]
+    if not raw_path.is_absolute() and raw_path.parent == Path(".") and sibling_dir:
+        candidates.append(sibling_dir / raw_path.name)
+    ref_root = ref_dir.resolve()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if (
+            resolved.is_relative_to(ref_root)
+            and resolved.is_file()
+            and resolved.suffix.lower() in _MEDIA_EXTENSIONS
+            and resolved.stat().st_size > 0
+        ):
+            return resolved
+    if not raw_path.is_absolute() and raw_path.parent == Path("."):
+        matches = [
+            candidate.resolve()
+            for candidate in ref_dir.rglob(raw_path.name)
+            if candidate.is_file()
+            and candidate.suffix.lower() in _MEDIA_EXTENSIONS
+            and candidate.stat().st_size > 0
+        ]
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def _reference_media_is_decodable(path: Path) -> tuple[bool, str]:
+    if path.suffix.lower() in _IMAGE_EXTENSIONS:
+        try:
+            with Image.open(path) as image:
+                image.verify()
+            with Image.open(path) as image:
+                image.load()
+        except (OSError, ValueError, UnidentifiedImageError) as exc:
+            return False, f"image decode failed: {exc}"
+        return True, ""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        return False, "video decode unavailable: ffmpeg is not installed"
+    result = subprocess.run(
+        [ffmpeg, "-v", "error", "-i", str(path), "-map", "0:v:0", "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if result.returncode != 0:
+        return False, f"video decode failed: {result.stderr.strip()}"
+    return True, ""
 
 ref_dir = Path(sys.argv[1])
 regions_path = Path(sys.argv[2])

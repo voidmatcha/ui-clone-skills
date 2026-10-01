@@ -63,6 +63,30 @@ def _short_ab_open_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("UI_CLONE_AB_CLOSE_TIMEOUT", "3")
 
 
+@pytest.fixture(autouse=True)
+def _default_strict_phase(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default the whole suite to strict gate severity (rapid-first opt-out).
+
+    Rapid-first (see AGENTS.md / ui_clone/state.py `PipelineState.phase`):
+    a fresh ref_dir with no pipeline-state.json now defaults to
+    phase="rapid", which downgrades non-anti-cheat block-severity checks to
+    warn (ui_clone.gates.verification_plan._check_verification_plan). The
+    overwhelming majority of this suite's fixtures predate that feature and
+    assert strict severity by convention, without ever writing a
+    pipeline-state.json to say so explicitly.
+
+    `PipelineState.effective_phase()` always honors an explicit
+    `UI_CLONE_PHASE` env var over the recorded/default phase, so pinning it
+    here for the whole suite is exactly the same override path a maintainer
+    uses in real runs. Tests that specifically exercise rapid-mode behavior
+    (tests/measure/test_gate_helpers.py's rapid-phase tests, the a1 rapid
+    regression test) explicitly `monkeypatch.setenv("UI_CLONE_PHASE", ...)`
+    themselves, which overrides this fixture's value for that test since
+    both use the same monkeypatch mechanism (last write wins).
+    """
+    monkeypatch.setenv("UI_CLONE_PHASE", "strict")
+
+
 @pytest.fixture
 def ref_dir(tmp_path: Path) -> Path:
     """Minimal valid ref_dir fixture."""

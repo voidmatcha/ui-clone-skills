@@ -35,11 +35,8 @@ def _run(tmp_path: Path, ref: dict, impl: dict) -> Path:
     return out
 
 
-def test_result_artifact_written_with_plan_expected_name(tmp_path: Path) -> None:
-    """verification-plan declares the keyframes-diff artifact as
-    transitions/keyframes-diff-result.txt, but the producer wrote only
-    keyframes-diff.{json,md} — so the gate reported MISSING_ARTIFACT forever,
-    even after the check ran (producer/plan filename drift)."""
+def test_result_artifact_written_with_stable_name(tmp_path: Path) -> None:
+    """The producer writes the stable keyframes result artifact."""
     kf = [{"stop": "0%", "opacity": "0"}, {"stop": "100%", "opacity": "1"}]
     out = _run(tmp_path, {"heroFade": kf}, {"heroFade": kf})
     result = out / "keyframes-diff-result.txt"

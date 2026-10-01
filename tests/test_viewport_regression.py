@@ -26,8 +26,6 @@ SCAN_DIRS = ("skills", "scripts")
 
 VIEWPORT_CRITICAL_SCRIPTS = (
     "skills/visual-debug/scripts/transition-trajectory-compare.sh",
-    "skills/visual-debug/scripts/header-state-runtime-check.sh",
-    "skills/visual-debug/scripts/mobile-viewport-parity-check.sh",
     "scripts/verify/video-transition-compare.sh",
 )
 

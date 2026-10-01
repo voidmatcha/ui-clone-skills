@@ -319,6 +319,12 @@ CHECK_INPUTS: dict[str, CheckInputs] = {
     "runtime-frame-proof": _ci(
         JS + PUBLIC, REF_SPEC + ("required-media.json", "canvas-webgl-detection.json")
     ),
+    # Impl canvas rendering (JS/PUBLIC) checked live against the ref's
+    # captured motion-character summary; both the detection artifact and the
+    # per-frame capture participate.
+    "canvas-motion-compare": _ci(
+        JS + PUBLIC, ("canvas-webgl-detection.json", "canvas-reference.json")
+    ),
     "runtime-dom-parity": _ci(JS + PUBLIC, ("external-sdks.json", "required-media.json")),
     "runtime-text-sequence": _ci(
         SRC + PUBLIC + ENTRY + PKG,

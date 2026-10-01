@@ -1,0 +1,381 @@
+"""Default-flow completion and declaration guards."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from ui_clone.hooks._default import mark_ref_session
+
+from ._helpers import run_hook
+
+SESSION = "sess-default-done"
+
+
+def _recon_ref(root: Path, component: str = "site") -> Path:
+    ref = root / "tmp" / "ref" / component
+    ref.mkdir(parents=True)
+    (ref / "recon.json").write_text(json.dumps({"url": "https://example.org"}))
+    return ref
+
+
+def _mark(ref: Path, session_id: str = SESSION) -> None:
+    mark_ref_session(ref, session_id, source="test")
+
+
+def _impl_dir(root: Path) -> Path:
+    impl = root / "impl" / "src" / "components"
+    impl.mkdir(parents=True)
+    return impl
+
+
+def _write_passing_qa(ref: Path, *, mtime: float | None = None) -> Path:
+    qa = ref / "fast-qa.json"
+    qa.write_text(
+        json.dumps(
+            {
+                "pass": True,
+                "component": ref.name,
+                "scope": {"mode": "final", "acceptanceEligible": True},
+            }
+        )
+    )
+    if mtime is not None:
+        os.utime(qa, (mtime, mtime))
+    return qa
+
+
+def _write_failing_qa(ref: Path) -> Path:
+    qa = ref / "fast-qa.json"
+    qa.write_text(json.dumps({"pass": False, "component": ref.name}))
+    return qa
+
+
+def _stop_env(root: Path) -> dict:
+    return {"CLAUDE_PROJECT_DIR": str(root)}
+
+
+def _stop_payload(session_id: str = SESSION, stop_hook_active: bool = False) -> str:
+    return json.dumps({"session_id": session_id, "stop_hook_active": stop_hook_active})
+
+
+def _decl_payload(cmd: str, session_id: str = SESSION) -> str:
+    return json.dumps(
+        {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": session_id}
+    )
+
+
+def _blocked(out: str) -> bool:
+    return '"decision": "block"' in out or '"decision":"block"' in out
+
+
+# ── Stop hook ──────────────────────────────────────────────────────────────
+
+
+def test_stop_blocks_once_when_fast_qa_missing(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    r = run_hook(
+        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
+    )
+    assert _blocked(r.stdout), r.stdout[:400]
+    assert "fast QA has not been run" in r.stdout
+
+
+def test_stop_blocks_when_fast_qa_failing(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _write_failing_qa(ref)
+    r = run_hook(
+        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
+    )
+    assert _blocked(r.stdout), r.stdout[:400]
+    assert "did not pass" in r.stdout
+
+
+def test_stop_blocks_iteration_only_fast_qa(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    (ref / "fast-qa.json").write_text(
+        json.dumps({"pass": True, "scope": {"mode": "iteration", "acceptanceEligible": False}})
+    )
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(r.stdout), r.stdout[:400]
+    assert "iteration-only" in r.stdout
+
+
+def test_stop_blocks_when_fast_qa_stale(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    qa = _write_passing_qa(ref, mtime=time.time() - 3600)
+    impl = _impl_dir(tmp_path)
+    (impl / "Hero.tsx").write_text("export const Hero = () => null;")
+    assert (impl / "Hero.tsx").stat().st_mtime > qa.stat().st_mtime
+    r = run_hook(
+        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
+    )
+    assert _blocked(r.stdout), r.stdout[:400]
+    assert "stale" in r.stdout
+
+
+def test_stop_allows_when_fast_qa_passes_fresh(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    impl = _impl_dir(tmp_path)
+    (impl / "Hero.tsx").write_text("export const Hero = () => null;")
+    time.sleep(0.01)
+    _write_passing_qa(ref)
+    r = run_hook(
+        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
+    )
+    assert not _blocked(r.stdout), r.stdout[:400]
+    assert r.returncode == 0
+
+
+def test_stop_hook_active_never_loops(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    # Missing fast-qa.json would normally block...
+    r1 = run_hook(
+        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
+    )
+    assert _blocked(r1.stdout)
+    # ...but a re-entrant stop (stop_hook_active=true) is always allowed, so
+    # the same unresolved failure can never loop the turn.
+    r2 = run_hook(
+        "ui_clone.hooks.default_done",
+        _stop_payload(stop_hook_active=True),
+        env=_stop_env(tmp_path),
+    )
+    assert not _blocked(r2.stdout), r2.stdout[:400]
+
+
+def test_stop_allows_ref_untouched_by_this_session(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref, session_id="other-session")
+    r = run_hook(
+        "ui_clone.hooks.default_done", _stop_payload(SESSION), env=_stop_env(tmp_path)
+    )
+    assert not _blocked(r.stdout), r.stdout[:400]
+
+
+def test_legacy_pipeline_state_does_not_disable_default_guard(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    (ref / "pipeline-state.json").write_text(json.dumps({"current_gate": "reference"}))
+    _mark(ref)
+    r = run_hook(
+        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
+    )
+    assert _blocked(r.stdout), r.stdout[:400]
+
+
+def test_stop_allows_non_clone_project(tmp_path: Path) -> None:
+    r = run_hook(
+        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
+    )
+    assert not _blocked(r.stdout), r.stdout[:400]
+    assert r.returncode == 0
+
+
+def test_stop_skip_env_disables_enforcement(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    env = _stop_env(tmp_path)
+    env["UI_RE_SKIP_DEFAULT_DONE"] = "1"
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=env)
+    assert not _blocked(r.stdout), r.stdout[:400]
+
+
+# ── Declaration commands (via the pre_bash dispatcher) ──────────────────────
+
+
+def test_declaration_blocked_when_fast_qa_missing(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    r = run_hook(
+        "ui_clone.hooks.pre_bash",
+        _decl_payload("git commit -m done"),
+        env=_stop_env(tmp_path),
+    )
+    out = r.stdout + r.stderr
+    assert _blocked(out), out[:400]
+    assert "fast QA" in out
+
+
+def test_declaration_blocked_with_git_dashC_wrapper(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    r = run_hook(
+        "ui_clone.hooks.pre_bash",
+        _decl_payload(f"git -C {tmp_path / 'impl'} push origin main"),
+        env=_stop_env(tmp_path),
+    )
+    out = r.stdout + r.stderr
+    assert _blocked(out), out[:400]
+
+
+def test_declaration_blocked_with_git_dashc_config_wrapper(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    r = run_hook(
+        "ui_clone.hooks.pre_bash",
+        _decl_payload("git -c user.name=x commit -m done"),
+        env=_stop_env(tmp_path),
+    )
+    out = r.stdout + r.stderr
+    assert _blocked(out), out[:400]
+
+
+def test_declaration_blocked_with_command_wrapper(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    r = run_hook(
+        "ui_clone.hooks.pre_bash",
+        _decl_payload("command git push origin main"),
+        env=_stop_env(tmp_path),
+    )
+    out = r.stdout + r.stderr
+    assert _blocked(out), out[:400]
+
+
+def test_declaration_blocked_with_env_wrapper(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    r = run_hook(
+        "ui_clone.hooks.pre_bash",
+        _decl_payload("env FOO=1 git push origin main"),
+        env=_stop_env(tmp_path),
+    )
+    out = r.stdout + r.stderr
+    assert _blocked(out), out[:400]
+
+
+def test_declaration_blocked_for_gh_pr_create(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    r = run_hook(
+        "ui_clone.hooks.pre_bash",
+        _decl_payload("gh pr create --fill"),
+        env=_stop_env(tmp_path),
+    )
+    out = r.stdout + r.stderr
+    assert _blocked(out), out[:400]
+
+
+def test_declaration_allowed_when_fast_qa_passes_fresh(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    impl = _impl_dir(tmp_path)
+    (impl / "Hero.tsx").write_text("export const Hero = () => null;")
+    time.sleep(0.01)
+    _write_passing_qa(ref)
+    r = run_hook(
+        "ui_clone.hooks.pre_bash",
+        _decl_payload("git commit -m done"),
+        env=_stop_env(tmp_path),
+    )
+    out = r.stdout + r.stderr
+    assert not _blocked(out), out[:400]
+
+
+def test_non_declaration_bash_command_unaffected(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    r = run_hook(
+        "ui_clone.hooks.pre_bash",
+        _decl_payload("git status"),
+        env=_stop_env(tmp_path),
+    )
+    out = r.stdout + r.stderr
+    assert not _blocked(out), out[:400]
+
+
+def test_declaration_allowed_non_clone_project(tmp_path: Path) -> None:
+    r = run_hook(
+        "ui_clone.hooks.pre_bash",
+        _decl_payload("git commit -m done"),
+        env=_stop_env(tmp_path),
+    )
+    out = r.stdout + r.stderr
+    assert not _blocked(out), out[:400]
+
+
+# ── record_fast_impl_root / --impl-root resolution ──────────────────────────
+
+
+def test_fast_qa_command_marks_session_and_records_impl_root(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    cmd = (
+        f"python -m ui_clone.fast qa https://ref.example https://impl.example "
+        f"{ref.name} {SESSION} --ref-root tmp/ref --impl-root impl"
+    )
+    r = run_hook(
+        "ui_clone.hooks.pre_bash",
+        _decl_payload(cmd),
+        env=_stop_env(tmp_path),
+    )
+    out = r.stdout + r.stderr
+    assert not _blocked(out), out[:400]
+    assert (ref / ".ui-re-sessions").is_dir()
+    marker = ref / ".default-done-impl-root"
+    assert marker.is_file()
+    assert marker.read_text(encoding="utf-8").strip() == "impl"
+
+
+def test_unexpanded_shell_values_never_become_ref_dirs(tmp_path: Path) -> None:
+    """PreToolUse sees command text before the shell expands it; a literal
+    `--ref-root $R` once created a directory named `$R` in the project."""
+    from ui_clone.hooks._default import target_ref_dir_for_ui_re_command
+
+    for cmd in (
+        "uv run python -m ui_clone.fast qa https://r http://i fe s --ref-root $R",
+        "python -m ui_clone.fast recon https://r $COMP s",
+        "python -m ui_clone.fast qa https://r http://i fe s --ref-root `pwd`/x",
+    ):
+        assert target_ref_dir_for_ui_re_command(cmd, tmp_path) is None, cmd
+    resolved = target_ref_dir_for_ui_re_command("python -m ui_clone.fast recon https://r fe s", tmp_path)
+    assert resolved == tmp_path / "tmp" / "ref" / "fe"
+
+
+def test_capture_and_decode_recon_do_not_register_clone_completion(tmp_path: Path) -> None:
+    for intent in ("capture", "decode"):
+        component = f"only-{intent}"
+        r = run_hook(
+            "ui_clone.hooks.pre_bash",
+            _decl_payload(
+                f"python -m ui_clone.fast recon https://r {component} s --intent {intent}"
+            ),
+            env=_stop_env(tmp_path),
+        )
+        assert not _blocked(r.stdout + r.stderr)
+        assert not (tmp_path / "tmp" / "ref" / component / ".ui-re-sessions").exists()
+
+
+def test_clone_recon_registers_completion_by_default(tmp_path: Path) -> None:
+    r = run_hook(
+        "ui_clone.hooks.pre_bash",
+        _decl_payload("python -m ui_clone.fast recon https://r clone-site s"),
+        env=_stop_env(tmp_path),
+    )
+    assert not _blocked(r.stdout + r.stderr)
+    assert (tmp_path / "tmp" / "ref" / "clone-site" / ".ui-re-sessions").is_dir()
+
+
+def test_default_hooks_do_not_import_pipeline_state() -> None:
+    code = """
+import builtins
+real_import = builtins.__import__
+def guarded(name, *args, **kwargs):
+    if name == 'ui_clone.state':
+        raise AssertionError('default hooks imported ui_clone.state')
+    return real_import(name, *args, **kwargs)
+builtins.__import__ = guarded
+import ui_clone.hooks.default_done
+import ui_clone.hooks.pre_bash
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

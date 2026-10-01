@@ -11,7 +11,7 @@
 # the dynamic floor. Strict AE is KEPT (not discarded) — section_dynamic's AE
 # ceiling gates same-frame defects (see ui_clone/section_dynamic.py).
 #
-# Generalized from ref-vs-ref-selfpass.sh::_section_compare_frozen: that meta-check
+# Shared frozen-reference wrapper for live self-comparison and clone comparison:
 # runs all three passes with impl-url == ref-url; here PASS 2B uses the REAL impl.
 #
 # Usage: section-compare-frozen.sh <ref-url> <impl-url> <session> <out-dir>

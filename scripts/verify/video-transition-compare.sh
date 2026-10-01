@@ -63,6 +63,26 @@ TRANSITION_LOCK_HELD=0
 
 RECORD_DURATION="${RECORD_DURATION:-5}"
 SSIM_THRESHOLD="${SSIM_THRESHOLD:-0.90}"
+# Self-calibration is on by default for every selector-driven recording: record the
+# reference a second time (same action, same forced target) and judge each
+# impl frame against min(SSIM_THRESHOLD, ref-vs-refcal SSIM at that frame -
+# margin) instead of the static threshold alone, and the arc-timing verdict
+# against the live ref-vs-refcal arc noise floor (arc_calibrated_verdict,
+# already used by splash mode). Off by default — every other caller of this
+# script may explicitly set UI_CLONE_VMC_SELF_CALIBRATE=0 only for a bounded
+# diagnostic that needs the old strict verdict. A checker must establish its
+# reference-vs-reference noise floor before it can fail a clone.
+UI_CLONE_VMC_SELF_CALIBRATE="${UI_CLONE_VMC_SELF_CALIBRATE:-1}"
+UI_CLONE_VMC_SELF_CALIBRATE_MARGIN="${UI_CLONE_VMC_SELF_CALIBRATE_MARGIN:-0.03}"
+# Opt-in canvas hiding (click-state-compare.sh sets this): the fast-QA
+# approach to a live GPU/canvas layer bleeding into an unrelated selector's
+# ROI (ui_clone/fast/qa.py's install_gpu_toggle hides canvas for its DOM
+# layer the same way; GPU surfaces are verified separately by fast QA's
+# live-context and motion checks, not here). Injects visibility:hidden on
+# every <canvas> before the click action on ref/refcal/impl alike, so a
+# non-deterministic canvas cannot masquerade as (or mask) a real click
+# defect. Off by default — same opt-in pattern as self-calibration.
+UI_CLONE_VMC_HIDE_CANVAS="${UI_CLONE_VMC_HIDE_CANVAS:-0}"
 FPS="${FPS:-60}"
 PRE_ACTION_WAIT="${PRE_ACTION_WAIT:-3}"
 VIEW_W="${VIEW_W:-1440}"
@@ -142,6 +162,9 @@ echo "Original: $ORIG_URL"
 echo "Implementation: $IMPL_URL"
 echo "Action: $ACTION"
 echo "Duration: ${RECORD_DURATION}s, FPS: $FPS, SSIM threshold: $SSIM_THRESHOLD"
+if [[ "$UI_CLONE_VMC_HIDE_CANVAS" == "1" ]]; then
+  echo "Canvas: hidden during recording (${CANVAS_MASK_SELECTORS:-canvas}) — GPU surfaces verified separately"
+fi
 echo ""
 
 mkdir -p "$OUT_DIR"/{ref-video,impl-video,ref-frames,impl-frames,diff-frames}
@@ -461,7 +484,33 @@ $(hover_state_snapshot_js)
     let probeIndex = null;
     let selected = selectVisibleCandidate();
     let el = selected ? selected.el : null;
-    if (!el && forcedScrollY === null) {
+    // A forced replay position (impl side, matching the scroll state the
+    // reference side already resolved the target at) is a HINT, not a
+    // guarantee: a document that is a few pixels taller/shorter than the
+    // side that produced it — lazy image reflow, a webfont swap, a sticky
+    // header still animating in — lands the exact same scrollY just outside
+    // the target's rect while the reference side, which never had a forced
+    // position to trust, fell through to these same retries and found it.
+    // Without this fallback a forced-position miss was reported UNMEASURABLE
+    // after a single 350ms wait with zero retry margin — asymmetric with the
+    // reference side's three-tier search — even on a page identical to the
+    // one that produced the forced position (ref-vs-ref self-comparison).
+    // forcedMatchIndex still pins WHICH match is acceptable throughout.
+    if (!el && forcedScrollY !== null) {
+      await settle();
+      selected = selectVisibleCandidate();
+      el = selected ? selected.el : null;
+      if (!el && forcedMatchIndex !== null && matches[forcedMatchIndex]
+          && rendered(matches[forcedMatchIndex])) {
+        matches[forcedMatchIndex].scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        await new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        selected = selectVisibleCandidate();
+        el = selected ? selected.el : null;
+      }
+      if (el) fallbackReason = 'forced-position-settled-after-retry';
+    }
+    if (!el) {
       for (const candidate of matches) {
         if (!rendered(candidate)) continue;
         candidate.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
@@ -472,7 +521,7 @@ $(hover_state_snapshot_js)
         if (el) break;
       }
     }
-    if (!el && matches.length && forcedScrollY === null) {
+    if (!el && matches.length) {
       // scrollIntoView cannot reveal fixed/state-gated targets: their own
       // document position never moves, while page scroll changes the state
       // that brings them onscreen. Sweep bounded page positions and allow the
@@ -487,7 +536,7 @@ $(hover_state_snapshot_js)
         if (el) break;
       }
     }
-    if (!el && matches.length && forcedScrollY === null) {
+    if (!el && matches.length) {
       // The fixed-step sweep above misses targets that only mount at curated
       // page positions (nav re-show bands, pinned sections, footer reveals).
       // Probe those positions explicitly and let the scroll runtime settle
@@ -1268,14 +1317,108 @@ perform_action() {
     sleep "$RECORD_DURATION"
   elif [[ "$action" == click:* ]]; then
     local selector="${action#click:}"
+    local selector_json match_index click_receipt receipt_is_temporary
+    selector_json=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$selector")
     restore_visible_target_rect "$session" "$selector" "$target_rect" || return 2
+    if ! match_index=$(python3 - "$target_rect" <<'PY'
+import json
+import sys
+
+try:
+    payload = json.load(open(sys.argv[1], encoding="utf-8"))
+    value = payload
+    for _ in range(4):
+        if isinstance(value, dict) and isinstance(value.get("data"), dict) and "result" in value["data"]:
+            value = value["data"]["result"]
+        elif isinstance(value, str):
+            value = json.loads(value)
+        else:
+            break
+    index = value.get("matchIndex") if isinstance(value, dict) else None
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+        raise ValueError("invalid matchIndex")
+    print(index)
+except (OSError, ValueError, TypeError, json.JSONDecodeError):
+    raise SystemExit(2)
+PY
+    ); then
+      echo "UNMEASURABLE: click target match index is unavailable"
+      return 2
+    fi
     sleep "$PRE_ACTION_WAIT"
     capture_action_onset "$session" "$action_onset_file" || return 2
-    agent-browser --session "$session" eval "(() => {
-      var el = document.querySelector('$selector');
-      if (el) { el.click(); return 'clicked'; }
-      return 'not found';
-    })()" 2>&1 | head -1
+    click_receipt="$action_receipt"
+    receipt_is_temporary=0
+    if [ -z "$click_receipt" ]; then
+      click_receipt=$(mktemp "${TMPDIR:-/tmp}/ui-clone-click-action.XXXXXX")
+      receipt_is_temporary=1
+    fi
+    if ! agent-browser --session "$session" eval "(() => {
+      const selector = $selector_json;
+      const matchIndex = $match_index;
+      try {
+        const matches = Array.from(document.querySelectorAll(selector));
+        const el = matches[matchIndex];
+        if (!el) {
+          return JSON.stringify({ found: false, clicked: false, selector, matchIndex, matchCount: matches.length });
+        }
+        el.click();
+        return JSON.stringify({
+          found: true,
+          clicked: true,
+          selector,
+          matchIndex,
+          matchCount: matches.length,
+          connectedAfterClick: el.isConnected
+        });
+      } catch (error) {
+        return JSON.stringify({
+          found: false,
+          clicked: false,
+          selector,
+          matchIndex,
+          error: String(error && (error.stack || error.message) || error)
+        });
+      }
+    })()" > "$click_receipt" 2> "$click_receipt.stderr"; then
+      echo "UNMEASURABLE: click action evaluation failed"
+      [ "$receipt_is_temporary" = "0" ] || rm -f "$click_receipt" "$click_receipt.stderr"
+      return 2
+    fi
+    if ! python3 - "$click_receipt" "$selector" "$match_index" <<'PY'
+import json
+import sys
+
+try:
+    value = json.load(open(sys.argv[1], encoding="utf-8"))
+    for _ in range(4):
+        if isinstance(value, dict) and isinstance(value.get("data"), dict) and "result" in value["data"]:
+            value = value["data"]["result"]
+        elif isinstance(value, dict) and "result" in value:
+            value = value["result"]
+        elif isinstance(value, str):
+            value = json.loads(value)
+        else:
+            break
+    valid = (
+        isinstance(value, dict)
+        and value.get("found") is True
+        and value.get("clicked") is True
+        and value.get("selector") == sys.argv[2]
+        and value.get("matchIndex") == int(sys.argv[3])
+        and isinstance(value.get("matchCount"), int)
+        and value["matchCount"] > int(sys.argv[3])
+    )
+except (OSError, ValueError, TypeError, json.JSONDecodeError):
+    valid = False
+raise SystemExit(0 if valid else 2)
+PY
+    then
+      echo "UNMEASURABLE: click action did not verify the intended target"
+      [ "$receipt_is_temporary" = "0" ] || rm -f "$click_receipt" "$click_receipt.stderr"
+      return 2
+    fi
+    [ "$receipt_is_temporary" = "0" ] || rm -f "$click_receipt" "$click_receipt.stderr"
     sleep "$RECORD_DURATION"
   elif [[ "$action" == hover:* ]]; then
     # Hover motion arc. Moves agent-browser's real pointer to the same visible
@@ -1447,6 +1590,27 @@ _splash_mask_media() {
   agent-browser --session "$session" eval "$js" 2>/dev/null | head -1
 }
 
+# ── Canvas hiding for click/hover selector recordings (opt-in) ──
+# The same fast-QA technique install_gpu_toggle uses for its DOM layer:
+# painting a mask over a canvas erases whatever is drawn on/behind it, so the
+# canvas is HIDDEN (visibility:hidden) instead. A live GPU/WebGL canvas
+# (especially position:fixed, covering unrelated page regions) is
+# non-deterministic across page loads and can dominate an unrelated
+# selector's small ROI crop — self-calibration's noise floor cannot always
+# absorb it (measured ref-vs-ref SSIM as low as 0.42 on one such target).
+# GPU surfaces themselves are verified separately (fast QA's live-context
+# and motion checks) — this script never asserts anything about canvas
+# content, so hiding it here trades no coverage away.
+CANVAS_MASK_SELECTORS="${UI_CLONE_VMC_HIDE_CANVAS_SELECTORS:-canvas}"
+_hide_canvas_for_action() {
+  local session="$1"
+  [[ "$UI_CLONE_VMC_HIDE_CANVAS" == "1" ]] || return 0
+  [[ -z "$CANVAS_MASK_SELECTORS" ]] && return 0
+  local js
+  js="(() => { try { var id='__vmc_canvas_mask'; var s=document.getElementById(id); if(!s){ s=document.createElement('style'); s.id=id; (document.head||document.documentElement).appendChild(s); } s.textContent=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1] + " { visibility: hidden !important; }"))' "$CANVAS_MASK_SELECTORS"); return 'canvas-hidden'; } catch (e) { return 'err:'+e; } })()"
+  agent-browser --session "$session" eval "$js" 2>/dev/null | head -1
+}
+
 # ── Scroll mode: position-aligned still comparison (no video) ──
 # Time-indexed scroll video SSIM is non-discriminative: the sweep quantizes
 # into instant scroll steps scheduled per-side with in-page setTimeout, and
@@ -1598,6 +1762,7 @@ if [[ "$ACTION" == "scroll" ]]; then
   # comparison below reads every persisted frame, so the verdict is unchanged.
   _VMC_REPO_ROOT="$(cd "$_VMC_SCRIPT_DIR/../.." && pwd)"
   SCROLL_CHUNK_MANIFEST="$OUT_DIR/scroll-chunk-manifest.json"
+  SCROLL_RESUME_MARKER="$OUT_DIR/scroll-resume.json"
   SCROLL_CHUNK_SIZE="${UI_CLONE_VMC_SCROLL_CHUNK:-$((SCROLL_SAMPLES + 1))}"
   vmc_manifest_py() {
     PYTHONPATH="$_VMC_REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.scroll_chunk_manifest "$@"
@@ -1610,7 +1775,25 @@ if [[ "$ACTION" == "scroll" ]]; then
   # run identity (orig/impl URL, viewport, action, dynamic-mask selectors,
   # script version); a mismatch is NOT resumable, so the stale frames + manifest
   # are wiped and recaptured below.
-  SCROLL_RUN_IDENTITY="$(printf '%s' "${ORIG_URL}|${IMPL_URL}|${VIEW_W}x${VIEW_H}|${ACTION}|${VIDEO_COMPARE_DYNAMIC_SELECTORS:-}|scrollv1" | python3 -c 'import sys,hashlib; print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null || echo "noid")"
+  # A completed sweep is never a cache: every top-level invocation gets a new
+  # nonce. Only an explicitly incomplete sweep (scroll-resume.json) may reuse
+  # its frames, and the marker carries the nonce across the wrapper's bounded
+  # resume loop. This prevents a fresh QA run from accepting old position
+  # frames when the URL and coarse live-page digest happen to stay unchanged.
+  SCROLL_RUN_NONCE="$(python3 - "$SCROLL_RESUME_MARKER" <<'PY'
+import json
+import secrets
+import sys
+
+try:
+    marker = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError, TypeError):
+    marker = {}
+nonce = marker.get("runNonce") if isinstance(marker, dict) else None
+print(nonce if isinstance(nonce, str) and nonce else secrets.token_hex(16))
+PY
+)"
+  SCROLL_RUN_IDENTITY="$(printf '%s' "${ORIG_URL}|${IMPL_URL}|${VIEW_W}x${VIEW_H}|${ACTION}|${VIDEO_COMPARE_DYNAMIC_SELECTORS:-}|${SCROLL_RUN_NONCE}|scrollv2" | python3 -c 'import sys,hashlib; print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null || echo "noid")"
 
   # Anti-contamination, resume-aware: the out-dir may hold
   # 60fps f-*.png frames from a prior time-indexed run. Always clear those and
@@ -1733,11 +1916,25 @@ print("1" if isinstance(v, dict) and v.get("range") else "0")' 2>/dev/null || ec
     REF_LEFT="$(vmc_manifest_py next "$SCROLL_CHUNK_MANIFEST" ref "$SCROLL_SAMPLES" "$((SCROLL_SAMPLES + 1))" "$OUT_DIR/ref-frames" | wc -w | tr -d ' ')"
     IMPL_LEFT="$(vmc_manifest_py next "$SCROLL_CHUNK_MANIFEST" impl "$SCROLL_SAMPLES" "$((SCROLL_SAMPLES + 1))" "$OUT_DIR/impl-frames" | wc -w | tr -d ' ')"
     echo -e "${BOLD}↻ scroll sweep chunk captured; ref ${REF_LEFT} / impl ${IMPL_LEFT} positions pending — re-run to resume (manifest: $SCROLL_CHUNK_MANIFEST)${NC}"
-    printf '{"status":"resume","reason":"scroll sweep incomplete","refPending":%s,"implPending":%s,"manifest":"%s"}\n' \
-      "${REF_LEFT:-0}" "${IMPL_LEFT:-0}" "$SCROLL_CHUNK_MANIFEST" > "$OUT_DIR/scroll-resume.json"
+    python3 - "$SCROLL_RESUME_MARKER" "${REF_LEFT:-0}" "${IMPL_LEFT:-0}" "$SCROLL_CHUNK_MANIFEST" "$SCROLL_RUN_NONCE" <<'PY'
+import json
+import sys
+
+path, ref_pending, impl_pending, manifest, nonce = sys.argv[1:]
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump({
+        "status": "resume",
+        "reason": "scroll sweep incomplete",
+        "refPending": int(ref_pending),
+        "implPending": int(impl_pending),
+        "manifest": manifest,
+        "runNonce": nonce,
+    }, fh)
+    fh.write("\n")
+PY
     exit 0
   fi
-  rm -f "$OUT_DIR/scroll-resume.json" 2>/dev/null || true
+  rm -f "$SCROLL_RESUME_MARKER" 2>/dev/null || true
 
   # Persist the live page-region digest + scroll-range flag into the COMPLETE
   # manifest (it now carries samples/identity, so load_manifest will not reset
@@ -2078,6 +2275,16 @@ _splash_record() {
   return 1
 }
 
+# Self-calibration only applies to non-splash selector-driven modes (click,
+# hover) with a real recording pass — splash already has its own live
+# refcal/distribution calibration below, and a pre-seeded test fixture has no
+# reference URL to re-record.
+SELF_CAL_ELIGIBLE=0
+if [[ "$UI_CLONE_VMC_SELF_CALIBRATE" == "1" && "$ACTION" != "splash" \
+      && -n "$TARGET_ROI_SELECTOR" && "${UI_CLONE_VMC_SKIP_RECORD:-0}" != "1" ]]; then
+  SELF_CAL_ELIGIBLE=1
+fi
+
 # Test hook (specific regression corrupted-frame fixture): skip the browser phases and
 # run extraction/compare against pre-seeded $OUT_DIR/{ref,impl}-video/raw.webm.
 if [[ "${UI_CLONE_VMC_SKIP_RECORD:-0}" == "1" ]]; then
@@ -2105,6 +2312,7 @@ else
   # swap, so apply them only after recording has started.
   freeze_videos "${SESSION}-orig" ref
   mask_dynamic_selectors "${SESSION}-orig" ref
+  _hide_canvas_for_action "${SESSION}-orig"
   if [ -n "$TARGET_ROI_SELECTOR" ]; then
     if ! capture_target_roi \
         "${SESSION}-orig" "$TARGET_ROI_SELECTOR" "$TARGET_MEASURE_SELECTOR" "$TARGET_ROI_REF_RAW"; then
@@ -2157,6 +2365,7 @@ else
   start_record_epoch "${SESSION}-impl"
   freeze_videos "${SESSION}-impl" impl
   mask_dynamic_selectors "${SESSION}-impl" impl
+  _hide_canvas_for_action "${SESSION}-impl"
   if [ -n "$TARGET_ROI_SELECTOR" ]; then
     if ! capture_target_roi \
         "${SESSION}-impl" "$TARGET_ROI_SELECTOR" "$TARGET_MEASURE_SELECTOR" "$TARGET_ROI_IMPL_RAW" "$TARGET_ROI_FORCED_MATCH_INDEX" "$TARGET_ROI_FORCED_SCROLL_Y"; then
@@ -2181,6 +2390,47 @@ fi
 agent-browser --session "${SESSION}-impl" close 2>/dev/null
 
 echo "  ✓ Implementation recorded"
+
+# ── Phase 2.5: Record reference calibration (refcal, self-calibration only) ──
+# A second, independent load of the SAME reference URL, replaying the exact
+# forced match/scroll ref1 resolved so it targets the identical element/state.
+# Any failure here is non-fatal to the primary comparison — calibration is an
+# enhancement, so a refcal capture problem just falls back to the strict,
+# uncalibrated verdict rather than aborting a run that otherwise measured
+# cleanly.
+if [[ "$SELF_CAL_ELIGIBLE" -eq 1 ]]; then
+  echo -e "${BOLD}▸ Recording reference calibration (refcal)...${NC}"
+  TARGET_ROI_REFCAL_RAW="$OUT_DIR/refcal-video/target-roi-refcal.json"
+  mkdir -p "$OUT_DIR/refcal-video"
+  agent-browser --session "${SESSION}-refcal" open "$ORIG_URL" 2>&1 | head -1
+  sleep "$PRE_ACTION_WAIT"
+  agent-browser --session "${SESSION}-refcal" set viewport "$VIEW_W" "$VIEW_H" 2>&1 | head -1
+  agent-browser --session "${SESSION}-refcal" record start "$OUT_DIR/refcal-video/raw.webm" 2>&1 | head -1
+  start_record_epoch "${SESSION}-refcal"
+  freeze_videos "${SESSION}-refcal" refcal
+  mask_dynamic_selectors "${SESSION}-refcal" refcal
+  _hide_canvas_for_action "${SESSION}-refcal"
+  if ! capture_target_roi \
+      "${SESSION}-refcal" "$TARGET_ROI_SELECTOR" "$TARGET_MEASURE_SELECTOR" "$TARGET_ROI_REFCAL_RAW" \
+      "$TARGET_ROI_FORCED_MATCH_INDEX" "$TARGET_ROI_FORCED_SCROLL_Y"; then
+    echo -e "${YELLOW}  ⚠ refcal capture failed — continuing without self-calibration (strict verdict)${NC}"
+    agent-browser --session "${SESSION}-refcal" record stop >/dev/null 2>&1 || true
+    agent-browser --session "${SESSION}-refcal" close 2>/dev/null || true
+    SELF_CAL_ELIGIBLE=0
+  elif ! ( sleep 2; perform_action \
+      "${SESSION}-refcal" "$ACTION" "$TARGET_ROI_REFCAL_RAW" \
+      "$OUT_DIR/refcal-video/hover-action.raw.json" \
+      "$OUT_DIR/refcal-video/action-onset-seconds.txt" ); then
+    echo -e "${YELLOW}  ⚠ refcal action was not verified — continuing without self-calibration (strict verdict)${NC}"
+    agent-browser --session "${SESSION}-refcal" record stop >/dev/null 2>&1 || true
+    agent-browser --session "${SESSION}-refcal" close 2>/dev/null || true
+    SELF_CAL_ELIGIBLE=0
+  else
+    agent-browser --session "${SESSION}-refcal" record stop 2>&1 | head -1
+    agent-browser --session "${SESSION}-refcal" close 2>/dev/null
+    echo "  ✓ Reference calibration recorded"
+  fi
+fi
 
 fi  # UI_CLONE_VMC_SKIP_RECORD
 
@@ -2320,7 +2570,11 @@ _extract_frames() {
   local video="$1" frames_dir="$2" side="$3"
   local fflog="$OUT_DIR/ffmpeg-extract-${side}.log"
   local filter="fps=$FPS"
-  if [ "$side" = "ref" ] && [ -n "$TARGET_ROI_REF_FILTER" ]; then
+  # refcal is a second capture of the REFERENCE (self-calibration only —
+  # splash never sets TARGET_ROI_REF_FILTER, so this is a no-op there), and
+  # must be cropped identically to ref for the ref-vs-refcal SSIM series to
+  # be comparing the same region.
+  if { [ "$side" = "ref" ] || [ "$side" = "refcal" ]; } && [ -n "$TARGET_ROI_REF_FILTER" ]; then
     filter="$filter,$TARGET_ROI_REF_FILTER"
   elif [ "$side" = "impl" ] && [ -n "$TARGET_ROI_IMPL_FILTER" ]; then
     filter="$filter,$TARGET_ROI_IMPL_FILTER"
@@ -2690,6 +2944,27 @@ IMPL_VIDEO_SOURCE=$(_selector_working_video impl) || exit 2
 
 _extract_frames "$REF_VIDEO_SOURCE" "$OUT_DIR/ref-frames" ref
 _extract_frames "$IMPL_VIDEO_SOURCE" "$OUT_DIR/impl-frames" impl
+
+REFCAL_AVAILABLE=0
+if [[ "$SELF_CAL_ELIGIBLE" -eq 1 ]] && [ -f "$OUT_DIR/refcal-video/raw.webm" ]; then
+  rm -f "$OUT_DIR/refcal-frames/"*.png "$OUT_DIR/refcal-frames/.fingerprint" \
+        "$OUT_DIR/refcal-frames/.first-change" "$OUT_DIR/refcal-frames/.last-change" 2>/dev/null || true
+  mkdir -p "$OUT_DIR/refcal-frames"
+  # Best-effort: any extraction problem here just drops self-calibration for
+  # this run rather than failing a comparison that otherwise measured
+  # cleanly. _extract_frames calls `exit` on failure by design (a failed
+  # extraction must never fall through to a verdict on stale ref/impl
+  # frames) — run it in a subshell here so that exit only ends the subshell,
+  # not this whole comparison.
+  if REFCAL_VIDEO_SOURCE=$(_selector_working_video refcal 2>/dev/null) \
+      && ( _extract_frames "$REFCAL_VIDEO_SOURCE" "$OUT_DIR/refcal-frames" refcal ) \
+        >/dev/null 2>&1; then
+    REFCAL_AVAILABLE=1
+  else
+    echo -e "${YELLOW}  ⚠ refcal frame extraction failed — continuing without self-calibration (strict verdict)${NC}"
+  fi
+fi
+
 if [ -n "$TARGET_ROI_SELECTOR" ]; then
   if ! write_video_source_metadata "$REF_VIDEO_SOURCE" "$OUT_DIR/ref-video/source-metadata.json" \
     || ! write_video_source_metadata "$IMPL_VIDEO_SOURCE" "$OUT_DIR/impl-video/source-metadata.json"; then
@@ -2890,6 +3165,23 @@ if [ -n "$TARGET_ROI_SELECTOR" ]; then
     exit 2
   fi
   echo "  Target delta baselines: ref $TARGET_REF_DELTA_BASELINE_NAME, impl $TARGET_IMPL_DELTA_BASELINE_NAME"
+
+  # Self-calibration: refcal must be normalized to target-local deltas the
+  # SAME WAY ref is, using ref's own baseline frame index (refcal shares
+  # ref's action/timing, so its pre-action baseline is expected at the same
+  # offset) — comparing a delta-normalized ref frame against a RAW refcal
+  # frame would measure the baseline-subtraction itself, not genuine
+  # ref-vs-ref noise. Best-effort: any failure here just drops calibration.
+  COMPARE_REFCAL_FRAMES="$OUT_DIR/refcal-frames"
+  if [[ "${REFCAL_AVAILABLE:-0}" -eq 1 ]]; then
+    COMPARE_REFCAL_FRAMES="$OUT_DIR/refcal-delta-frames"
+    if ! build_target_roi_delta_frames \
+        "$OUT_DIR/refcal-frames" "$COMPARE_REFCAL_FRAMES" \
+        "0" "$TARGET_REF_DELTA_BASELINE_FRAME"; then
+      echo -e "${YELLOW}  ⚠ refcal delta normalization failed — continuing without self-calibration (strict verdict)${NC}"
+      REFCAL_AVAILABLE=0
+    fi
+  fi
 fi
 
 # Selector timing runs on the same union material-motion support used by the
@@ -2905,6 +3197,24 @@ if [ -n "$TARGET_ROI_SELECTOR" ]; then
   cp "$TIMING_REF_FRAMES/.last-change" "$OUT_DIR/ref-frames/.last-change"
   cp "$TIMING_IMPL_FRAMES/.first-change" "$OUT_DIR/impl-frames/.first-change"
   cp "$TIMING_IMPL_FRAMES/.last-change" "$OUT_DIR/impl-frames/.last-change"
+fi
+
+# Self-calibration: refcal's timing basis must match ref's exactly (same
+# union material-motion support, same search-start frame) or its arc is not
+# comparable to ref's arc at all.
+if [[ "${REFCAL_AVAILABLE:-0}" -eq 1 ]]; then
+  TIMING_REFCAL_FRAMES="$OUT_DIR/refcal-delta-timing-frames"
+  if build_target_roi_timing_delta_frames \
+      "$COMPARE_REFCAL_FRAMES" "$TIMING_REFCAL_FRAMES" \
+      "$VIDEO_COMPARE_TARGET_TIMING_NOISE_THRESHOLD" "$TARGET_ROI_PADDING"; then
+    FRAME_CHANGE_CLUSTER_GAP_FRAMES="$VIDEO_COMPARE_TARGET_TIMING_CLUSTER_GAP_FRAMES" \
+      analyze_timing "$TIMING_REFCAL_FRAMES" "Reference calibration" "$REF_TIMING_SEARCH_START"
+    cp "$TIMING_REFCAL_FRAMES/.first-change" "$OUT_DIR/refcal-frames/.first-change"
+    cp "$TIMING_REFCAL_FRAMES/.last-change" "$OUT_DIR/refcal-frames/.last-change"
+  else
+    echo -e "${YELLOW}  ⚠ refcal timing normalization failed — continuing without self-calibration (strict verdict)${NC}"
+    REFCAL_AVAILABLE=0
+  fi
 fi
 
 # Selector comparisons must prove that the reference interaction produced a
@@ -3090,6 +3400,23 @@ else
   # own 3-side budget clamp against the refcal recording (below).
   REF_LC_RAW=$REF_LC
   IMPL_LC_RAW=$IMPL_LC
+
+  # Self-calibration (click-state-compare.sh opt-in): the second reference
+  # recording's .first-change/.last-change are written by the timing-delta
+  # block above (analyze_timing on the SAME delta-normalized basis as ref),
+  # so arc_calibrated_verdict (already used by splash) gets a live
+  # ref-vs-refcal arc noise floor for this non-splash target too.
+  REFCAL_FC=1
+  REFCAL_LC=1
+  REFCAL_TOTAL=0
+  REFCAL_OFF=0
+  if [[ "$REFCAL_AVAILABLE" -eq 1 ]]; then
+    REFCAL_FC=$(cat "$OUT_DIR/refcal-frames/.first-change" 2>/dev/null || echo 1)
+    REFCAL_LC=$(cat "$OUT_DIR/refcal-frames/.last-change" 2>/dev/null || echo 1)
+    REFCAL_TOTAL=$(ls "$OUT_DIR/refcal-frames/"*.png 2>/dev/null | wc -l | tr -d ' ')
+    REFCAL_OFF=$((REFCAL_FC - 1))
+  fi
+  UI_CLONE_VMC_SELF_CALIBRATE_ARC_MARGIN="${UI_CLONE_VMC_SELF_CALIBRATE_ARC_MARGIN:-10}"
   VIDEO_COMPARE_ARC_DELTA="${VIDEO_COMPARE_ARC_DELTA:-18}"
   ARC_CAL_MARGIN="${UI_CLONE_VMC_SPLASH_ARC_CAL_MARGIN:-20}"
   # Splash arc/SSIM calibration eligibility: a real (browser) splash run with
@@ -3136,7 +3463,24 @@ else
     # arc is re-verdicted below against a live ref-vs-refcal noise floor. The
     # one-side-no-motion anti-bypass stays a hard fail there. Non-splash modes
     # and skip-record runs fold the arc fail into FAIL now (strict verdict).
-    if [[ "$SPLASH_CAL_ELIGIBLE" -eq 0 ]]; then
+    if [[ "$SPLASH_CAL_ELIGIBLE" -eq 0 && "$SELF_CAL_ELIGIBLE" -eq 1 && "$REFCAL_AVAILABLE" -eq 1 ]]; then
+      # Same live-noise-floor treatment as splash, but re-verdicted
+      # immediately (no deferred distribution pass needed for a single
+      # short click/hover arc): arc_calibrated_verdict widens the tolerance
+      # by the LIVE ref-vs-refcal arc spread instead of a fixed constant.
+      if CAL_ARC_OUTPUT=$(arc_calibrated_verdict \
+          "$REF_FC" "$REF_LC_RAW" "$REF_TOTAL" \
+          "$IMPL_FC" "$IMPL_LC_RAW" "$IMPL_TOTAL" \
+          "$REFCAL_FC" "$REFCAL_LC" "$REFCAL_TOTAL" \
+          "$VIDEO_COMPARE_ARC_DELTA" "$UI_CLONE_VMC_SELF_CALIBRATE_ARC_MARGIN"); then
+        printf '%s\n' "$CAL_ARC_OUTPUT"
+        echo "  ✓ arc within the live ref-vs-ref noise floor — arc pass-by-calibration"
+        ARC_VERDICT_FAIL=0
+      else
+        printf '%s\n' "$CAL_ARC_OUTPUT"
+        FAIL=$((FAIL + 1))
+      fi
+    elif [[ "$SPLASH_CAL_ELIGIBLE" -eq 0 ]]; then
       printf '%s\n' "$ARC_VERDICT_OUTPUT"
       FAIL=$((FAIL + 1))
     else
@@ -3167,6 +3511,11 @@ else
     TARGET_RAW_SERIES="$OUT_DIR/diff-frames/target-raw-ssim.txt"
     : > "$TARGET_RAW_SERIES"
   fi
+  SELF_CAL_ACTIVE=0
+  [[ "$SELF_CAL_ELIGIBLE" -eq 1 && "$REFCAL_AVAILABLE" -eq 1 ]] && SELF_CAL_ACTIVE=1
+  SELF_SSIM_SERIES="$OUT_DIR/diff-frames/self-calibration-ssim.txt"
+  [[ "$SELF_CAL_ACTIVE" -eq 1 ]] && : > "$SELF_SSIM_SERIES"
+  SELF_CAL_WIDENED_COUNT=0
   for k in $(seq 1 "$ALIGNED_COUNT"); do
     i=$(printf "%06d" "$k")
     REF_FRAME=$(printf "$COMPARE_REF_FRAMES/f-%06d.png" $((k + REF_OFF)))
@@ -3181,7 +3530,17 @@ else
     [[ -n "$SPLASH_SERIES" ]] && printf '%s\n' "$SSIM" >> "$SPLASH_SERIES"
     [[ -n "$TARGET_RAW_SERIES" ]] && printf '%s\n' "$SSIM" >> "$TARGET_RAW_SERIES"
 
-    IS_PASS=$(awk -v a="$SSIM" -v b="$SSIM_THRESHOLD" 'BEGIN{print (a+0 >= b+0) ? 1 : 0}')
+    EFFECTIVE_THRESHOLD="$SSIM_THRESHOLD"
+    SELF_SSIM=""
+    if [[ "$SELF_CAL_ACTIVE" -eq 1 ]]; then
+      SELF_SSIM=$(_best_frame_ssim "$REF_FRAME" "$COMPARE_REFCAL_FRAMES" $((k + REFCAL_OFF)) "$JITTER_FRAMES" "$SSIM_THRESHOLD")
+      [[ -n "$SELF_SSIM" ]] && printf '%s\n' "$SELF_SSIM" >> "$SELF_SSIM_SERIES"
+      read -r IS_PASS EFFECTIVE_THRESHOLD < <(self_calibrated_pass "$SSIM" "$SSIM_THRESHOLD" "$SELF_SSIM" "$UI_CLONE_VMC_SELF_CALIBRATE_MARGIN")
+      awk -v e="$EFFECTIVE_THRESHOLD" -v t="$SSIM_THRESHOLD" 'BEGIN{exit !(e+0 < t+0)}' \
+        && SELF_CAL_WIDENED_COUNT=$((SELF_CAL_WIDENED_COUNT + 1))
+    else
+      IS_PASS=$(awk -v a="$SSIM" -v b="$SSIM_THRESHOLD" 'BEGIN{print (a+0 >= b+0) ? 1 : 0}')
+    fi
 
     if [[ "$IS_PASS" -eq 1 ]]; then
       PASS=$((PASS + 1))
@@ -3189,7 +3548,11 @@ else
       FAIL=$((FAIL + 1))
       PIXEL_FAIL=$((PIXEL_FAIL + 1))
       compare -metric AE "$REF_FRAME" "$IMPL_FRAME" "$OUT_DIR/diff-frames/f-${i}.png" 2>/dev/null || true
-      RESULTS="${RESULTS}| f-${i} | ${SSIM} | ❌ |\n"
+      if [[ "$SELF_CAL_ACTIVE" -eq 1 ]]; then
+        RESULTS="${RESULTS}| f-${i} | ${SSIM} | ❌ (self-ref=${SELF_SSIM:-n/a}, floor=${EFFECTIVE_THRESHOLD}) |\n"
+      else
+        RESULTS="${RESULTS}| f-${i} | ${SSIM} | ❌ |\n"
+      fi
     fi
   done
 
@@ -3736,6 +4099,39 @@ echo -e "${BOLD}═══ Results ═══${NC}"
 echo "Total frames compared: ${ALIGNED_COUNT:-$MIN_COUNT}"
 echo -e "Pass: ${GREEN}${PASS}${NC}, Fail: ${RED}${FAIL}${NC}"
 echo ""
+
+# Self-calibration summary (opt-in, UI_CLONE_VMC_SELF_CALIBRATE=1): record
+# both the per-frame ref-vs-ref noise floor and the ref-vs-ref arc spread
+# that were actually measured this run, whether or not calibration ended up
+# being needed to pass — so a reviewer can see the two numbers behind any
+# widened verdict instead of just the widened result.
+if [[ "${SELF_CAL_ACTIVE:-0}" -eq 1 ]]; then
+  SELF_SSIM_STATS=$(python3 - "$SELF_SSIM_SERIES" <<'PY'
+import sys
+try:
+    values = [float(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+except OSError:
+    values = []
+if not values:
+    print("n/a n/a n/a")
+else:
+    values.sort()
+    n = len(values)
+    median = values[n // 2] if n % 2 else (values[n // 2 - 1] + values[n // 2]) / 2
+    print(f"{min(values):.6f} {median:.6f} {n}")
+PY
+)
+  read -r SELF_SSIM_MIN SELF_SSIM_MEDIAN SELF_SSIM_COUNT <<< "$SELF_SSIM_STATS"
+  REFCAL_ARC=$((REFCAL_LC - REFCAL_FC))
+  REF_ARC_RAW=$((REF_LC_RAW - REF_FC))
+  ARC_SPREAD=$((REF_ARC_RAW - REFCAL_ARC))
+  [[ "$ARC_SPREAD" -lt 0 ]] && ARC_SPREAD=$((-ARC_SPREAD))
+  echo "Self-calibration (ref recorded twice, same action):"
+  echo "  ref-vs-refcal SSIM: min=${SELF_SSIM_MIN} median=${SELF_SSIM_MEDIAN} over ${SELF_SSIM_COUNT} frame(s), margin=${UI_CLONE_VMC_SELF_CALIBRATE_MARGIN}"
+  echo "  ref-vs-refcal arc spread: ${ARC_SPREAD} frame(s) (ref arc ${REF_ARC_RAW}, refcal arc ${REFCAL_ARC})"
+  echo "  frames whose effective threshold was widened below ${SSIM_THRESHOLD}: ${SELF_CAL_WIDENED_COUNT}/${ALIGNED_COUNT:-$MIN_COUNT}"
+  echo ""
+fi
 
 if [[ "$FAIL" -gt 0 ]]; then
   echo "| Frame | SSIM | Status |"

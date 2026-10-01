@@ -131,10 +131,15 @@ class Scenario:
 
 SCENARIOS: tuple[Scenario, ...] = (
     Scenario(
-        name="reverse-engineering-full-clone",
+        name="reverse-engineering-default-clone",
         entry="skills/ui-reverse-engineering/SKILL.md",
-        description="Fresh full-page clone: every pipeline step doc is executed.",
+        description="Default-mode full-page clone: recon, DOM track, composite, final QA.",
         mandatory_classes=frozenset({"always", "step"}),
+        force_mandatory=(
+            "skills/ui-reverse-engineering/dom-track.md",
+            "skills/ui-reverse-engineering/compositing.md",
+            "skills/ui-reverse-engineering/final-qa.md",
+        ),
     ),
     Scenario(
         name="capture-baseline-only",

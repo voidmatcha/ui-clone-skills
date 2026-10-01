@@ -12,8 +12,7 @@
 #   `video-motion-compare.sh` for the full rationale.
 #
 # Standalone use is still supported for ad-hoc debugging (signal triage,
-# regression bisecting). It is NOT a verification-plan dispatch row — the
-# dispatched row is `video-motion-compare`, which internally invokes this.
+# regression bisecting); `video-motion-compare` also invokes this internally.
 #
 # Closes the "right end state, wrong trajectory" failure class. Static
 # section-compare.sh only proves the resting frame matches. A scroll-scrub

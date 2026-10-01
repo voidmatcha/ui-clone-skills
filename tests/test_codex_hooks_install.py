@@ -38,14 +38,14 @@ def _plugin() -> dict[str, Any]:
     return {
         "hooks": {
             "PreToolUse": [
-                {"matcher": "apply_patch|Edit|Write", "hooks": [
+                {"matcher": "Bash|exec_command", "hooks": [
                     {"type": "command",
-                     "command": 'bash "$R/hooks/shim.sh" ui_clone.hooks.pre_generate'}]},
+                     "command": 'bash "$R/hooks/shim.sh" ui_clone.hooks.pre_bash'}]},
             ],
             "PostToolUse": [
                 {"matcher": "Bash|exec_command", "hooks": [
                     {"type": "command",
-                     "command": 'bash "$R/hooks/shim.sh" ui_clone.hooks.pre_bash'}]},
+                     "command": 'bash "$R/hooks/shim.sh" ui_clone.hooks.devtools_errors'}]},
             ],
         },
     }
@@ -66,12 +66,12 @@ def test_merge_appends_plugin_entries_per_event() -> None:
     merged = merge_hooks(_active(), _plugin())
     pre = merged["hooks"]["PreToolUse"]
     cmds = [h["command"] for e in pre for h in e["hooks"]]
-    # native entry kept AND ui-clone pre_generate appended
+    # native entry kept AND ui-clone pre_bash appended
     assert any("/omx/native/pretool-wrapper" in c for c in cmds)
-    assert any("ui_clone.hooks.pre_generate" in c for c in cmds)
+    assert any("ui_clone.hooks.pre_bash" in c for c in cmds)
     # a plugin event absent from active is created
     assert "PostToolUse" in merged["hooks"]
-    assert any("ui_clone.hooks.pre_bash" in h["command"]
+    assert any("ui_clone.hooks.devtools_errors" in h["command"]
                for e in merged["hooks"]["PostToolUse"] for h in e["hooks"])
 
 
@@ -184,7 +184,7 @@ def test_project_status_reports_inactive_without_hook_file(
     assert payload["active"] is False
     assert payload["parity"] is False
     assert payload["routeCount"] == 0
-    assert payload["canonicalRouteCount"] == 6
+    assert payload["canonicalRouteCount"] == 3
     assert payload["trust"] == "not-configured"
 
 
@@ -199,7 +199,7 @@ def test_project_enable_installs_exact_canonical_routes_and_is_idempotent(
 
     hooks = project / ".codex" / "hooks.json"
     data = _json.loads(hooks.read_text(encoding="utf-8"))
-    assert len(_ui_clone_cmds(data)) == _canonical_route_count() == 6
+    assert len(_ui_clone_cmds(data)) == _canonical_route_count() == 3
 
 
 def test_project_enable_disable_preserves_foreign_hooks_and_metadata(
@@ -258,7 +258,7 @@ def test_cli_merge_into_absent_file_creates_struct(tmp_path: _Path) -> None:
     assert rc == 0
     data = _json.loads(hooks.read_text())
     assert data["state"] == {}
-    assert any("ui_clone.hooks.pre_generate" in h["command"]
+    assert any("ui_clone.hooks.pre_bash" in h["command"]
                for e in data["hooks"]["PreToolUse"] for h in e["hooks"])
 
 

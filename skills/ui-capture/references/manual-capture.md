@@ -1,19 +1,36 @@
 # Manual capture and implementation comparison
 
-Read this file only for a targeted retry named by a structured driver failure,
-or when `<local-url>` requires matching reference and implementation captures.
+Read this file only when recon does not take the evidence the caller asked
+for (transition video, scroll trajectory, hover inventory, click states), when
+a named recon step failed, or when `<local-url>` requires a matching capture
+for comparison.
 
 ## Routing
 
-- Static page or section evidence: use the canonical capture helpers and flat
-  `$OUT_DIR/static/{ref,impl}` layout.
-- Trigger detection and region schema: read [../detection.md](../detection.md).
-- Scroll, hover, click, mousemove, or timer capture: read
-  [../capture-transitions.md](../capture-transitions.md).
+- Scroll trajectory (sticky-navbar shrink, parallax position, scroll-triggered
+  reveals) beyond recon's viewport sweep: `scripts/extract/capture-scroll.sh
+  <url> <session> <ref-dir>` — writes `<ref-dir>/states/scroll/*.json` and
+  `trajectory.json`.
+- Hover inventory (CSS `:hover` and JS-handler signal) beyond recon's static
+  tokens: `scripts/extract/capture-hover.sh <url> <session> <ref-dir>` and
+  `scripts/extract/extract-hover-css-rules.sh <session> <ref-dir> [url]` —
+  writes `<ref-dir>/states/hover/*` and `<ref-dir>/hover-css-rules.json`.
+- Click-driven states (tabs, accordions, menus): `scripts/extract/capture-click.sh
+  <url> <session> <ref-dir>`.
+- Trigger detection and region schema for a transition recording: read
+  [../detection.md](../detection.md).
+- Scroll, hover, click, mousemove, or timer video recording via raw
+  `agent-browser record`: read [../capture-transitions.md](../capture-transitions.md).
 - Click-driven content replacement: follow the conditional link from that file
   to [../capture-click-content-swap.md](../capture-click-content-swap.md).
-- Local implementation comparison: use `../../visual-debug/verification.md` Phase
-  D only, then [../comparison-page.md](../comparison-page.md).
+- Local implementation comparison: run the applicable command from
+  [visual-debug](../../visual-debug/SKILL.md), then
+  [../comparison-page.md](../comparison-page.md). For paired
+  motion evidence, the `video-motion-compare.sh`, `hover-state-compare.sh`,
+  `click-state-compare.sh`, `transition-compare.sh`, and `font-parity-check.sh`
+  scripts under `skills/visual-debug/scripts/` work from recon artifacts alone
+  directly from recon artifacts; interpreting a failing row is
+  `visual-debug`'s job, not this skill's.
 - Reference-only evidence page requested by the user: read
   [../report-page.md](../report-page.md).
 
@@ -58,7 +75,7 @@ bash "$PLUGIN_ROOT/skills/visual-debug/scripts/capture-artifact-inventory-check.
 
 With `<local-url>`, capture identical sequences, run verification Phase D only,
 and build `compare.html`. `result: pass` plus zero mismatches returns to the
-caller pipeline. Otherwise return `pixel-perfect-diff.json`, clips, and the
+caller. Otherwise return `pixel-perfect-diff.json`, clips, and the
 comparison page to `visual-debug`; do not change the implementation here.
 
 Viewport screenshots must decode, be nonblank, exceed 10KB, and show expected

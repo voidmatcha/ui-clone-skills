@@ -63,27 +63,39 @@ ab_reap() {
     return 0
   fi
   local timeout="${UI_CLONE_AB_REAP_TIMEOUT:-8}"
+  local _lib_dir _repo_root _timeout_runner
+  _lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  _repo_root="$(cd "$_lib_dir/../../../.." && pwd)"
+  _timeout_runner="$_repo_root/scripts/lib/run_with_timeout.py"
 
   # 1) close every session. `close --all` can itself block on a wedged session
-  #    server, so bound it with a background pid + hard kill (no GNU timeout on
-  #    stock macOS; keep this dependency-free).
-  ( command agent-browser close --all >/dev/null 2>&1 ) &
-  local _pid=$!
-  local _waited=0
-  while kill -0 "$_pid" 2>/dev/null && [ "$_waited" -lt "$timeout" ]; do
-    sleep 1
-    _waited=$((_waited + 1))
-  done
-  if kill -0 "$_pid" 2>/dev/null; then
-    kill -9 "$_pid" 2>/dev/null || true
-  fi
-  wait "$_pid" 2>/dev/null || true
+  #    server. The shared wrapper kills its complete process group on timeout;
+  #    killing only the CLI pid can leave node/chromium descendants alive.
+  python3 "$_timeout_runner" "$timeout" agent-browser close --all \
+    >/dev/null 2>&1 || true
 
   # 2) reap orphan Chrome processes agent-browser spawned. The temp
   #    user-data-dir carries the agent-browser-chrome- marker on every process
   #    of the tree (browser + GPU/network/renderer helpers), so this catches the
   #    children `close` left behind. Safe at a serial batch boundary only.
-  pkill -f 'agent-browser-chrome-' 2>/dev/null || true
+  pkill -TERM -f '[a]gent-browser-chrome-' 2>/dev/null || true
+  local _attempt=0
+  while pgrep -f '[a]gent-browser-chrome-' >/dev/null 2>&1 && [ "$_attempt" -lt 20 ]; do
+    sleep 0.1
+    _attempt=$((_attempt + 1))
+  done
+  if pgrep -f '[a]gent-browser-chrome-' >/dev/null 2>&1; then
+    pkill -KILL -f '[a]gent-browser-chrome-' 2>/dev/null || true
+    _attempt=0
+    while pgrep -f '[a]gent-browser-chrome-' >/dev/null 2>&1 && [ "$_attempt" -lt 10 ]; do
+      sleep 0.1
+      _attempt=$((_attempt + 1))
+    done
+  fi
+  if pgrep -f '[a]gent-browser-chrome-' >/dev/null 2>&1; then
+    echo "agent-browser reap: marked Chrome processes remain" >&2
+    return 1
+  fi
 
   # 3) prune stale session registrations (dead after steps 1-2).
   _ab_prune_engines >/dev/null
@@ -115,24 +127,16 @@ ab_health() {
   local _timeout="${UI_CLONE_AB_HEALTH_TIMEOUT:-6}"
   [ -n "$_session" ] || return 2
 
-  local _out=""
-  local _tmp
+  local _out="" _tmp _lib_dir _repo_root _timeout_runner
+  _lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  _repo_root="$(cd "$_lib_dir/../../../.." && pwd)"
+  _timeout_runner="$_repo_root/scripts/lib/run_with_timeout.py"
   _tmp="$(mktemp -t ab-health.XXXXXX)"
-  ( command agent-browser --session "$_session" \
-      eval '(() => document.readyState)()' >"$_tmp" 2>/dev/null ) &
-  local _pid=$!
-  local _waited=0
-  while kill -0 "$_pid" 2>/dev/null && [ "$_waited" -lt "$_timeout" ]; do
-    sleep 1
-    _waited=$((_waited + 1))
-  done
-  if kill -0 "$_pid" 2>/dev/null; then
-    kill -9 "$_pid" 2>/dev/null || true
-    wait "$_pid" 2>/dev/null || true
+  if ! python3 "$_timeout_runner" "$_timeout" agent-browser --session "$_session" \
+      eval '(() => document.readyState)()' >"$_tmp" 2>/dev/null; then
     rm -f "$_tmp"
     return 1
   fi
-  wait "$_pid" 2>/dev/null || true
   _out="$(cat "$_tmp" 2>/dev/null)"
   rm -f "$_tmp"
 

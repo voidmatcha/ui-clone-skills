@@ -17,8 +17,7 @@
 #     ("normal" normalizes to 0px)
 #
 # Output: <ref-dir>/typography-parity.json with "status": "pass" | "fail"
-#   (the verification-plan JSON enforcement keys on status; mismatch detail
-#   stays in the artifact for diagnosis).
+#   (mismatch detail stays in the artifact for diagnosis).
 #
 # Usage: bash typography-parity-check.sh <session> <ref-url> <impl-url> <ref-dir>
 # Exit: 0 on completed comparison (pass OR fail — gate reads status),

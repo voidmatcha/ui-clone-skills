@@ -173,12 +173,12 @@ def test_smoothscroll_is_a_client_component(tmp_path: Path) -> None:
 
 
 def test_smoothscroll_exposes_lenis_handle_for_reprobe(tmp_path: Path) -> None:
-    """F1: the transition-fires scrub re-probe drives the engine's VIRTUAL scroll
-    via window.__lenis (transition-fires-check.sh:753,770-772) to tell a DEAD scrub
+    """The scrub re-probe drives the engine's virtual scroll via window.__lenis
+    to tell a dead scrub
     (engine advances, transform/opacity flat -> fail) from a genuinely UNMEASURABLE
     one. If the emitter never exposes the real instance, engineDriven stays false on
     our own clones and every dead scrub is misclassified 'unmeasurable' not 'fail'
-    (transition_fires.py:861) -> merely mounting Lenis launders FAILs into passes.
+    so merely mounting Lenis cannot launder failures into passes.
     The emitter must publish the instance as window.__lenis and clear it on unmount
     so a stale handle from a prior mount can't drive the re-probe."""
     ref = tmp_path / "ref"

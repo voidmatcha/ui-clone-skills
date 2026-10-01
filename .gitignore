@@ -22,6 +22,11 @@ benchmark/history/
 benchmark/history.csv
 benchmark/work/
 
+# Comparative benchmark (skills/benchmark/comparative/) run captures and
+# published results are local-only run output, not repo content — the
+# checked-in surface is the spec/scorer/aggregator/doc, not run data.
+benchmark/comparative/
+
 # benchmark loop-iteration screenshots saved to repo root during sessions
 loop*.png
 

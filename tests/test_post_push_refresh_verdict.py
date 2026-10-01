@@ -72,6 +72,11 @@ def test_multiline_command_with_push_on_a_later_line_is_still_detected() -> None
         "git -C /repo -c k=v --no-pager push",
         "git --config-env core.sshCommand=SSH_CMD push",
         "cd /repo && git -C sub push origin main",
+        "cd /repo && git push origin main",
+        "git push origin main 2>&1 | tail -5",
+        'bash -lc "git push origin main"',
+        "sh -c 'git push'",
+        "eval 'git push origin main'",
     ],
 )
 def test_push_with_git_global_options_is_detected(command: str) -> None:
@@ -91,6 +96,9 @@ def test_push_with_git_global_options_is_detected(command: str) -> None:
         "git -c push=1 status",
         # Without `=`, --exec-path prints the path and exits: no push runs.
         "git --exec-path /usr/lib/git-core push",
+        # A shell string is walked only as a -c script, never as a file arg.
+        "bash deploy.sh 'git push'",
+        "bash -c 'echo push'",
     ],
 )
 def test_push_lookalikes_are_not_push(command: str) -> None:
@@ -240,13 +248,13 @@ def test_installed_version_key_uses_marketplace_name(tmp_path: Path) -> None:
 
 def test_installed_version_key_falls_back_to_upstream_marketplace(tmp_path: Path) -> None:
     installed = tmp_path / "installed_plugins.json"
-    _write_installed(installed, "ui-clone-skills@voidmatcha", "0.8.17")
+    _write_installed(installed, "ui-clone-skills@voidmatcha", "0.9.0")
     # No marketplace.json at all, and one without a usable name: same fallback.
-    assert _installed_version(installed, tmp_path / "missing-root") == "0.8.17"
+    assert _installed_version(installed, tmp_path / "missing-root") == "0.9.0"
     root = tmp_path / "repo"
     (root / ".claude-plugin").mkdir(parents=True)
     (root / ".claude-plugin" / "marketplace.json").write_text(json.dumps({"name": "  "}), encoding="utf-8")
-    assert _installed_version(installed, root) == "0.8.17"
+    assert _installed_version(installed, root) == "0.9.0"
 
 
 def _installed_json_path(env: dict[str, str]) -> str:
@@ -300,6 +308,11 @@ def _walker_body(text: str) -> str:
         "git log push",
         "git pushx",
         "echo git push",
+        "cd /r && git push",
+        "git push origin x 2>&1 | tail -5",
+        'bash -lc "git push origin main"',
+        "zsh -c \"eval 'git push'\"",
+        "bash deploy.sh 'git push'",
     ],
 )
 def test_push_detection_matches_pre_push_guard(command: str) -> None:

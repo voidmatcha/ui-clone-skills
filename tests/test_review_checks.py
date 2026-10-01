@@ -311,13 +311,6 @@ def test_universality_scans_host_manifest_dirs_and_docs(tmp_path: Path) -> None:
         assert scanned not in check_universality.EXCLUDED_DIRS
 
 
-def test_scoped_producers_check_is_wired_and_passes(capsys: pytest.CaptureFixture[str]) -> None:
-    assert "scoped-producers" in review_checks.COMMANDS
-    assert review_checks.check_scoped_producers() == 0, capsys.readouterr().err
-    review_sh = (ROOT / "scripts" / "ci" / "review.sh").read_text(encoding="utf-8")
-    assert "review_checks.py scoped-producers" in review_sh
-
-
 def test_universality_repo_passes_current_rules() -> None:
     """The live tree must satisfy every rule; a new rule is only added once it does."""
     hits = {label: h for label, h in check_universality.find_hits(ROOT).items() if h}

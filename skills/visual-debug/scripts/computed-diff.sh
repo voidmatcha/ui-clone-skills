@@ -9,6 +9,8 @@
 #   VIEW_W=1440          Viewport width (default: 1440)
 #   VIEW_H=900           Viewport height (default: 900)
 #   WAIT_MS=4000         Page settle time in ms (default: 4000)
+#   SCROLL_Y=<pixels>     Scroll both pages to an absolute y before extraction
+#   SCROLL_PCT=<0..100>   Or scroll both pages to a document percentage
 #   IGNORE_FONT_SIZE=1   Skip fontSize/lineHeight diffs caused by OS text scaling (default: 0)
 #
 # Output: Markdown table of mismatches. Empty = perfect match.
@@ -33,6 +35,8 @@ VIEW_W="${VIEW_W:-1440}"
 VIEW_H="${VIEW_H:-900}"
 WAIT_MS="${WAIT_MS:-4000}"
 IGNORE_FONT_SIZE="${IGNORE_FONT_SIZE:-0}"
+SCROLL_Y="${SCROLL_Y:-}"
+SCROLL_PCT="${SCROLL_PCT:-}"
 shift 3
 
 if [ $# -eq 0 ]; then
@@ -99,6 +103,26 @@ agent-browser --session "$SESSION_IMPL" set viewport "$VIEW_W" "$VIEW_H" >/dev/n
 # Wait for JS/CSS to settle
 agent-browser --session "$SESSION_ORIG" wait "$WAIT_MS" >/dev/null 2>&1
 agent-browser --session "$SESSION_IMPL" wait "$WAIT_MS" >/dev/null 2>&1
+
+SCROLL_SCRIPT=""
+if [[ "$SCROLL_Y" =~ ^[0-9]+$ ]]; then
+  SCROLL_SCRIPT="(() => { window.scrollTo(0, ${SCROLL_Y}); return true; })()"
+elif [[ "$SCROLL_PCT" =~ ^([0-9]|[1-9][0-9]|100)$ ]]; then
+  SCROLL_SCRIPT="(() => {
+    const h = document.documentElement.scrollHeight - window.innerHeight;
+    window.scrollTo(0, h * ${SCROLL_PCT} / 100);
+    return true;
+  })()"
+elif [ -n "$SCROLL_Y" ] || [ -n "$SCROLL_PCT" ]; then
+  echo "ERROR: SCROLL_Y must be a non-negative integer and SCROLL_PCT must be 0..100"
+  exit 2
+fi
+if [ -n "$SCROLL_SCRIPT" ]; then
+  agent-browser --session "$SESSION_ORIG" eval "$SCROLL_SCRIPT" >/dev/null 2>&1
+  agent-browser --session "$SESSION_IMPL" eval "$SCROLL_SCRIPT" >/dev/null 2>&1
+  agent-browser --session "$SESSION_ORIG" wait 500 >/dev/null 2>&1
+  agent-browser --session "$SESSION_IMPL" wait 500 >/dev/null 2>&1
+fi
 
 echo "  ▸ Extracting orig styles..."
 agent-browser --session "$SESSION_ORIG" eval "$EXTRACT_JS" > "$TMP_ORIG" 2>&1

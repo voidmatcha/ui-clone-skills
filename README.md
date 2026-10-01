@@ -37,7 +37,7 @@ Clone the hero and pricing sections from https://example.com into React + Tailwi
 Preserve the responsive layout, scroll reveals, and hover motion. Output to ./out/.
 ```
 
-Start with `ui-reverse-engineering`. It detects an existing run, resumes from the last proven pipeline state, and routes capture, extraction, generation, verification, or mismatch diagnosis without throwing away usable evidence.
+Start with `ui-reverse-engineering`. It runs measured recon, routes each section to the DOM or GPU track, builds from the resulting specs, and verifies once at the end without throwing away usable evidence.
 
 ## Why it is different
 
@@ -49,7 +49,7 @@ Screenshot-to-code tools infer an implementation from pixels in one or more fram
 | Guesses easing, duration, and trigger timing | Extracts values from CSS and JavaScript bundles |
 | Recreates the visible desktop frame | Captures desktop, tablet, mobile, and scroll positions |
 | Treats motion as polish added later | Produces a shared motion specification before implementation |
-| Stops when the page builds or looks plausible | Requires rendered, structural, asset, and motion evidence |
+| Stops when the page builds or looks plausible | Requires fresh rendered, structural, asset, and motion evidence |
 
 The goal is not a plausible imitation. The goal is a clone whose visible assets, DOM structure, responsive behavior, and motion can be compared against the reference.
 
@@ -64,7 +64,7 @@ Open-source website recreation tools start from different evidence and stop at d
 | [Open Lovable](https://github.com/firecrawl/open-lovable) | Use a chat application and Firecrawl to recreate a website as a React app | Focuses on the app-generation experience; `ui-clone-skills` focuses on forensic artifacts and measured parity across an agent pipeline |
 | [GoClone](https://github.com/goclone-dev/goclone) | Download HTML, CSS, JavaScript, images, and links as a browsable static mirror | Preserves site files for offline browsing; `ui-clone-skills` produces a React + Tailwind implementation and tests responsive and interactive behavior |
 
-Choose `ui-clone-skills` when animation parameters hidden in JavaScript bundles matter, when you need to audit an existing implementation, or when completion must be demonstrated by reproducible gates instead of a build and visual spot check.
+Choose `ui-clone-skills` when animation parameters hidden in JavaScript bundles matter, when you need to audit an existing implementation, or when completion must be demonstrated by reproducible measurements instead of a build and visual spot check.
 
 <a id="what-it-recovers"></a>
 
@@ -87,14 +87,10 @@ A successful build, HTTP 200, matching page title, or convincing screenshot is n
 - Text, font, visible asset, and responsive parity
 - Absolute error (AE), SSIM, and section-level visual comparison
 - Scroll-end, reveal-trigger, hover, click, and transition-state comparison
-- 60 fps frame-by-frame motion comparison for comprehensive verification
+- Paired motion comparisons for captured scroll, hover, click, and transition states
 - Static coverage of extracted motion entries against implementation hooks
 
-Fast iteration can use `quick` or `standard` verification tiers. The default `comprehensive` tier keeps the full browser and motion sweep.
-
-Routine comparison uses deterministic scripts instead of asking a model to judge every screenshot. Vision is reserved for the final semantic review and scoped diagnosis when metrics alone cannot explain a mismatch.
-
-Reference transition evidence can use video or distinct captured image states with matching provenance. Image pairs do not replace the separate full-scroll recording requirement. The [gate reference](./docs/gates.md) defines the accepted artifacts.
+Routine comparison uses deterministic scripts instead of asking a model to judge every screenshot. Image inspection is reserved for scoped diagnosis when metrics and computed styles cannot explain a mismatch.
 
 <a id="skills"></a>
 
@@ -108,7 +104,7 @@ Reference transition evidence can use video or distinct captured image states wi
 
 Use `ui-reverse-engineering` as the default entry point. Call `ui-capture` directly when you only need fresh reference evidence. Call `visual-debug` when reference and implementation artifacts already exist and the task is to explain a mismatch.
 
-Claude Code and Codex expose the same three public skills. The host adapters share the same scripts, gates, artifacts, and hook behavior.
+Claude Code and Codex expose the same three public skills. The host adapters share the same scripts, artifacts, and default recon/build/QA flow.
 
 ## When to use it
 
@@ -146,34 +142,33 @@ See the [installation guide](./README_detail/install.md) for checkout installs, 
 | ImageMagick | AE pixel comparison |
 | `dssim` | Structural visual similarity |
 | `ffmpeg` | Video capture and frame extraction |
-| `uv` + Python 3.11+ | Pipeline state, gates, hooks, and metrics |
+| `uv` + Python 3.11+ | Recon, QA, hooks, and metrics |
 
 ## How the pipeline works
 
-1. **Capture the reference** at desktop, tablet, mobile, and relevant interaction states.
-2. **Extract the page** into DOM, CSS, asset, font, section, bundle, and runtime evidence.
-3. **Decode motion** into a source-backed transition specification with triggers and measured parameters.
-4. **Generate the implementation** from captured structure and values, preserving source CSS when freehand reconstruction would lose fidelity.
-5. **Verify the rendered result** with structural, visual, responsive, and motion gates.
-6. **Iterate on measured mismatches** and stop only when the requested completion contract is satisfied or a real blocker is reported.
+The default mode builds in one pass and verifies once at the end:
 
-From a checkout, inspect state with `python -m ui_clone.pipeline live_url component_name session_name status --json` or `node bin/ui-clone pipeline live_url component_name session_name status --json`. npm publishing is paused, so prefer the in-checkout commands unless `ui-clone-cli` is npm-linked to this repository.
+1. **Recon** (`python -m ui_clone.fast recon`) preloads probes, waits out intro overlays, and records every surface (DOM, WebGL, WebGPU, canvas, video), the live GSAP, ScrollTrigger, Lenis, and Web Animations parameters, design tokens at 1440, 768, and 390 pixels, and a computed-style spec for each section.
+2. **Route** each surface to the track that can see it and write `ROUTING.md` and `TEARDOWN.md`; motion the probes cannot explain goes to bundle forensics.
+3. **Build** one component per section from its measured spec, preserving the site's own CSS when it ships scoped or authored stylesheets; GPU effects are captured and replayed as local modules.
+4. **Composite** the GPU modules into their mounts with the original stacking, pointer events, and pixel density.
+5. **Verify once** (`python -m ui_clone.fast qa`): section heights, then AE and SSIM per viewport slice at three widths with GPU regions masked, GPU motion and palette, and the motion comparisons that apply.
+6. **Fix at the source** — a wrong measurement or a builder that ignored its spec — and stop only when QA passes or a real blocker is reported.
 
-When Phase 1 produces provisional reference evidence, it can defer the reference gate only if Phase 2 runs later in the same invocation. Phase 2 must repair the evidence and pass the gate. Resuming Phase 2 rechecks current reference evidence when a five-screenshot baseline exists or reference completion was previously recorded. A prior completion with fewer than five baseline screenshots fails the resume. See the [CLI contract](./docs/agent-cli.md) for resume behavior and browser session settings for manual retries.
-
-The off-pipeline Stop guard combines external browsing with HTML, CSS, or component write attempts in the same session when no owned pipeline reference exists. Browsing alone or writing Markdown does not activate this guard. Research followed by an HTML report can also match; this heuristic does not prove clone intent. For non-clone work, follow the [human-operated exception procedure](./docs/agent-cli.md#escape-hatches-humans-only), rather than starting an unrelated clone pipeline.
+From a checkout, use `python -m ui_clone.fast recon` and
+`python -m ui_clone.fast qa`. npm publishing is paused, so prefer the in-checkout
+commands unless `ui-clone-cli` is npm-linked to this repository. See the
+[CLI contract](./docs/agent-cli.md) for arguments, artifacts, and reporting.
 
 ## Documentation
 
-The three routing skills stay compact and load 64 focused sub-docs only when a pipeline step needs them. Start with the task-level pages, then open operational contracts when you need exact commands or gate behavior.
+The three routing skills stay compact and load focused sub-docs only when the active track needs them. Start with the task-level skill, then open only the linked recon, build, capture, or diagnosis document.
 
 - [Installation and host setup](./README_detail/install.md)
-- [Full reverse-engineering pipeline](./README_detail/ui-reverse-engineering.md)
-- [Reference and transition capture](./README_detail/ui-capture.md)
-- [Visual and motion debugging](./README_detail/visual-debug.md)
-- [Pipeline hooks, state, and gates](./README_detail/pipeline.md)
+- [Reverse-engineering skill](./skills/ui-reverse-engineering/SKILL.md)
+- [Reference and transition capture](./skills/ui-capture/SKILL.md)
+- [Visual and motion debugging](./skills/visual-debug/SKILL.md)
 - [Agent-readable CLI contract](./docs/agent-cli.md)
-- [Token and prompt-cache management](./README_detail/token-management.md)
 - [Security model](./README_detail/security.md)
 - [Responsible use](./README_detail/responsible-use.md)
 - [FAQ and framework support](./README_detail/faq.md)

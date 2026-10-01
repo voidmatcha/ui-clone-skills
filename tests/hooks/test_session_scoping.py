@@ -1,4 +1,4 @@
-"""Session-scoping for the Stop / declare-done gates (fix #2).
+"""Session scoping for default-flow Stop/declaration guards.
 
 `should_enforce_ref_for_session` decides whether THIS hook session must enforce a
 given active ref. The recurrence bug: with NO session id in the payload the gate
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from ui_clone.hooks._common import (
+from ui_clone.hooks._default import (
     mark_ref_session,
     ref_has_session_markers,
     should_enforce_ref_for_session,
@@ -29,7 +29,7 @@ def _ref(tmp_path: Path) -> Path:
 
 def test_no_sid_ref_owned_by_other_session_is_skipped(tmp_path: Path) -> None:
     ref = _ref(tmp_path)
-    mark_ref_session(ref, "some-other-tab-session", source="pre_generate")
+    mark_ref_session(ref, "some-other-tab-session", source="test")
     assert ref_has_session_markers(ref) is True
     # No session id for THIS hook invocation → an unrelated tab must not be
     # forced to finish another tab's clone.
@@ -47,18 +47,18 @@ def test_no_sid_override_forces_enforcement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ref = _ref(tmp_path)
-    mark_ref_session(ref, "other-session", source="pre_generate")
+    mark_ref_session(ref, "other-session", source="test")
     monkeypatch.setenv("UI_RE_ENFORCE_UNOWNED_ACTIVE", "1")
     assert should_enforce_ref_for_session(ref, "") is True
 
 
 def test_sid_touched_is_enforced(tmp_path: Path) -> None:
     ref = _ref(tmp_path)
-    mark_ref_session(ref, "my-session", source="pre_generate")
+    mark_ref_session(ref, "my-session", source="test")
     assert should_enforce_ref_for_session(ref, "my-session") is True
 
 
 def test_sid_untouched_not_enforced_without_override(tmp_path: Path) -> None:
     ref = _ref(tmp_path)
-    mark_ref_session(ref, "other-session", source="pre_generate")
+    mark_ref_session(ref, "other-session", source="test")
     assert should_enforce_ref_for_session(ref, "my-session") is False

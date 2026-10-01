@@ -1815,24 +1815,40 @@ def finalize_full_extraction_artifacts(ref_dir: Path) -> dict[str, str]:
 def refresh_extracted_artifact(ref_dir: Path) -> dict[str, str]:
     """Refresh only the assembled ``extracted.json`` handoff.
 
-    Late state-capture steps (hover/scroll/runtime evidence) can update
-    canonical source artifacts after Phase 2 has assembled ``extracted.json``.
-    Pre-generate should refresh that deterministic handoff without silently
-    minting missing provenance or other audit artifacts; the provenance gate
-    must still fail when the evidence trail is absent.
+    Late state-capture steps (especially hover evidence) can update canonical
+    source artifacts after recon has assembled ``extracted.json``. Refresh the
+    deterministic handoff without minting unrelated artifacts.
 
     A current handoff is intentionally left untouched. Rewriting identical
-    JSON here advances its mtime past an already-enriched generation plan, so
-    the pre-generate gate would make that plan stale merely by checking it.
+    JSON here needlessly advances its mtime and invalidates downstream work.
     """
-    from ui_clone.dag import check_staleness
-
     ref_dir = Path(ref_dir)
     extracted = ref_dir / "extracted.json"
-    if extracted.is_file() and not any(
-        issue.stale == "extracted.json" for issue in check_staleness(ref_dir)
-    ):
-        return {}
+    if extracted.is_file():
+        try:
+            extracted_mtime = extracted.stat().st_mtime_ns
+        except OSError:
+            extracted_mtime = -1
+        direct_sources = (
+            "head.json",
+            "assets.json",
+            "visible-images.json",
+            "fonts.json",
+            "section-map.json",
+            "interactions-detected.json",
+            "transition-spec.json",
+        )
+        stale = False
+        for relative_path in direct_sources:
+            source = ref_dir / relative_path
+            try:
+                if source.is_file() and source.stat().st_mtime_ns > extracted_mtime:
+                    stale = True
+                    break
+            except OSError:
+                continue
+        if not stale:
+            return {}
 
     actions: dict[str, str] = {}
     _finalize_extracted(ref_dir, actions)

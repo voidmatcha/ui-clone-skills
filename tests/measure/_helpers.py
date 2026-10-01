@@ -99,6 +99,18 @@ def _baseline_post_implement_inputs(ref: Path) -> None:
         "✅ PASS .fixture\n",
         encoding="utf-8",
     )
+    # Rapid-first (see state.py `PipelineState.phase`): a fresh ref_dir with
+    # no pipeline-state.json now defaults to phase="rapid", downgrading
+    # non-anti-cheat block checks to warn. These fixtures test gate
+    # mechanics at strict severity by convention; pin it explicitly unless a
+    # test already wrote its own pipeline-state.json (e.g. to set
+    # UI_CLONE_PHASE via env, which always overrides this anyway).
+    state_path = ref / "pipeline-state.json"
+    if not state_path.is_file():
+        state_path.write_text(
+            json.dumps({"component": ref.name, "phase": "strict"}),
+            encoding="utf-8",
+        )
 
 
 

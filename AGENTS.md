@@ -7,7 +7,7 @@ Canonical project guide for Claude Code, Codex, and other agent hosts. Claude Co
 ## Project structure
 
 ```
-ui_clone/          Python package (gates, hooks, pipeline, DAG, metrics)
+ui_clone/          Python package (fast recon/QA, hooks, metrics, teardown)
 skills/            3 reusable skills; skill-owned primitives live under skills/<skill>/scripts/
 scripts/           Repo automation: ci/, hooks/, extract/, verify/
 hooks/             Claude/Codex host hook registration and shim plumbing
@@ -24,24 +24,14 @@ CLAUDE.md          Thin Claude Code entrypoint that imports this file
 - Skill-owned primitives live under `skills/<skill>/scripts/`. `skills/visual-debug/scripts/` owns AE/SSIM, section, transition, and visual-diff primitives.
 - Orchestration skills should reference shared/skill-owned scripts by their canonical location instead of duplicating compatibility shims.
 
-## Verification gate (must pass before commit)
+## Verification before commit
 
 ```
-[] bash scripts/ci/ci-local.sh — 0 failures (mirrors GitHub Actions test job; runs pytest + mypy + ruff + shell + review)
+[] bash scripts/ci/ci-local.sh — 0 failures (mirrors GitHub Actions; runs pytest + mypy + ruff + shell + review)
 [] bash scripts/ci/pre-push-security.sh — 0 blockers (security + cross-ref + version sync + lockfile freshness)
 ```
 
-`scripts/ci/ci-local.sh` is the single source of truth for what CI runs. `scripts/hooks/pre-push-guard.sh` calls it automatically before `git push` when configured as an agent hook — the hook entries are machine-local and documented in `README_detail/install.md` → "Maintainer push hooks" (bypass for emergencies: `UI_RE_SKIP_CI_LOCAL=1 git push`). If you change CI, update `ci-local.sh` to match — and vice versa. Run a single test module with `uv run python -m pytest tests/test_<module>.py`; validate gates with `python -m ui_clone.gate tmp/ref/<c> all`.
-
-### Verification tier (cost control)
-
-`skills/visual-debug/scripts/verification-plan.sh` accepts `--tier=quick|standard|comprehensive` (env: `UI_CLONE_VERIFY_TIER`, default `comprehensive`). Each `add_check` row is tagged with a `min_tier`; the plan emits only checks at or below the active tier.
-
-- `quick` (~10s) — static analysis + JSON-comparison rows only (`hydration-check`, `tailwind-transform-conflict`, `transition-spec-coverage`, `runtime-spec-coverage`). Use during inner iteration loops where running the full browser sweep on every change is wasteful.
-- `standard` (~1min) — `quick` + one-shot browser interactions (`scroll-end-completion`, `reveal-trigger`, `transition-compare`, `font-parity`). No 60fps video recording.
-- `comprehensive` (~5min+) — `standard` + 60fps frame-by-frame motion compares (`video-motion-compare`, `hover-state-compare`, `click-state-compare`). **Default** — preserves the unconditional dispatch from before the tier system was added.
-
-Default stays `comprehensive` so existing callers and CI keep their current safety guarantees. Drop to `quick`/`standard` only when iterating against a single signal class and you want a faster feedback loop.
+`scripts/ci/ci-local.sh` is the single source of truth for what CI runs. `scripts/hooks/pre-push-guard.sh` calls it automatically before `git push` when configured as an agent hook — the hook entries are machine-local and documented in `README_detail/install.md` → "Maintainer push hooks" (bypass for emergencies: `UI_RE_SKIP_CI_LOCAL=1 git push`). If you change CI, update `ci-local.sh` to match — and vice versa. Run a single test module with `uv run python -m pytest tests/test_<module>.py`; validate default-flow behavior with the focused fast recon/QA tests before the full checks.
 
 ## Run-based skill maintenance
 
@@ -64,6 +54,7 @@ a checker regression passing does not establish that the original clone is done.
 - This repo does not enforce identity/name redaction. Preserve observed site names, service names, brand text, asset URLs, image/video/Lottie references, alt/title/aria labels, and other user-visible identity strings when they are part of the reference, clone output, benchmark, test fixture, or explanatory evidence.
 - Generic examples may use placeholders when they are clearer, but placeholders are a style choice, not a compliance rule. Do not rewrite source copy to `Example`, generic brands, sanitized labels, emoji, gradients, or placeholder text for policy reasons.
 - Do not treat HTTP 200, page title, section ids, build success, source string presence, or a proxy/cache of the original site runtime as fidelity evidence. Clone quality requires actual rendered text, visible assets, DOM/section structure, and motion runtime behavior to match the reference from generated implementation source.
+- Captured post-hydration markup with every original script removed, injected by the implementation and driven by rebuilt behavior code, is an allowed CSS-preservation path; reports must label it captured markup, never a component rebuild. Loading, proxying, or mirroring the original runtime stays disallowed.
 
 ### Naming
 - Python package: `ui_clone`
@@ -71,18 +62,15 @@ a checker regression passing does not establish that the original clone is done.
 - GitHub: `vercel-labs/agent-browser`, `rtk-ai/rtk`
 - Owner: `voidmatcha`
 
-### Pipeline step numbering and gate → artifact mapping
-
-Reference tables moved to `docs/gates.md` to keep `AGENTS.md` thin (re-injected every turn). Read `docs/gates.md` when adding/changing a gate, a sub-doc, or the gate order (`ui_clone/state.py` `GATE_ORDER`, from which `VALID_GATES` derives). The full dispatch-key list and the step → sub-doc mapping live there — do not enumerate gate names here; enumerations drift.
-
 ### Agent-readable CLI
 
-Prefer the in-checkout forms — `python -m ui_clone.*` or `node bin/ui-clone ...` — for human/agent pipeline operations while npm publishing is paused (`npx ui-clone-cli` resolves to the published registry copy, which lags this checkout unless npm-linked). Hooks recognize both surfaces identically. The CLI contract for `status --json`, `next --json`, `report --for-llm`, `verify --json`, `gate`, `goal`, and terminal failed/incomplete state is documented in `docs/agent-cli.md`.
+Prefer the in-checkout forms — `python -m ui_clone.fast recon`, `python -m ui_clone.fast qa`, or `node bin/ui-clone ...` — while npm publishing is paused (`npx ui-clone-cli` resolves to the published registry copy, which lags this checkout unless npm-linked). The fast CLI contract is documented in `docs/agent-cli.md`.
 
 ### Sub-doc conventions
-- Title format: `# <Name> — Step <N>` matching SKILL.md pipeline
-- "After this step" links must point to the correct next step per SKILL.md
-- `animations-detected.json` is merged into `extracted.json` at Step 6b — not checked by gates directly
+- Keep default-flow docs limited to recon/routing, the DOM and GPU tracks,
+  compositing, and final QA; do not reintroduce the removed gated pipeline.
+- Cross-links must point to a live default-flow document or one of the other two
+  public skills.
 - All agent-browser commands must use `--session <name>`
 - All JS evals must use IIFE: `(() => { ... })()`
 
@@ -95,16 +83,20 @@ Prefer the in-checkout forms — `python -m ui_clone.*` or `node bin/ui-clone ..
 ### Token management
 - Large eval output → pipe to file, then Read/Grep specific lines
 - Never let DOM/style JSON print to stdout
-- Ref screenshots: AE/SSIM diff only, never Read for comparison (except Phase E)
-- Large source files (`ui_clone/pipeline.py`, `skills/ui-reverse-engineering/SKILL.md`, sub-docs >200 lines): use `Read` with `offset` + `limit` or `Grep` — never read whole-file when only a section is needed. Long command output (`ci-local.sh` without `--quiet`, full test logs, agent-browser eval dumps): redirect to `/tmp/<name>.log` and `tail`/`grep` only the part you need. Reading whole files and full command output is the dominant cause of autocompact thrashing on this repo.
-- **Cache TTL assumption: 1h.** Pipeline pacing assumes the Anthropic 1h prompt cache survives between gates / browser round-trips. See README → "Anthropic prompt cache TTL — `ENABLE_PROMPT_CACHING_1H=1`" for plan-level defaults and shell-rc placement.
+- Ref screenshots: AE/SSIM diff first; inspect images only when numeric and
+  computed-style evidence cannot explain a mismatch.
+- Large source files and sub-docs over 200 lines: use targeted reads or `rg`.
+  Redirect long CI, test, and browser output to `/tmp/<name>.log` and inspect only
+  the relevant tail or matches.
 
 ## Claude Code and Codex
 
 - Claude Code reads `CLAUDE.md`, which imports this canonical `AGENTS.md`; Codex reads `AGENTS.md` and can load `.codex-plugin/plugin.json`.
 - Shared skill logic lives in `skills/`. Keep `CLAUDE.md`, `.claude-plugin/*`, `.codex-plugin/*`, `hooks/*.json`, and install guidance as thin host adapters; do not duplicate skill docs or put host-specific behavior in shared skills.
 - Public surface parity: both hosts must expose the same three public skills, with equivalent names, descriptions/responsibilities, and default prompts or prompt guidance: `ui-reverse-engineering`, `ui-capture`, `visual-debug`.
-- Internal-only skills: additional skills under `skills/` are allowed for maintainer tooling (e.g. `skills/benchmark/`) but MUST NOT appear in `.claude-plugin/plugin.json` `skills`, the Claude marketplace listing, `.codex-plugin/plugin.json` `defaultPrompt`, or the Codex install projection at `~/plugins/ui-clone-skills/skills`. `scripts/ci/review_checks.py`'s `internal_skills` set and `install.sh` `CODEX_PUBLIC_SKILLS` are the enforcement allowlists — update both when introducing public/internal skills.
+- Internal-only skills under `skills/` must not appear in the public plugin
+  manifests, prompts, or Codex install projection. Update the review and install
+  allowlists whenever an internal skill is introduced or removed.
 - Version parity: `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, and `.codex-plugin/plugin.json` `version` fields must stay synchronized.
 - Hook parity: `hooks/hooks.json` and `hooks/codex-hooks.json` may differ by host manifest shape, matcher vocabulary, status messages, and timeouts, but every command that calls `shim.sh` must call `hooks/shim.sh` and route to the same `ui_clone.hooks.*` modules unless a host lacks that lifecycle event.
 - Legitimate host-specific differences are limited to manifest schema shape, hook manifest file (`hooks/hooks.json` vs `hooks/codex-hooks.json`), hook status messages/timeouts, install command details such as `install.sh --codex`, and Claude marketplace metadata.

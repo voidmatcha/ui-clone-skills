@@ -1,4 +1,4 @@
-"""ui_clone.gates.hover_probe — per-entry fallback probe for hover coverage.
+"""ui_clone.hover_probe — per-entry fallback probe for hover coverage.
 
 Loop-9 regression class: hover-state-compare capped at 5 targets, all 5
 ended documented known-skips, 0 runs were measured — and the gate PASSED
@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ui_clone.gates.hover_probe import build_plan, evaluate_entry
+from ui_clone.hover_probe import build_plan, evaluate_entry
 
 HOVER_ENTRY = {
     "id": "hover-nav-buttons",
@@ -492,7 +492,7 @@ def test_cli_verdict_writes_artifact(tmp_path: Path) -> None:
     samples_file.write_text(json.dumps(samples))
     root = Path(__file__).resolve().parents[2]
     proc = subprocess.run(
-        [sys.executable, "-m", "ui_clone.gates.hover_probe",
+        [sys.executable, "-m", "ui_clone.hover_probe",
          "verdict", str(ref), str(samples_file)],
         capture_output=True, text=True, timeout=60, cwd=str(root),
     )
@@ -580,7 +580,7 @@ def test_partial_coverage_does_not_suppress_probe(tmp_path: Path) -> None:
                UI_CLONE_HOVER_RUNTIME_SCANNED="1",
                UI_CLONE_HOVER_SCAN_RECEIPT=str(receipt))
     proc = subprocess.run(
-        [sys.executable, "-m", "ui_clone.gates.hover_probe",
+        [sys.executable, "-m", "ui_clone.hover_probe",
          "verdict", str(ref), str(samples_file)],
         capture_output=True, text=True, timeout=60, cwd=str(root), env=env,
     )
@@ -604,7 +604,7 @@ def _verdict(ref: Path, samples: dict, tmp_path: Path, **env_over):  # type: ign
     root = Path(__file__).resolve().parents[2]
     env = dict(os.environ, **env_over)
     proc = subprocess.run(
-        [sys.executable, "-m", "ui_clone.gates.hover_probe",
+        [sys.executable, "-m", "ui_clone.hover_probe",
          "verdict", str(ref), str(samples_file)],
         capture_output=True, text=True, timeout=60, cwd=str(root), env=env,
     )

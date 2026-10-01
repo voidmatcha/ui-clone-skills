@@ -2,6 +2,199 @@
 
 ## [Unreleased]
 
+### Added
+
+- `python -m ui_clone.teardown <ref-dir> [--out PATH]` (also `ui-clone
+  teardown`) writes a deterministic, offline `TEARDOWN.md` from the artifacts a
+  run already produced: summary and gate status, clonability risks, page
+  structure, typography and tokens, a motion inventory, verification status,
+  and gaps. Each motion row is tagged CONFIRMED (runtime and spec/bundle agree),
+  OBSERVED (runtime only), or INFERRED (spec/bundle only) and cites its source
+  artifact, so the `decode` job has a readable deliverable.
+- Large WebGL/2D canvases are captured as reference evidence
+  (`canvas-reference-capture.sh`, ~6 frames over ~2s, `canvas-reference.json`)
+  and checked by the `canvas-motion-compare` verification row
+  (`ui_clone.canvas_motion`): placement and size, whether it animates, and
+  palette parity with the same tolerance as the section palette check. An
+  animated canvas replaced by a static or recolored substitute fails. Both
+  captures wait out a measured intro overlay (`lib/intro-settle.sh`) so they
+  sample the canvas, not the intro screen.
+- A pre-navigation probe (`scripts/extract/preload-probe.js` via agent-browser
+  `--init-script`, `capture-preload-probe.sh`) records IntersectionObserver
+  options, targets, and first intersections, requestAnimationFrame volume, and
+  scroll/resize/pointer listener registrations into `preload-probe.json`;
+  it runs in Phase 0A, TEARDOWN.md lists its observations as OBSERVED, and
+  motion wires may cite it as reveal-threshold evidence.
+- Comparative benchmark tooling for maintainers (`ui_clone.comparative_bench`
+  scorer and aggregator, `docs/comparative-benchmark-run-procedure.md`): a
+  neutral pixel/SSIM/source-purity scorer for independently captured runs.
+  Source purity is the share of the impl's normalized CSS rules found in the
+  reference, so reuse survives re-bundling; HTML structure overlap is
+  reported separately. No benchmark runs are included.
+
+### Changed
+
+- Recon now returns `partial` and exits nonzero when any required evidence row
+  fails while still collecting independent artifacts. Explicit
+  `--intent clone|capture|decode` prevents terminal capture/decode work from
+  being mistaken for an unfinished clone by completion hooks.
+- Targeted Fast QA writes `fast-qa-iteration.*` and cannot replace final-scope
+  acceptance evidence. Runtime-health failures stop before visual sweeps, and
+  known reference WebGL/WebGPU surfaces fail closed when clone liveness cannot
+  be measured.
+- Ordinary visual-debug scroll sweeps no longer reap unrelated browser
+  sessions. Repair-plan schema v2 uses checkout-absolute script commands,
+  rejects malformed/empty QA, and reports `queueEmpty` instead of claiming
+  clone completion.
+- Public skill and plugin copy now reflects the three actual task routes, the
+  optional Codex hook boundary, whole-page QA scope, and measured-or-labeled
+  values. Per-section prose specs and per-section delegation are no longer
+  mandatory defaults.
+- Comparative benchmarks now use an explicit serial browser boundary with a
+  screenshot-capable preflight, prefix cleanup, verified orphan Chrome reap,
+  and fail-closed recovery. Fast recon closes its owned session on fatal paths,
+  while repair plans preserve click target names, route unmeasurable captures,
+  ignore valid GPU skips, and retain viewport/scroll context for diagnosis.
+- Fast QA now isolates GPU hide rules per selector and verifies the computed
+  canvas visibility before accepting a DOM-only capture. Invalid utility-class
+  selectors can no longer invalidate the generic canvas mask. Infinite DOM
+  animations are paused at a shared phase immediately before paired slice
+  screenshots, while finite reveal animations retain their normal settlement
+  path.
+- Fast recon now emits queryable, identity-preserving selectors for Tailwind
+  arbitrary, variant, and slash class names. Reveal confirmation also keys the
+  second pass by stable candidate identity and failure category instead of
+  truncated text, so two different same-text nodes cannot manufacture a
+  confirmed failure.
+- Click capture now generates document-unique, ancestor-qualified selectors
+  and prevents manifest ID/file collisions. Click video verification passes
+  selectors through JSON, targets the recorded match index, and requires a
+  structured successful action receipt; selector errors and missing targets
+  are `UNMEASURABLE`, never a visual pass.
+- Component extraction now captures authored CSS metadata before generating
+  the scaffold, allowing responsive and stateful rules to own their properties
+  instead of freezing 1440px computed values inline. Targeted Fast QA retries
+  no longer silently add all three desktop-band widths.
+- `python -m ui_clone.fast repair-plan` turns Fast QA, click-video, and scroll
+  trajectory failures into a compact source-repair queue with diff diagnostics
+  and minimal rerun commands. `CLICK_TARGET_IDS` reruns one failed interaction
+  without recording every click target again.
+- **The clone flow is now measure-then-build, verified once at the end.** A
+  2026.feconf.kr pilot showed that measured reconstruction with CSS reuse
+  disabled could finish in about 30 minutes, while the older gated pipeline
+  ran for hours without finishing. The new default uses that evidence:
+  `python -m ui_clone.fast recon` preloads probes, waits out intro overlays, and
+  writes the surface map (DOM / WebGL / WebGPU / canvas / video), live motion
+  parameters, design tokens at 1440/768/390, and a computed-style spec per
+  section; the agent routes surfaces, builds one component per section from its
+  spec (CSS preservation when the site ships scoped or authored CSS), replays
+  GPU effects as local modules, composites them, and runs
+  `python -m ui_clone.fast qa` once: heights first, then per viewport slice at
+  three widths the DOM layer strictly with canvases hidden and canvas-drawn
+  content loosely (SSIM and palette), plus GPU motion and palette per surface.
+  Recon detects references that pick a random theme per load (2026.feconf.kr
+  alternates orange, pink, and blue), and QA reloads the reference until it
+  shows the clone's theme, recording palette parity as inconclusive when it
+  never does. On that page it passes the comparison baseline at every width and
+  fails the earlier gated-pipeline clone on height, lower sections, and a
+  static hero canvas. Recon also records wrappers that clip their own content
+  (2026.feconf.kr lays out 13,236px but a script clips it at 5,219px, hiding
+  the footer) and marks the sections below the clip as not visible. QA
+  labels the DOM strategy from `--impl-root`: captured post-hydration markup
+  injected as a string is allowed (the captured-markup fast path) but reported as
+  captured markup, never as a component rebuild. QA now closes its browser
+  sessions; leaked ones had slowed a later CI run into timeouts. QA also checks
+  that the clone runs a live WebGL/WebGPU context over every reference
+  WebGL/WebGPU region: a 2024.feconf.kr clone kept the captured three.js
+  canvases dead, drew its sun sphere on a 2D canvas, and passed the frame
+  comparisons because the original shader moves slowly. The CSS-preservation
+  and GPU-track docs now say captured canvases are empty and that each such
+  surface is ported, not approximated. Before the width sweep, QA now runs
+  health checks ported from the strict pipeline: impl reachable, served build
+  matches `dist`, no unresolved imports (now ignoring bundler suffixes such as
+  `?raw`), no blank first viewport or locked `body` opacity, no console or
+  hydration errors the reference lacks, and no mobile horizontal overflow.
+  The motion scripts final QA runs no longer depend on strict artifacts:
+  hover-state-compare silently skipped every default-mode run for lack of
+  `regions.json`, click-state-compare had no fallback, and video-motion-compare
+  treated every signal as absent without `verification-plan.json`; they now
+  discover hover and click targets live and read signals from `motion.json`.
+  `hover_probe` moves out of `ui_clone/gates/`. A new `default_done` Stop and
+  declaration hook blocks ending a default-mode clone, or committing or
+  opening a PR for it, while `fast-qa.json` is missing, failing, or older than
+  the implementation source (once per stop; `UI_RE_SKIP_DEFAULT_DONE=1` for
+  humans). Codex default mode runs without hooks, so there the rule stays in
+  the docs. Fast QA now also checks desktop-band widths 1024/1280/1600
+  (heights and the DOM layer; `--band-widths none` skips them), typography
+  (weight, size, line-height, letter-spacing, transform, style of matched text)
+  and broken images at every main width, and at 1440 used `@keyframes`, scroll
+  reveals, and hover transitions that must produce a style change. The reveal
+  check counts any element hidden at load that appears on scroll: 2024.feconf.kr
+  attaches its reveal transition in JS only at trigger time, which an
+  earlier transition-declared filter missed (58 candidates, 0 kept). QA
+  was not self-consistent: 2024.feconf.kr compared against itself failed
+  slices captured 0.15s after a scroll (reveals mid-animation, SSIM 0.894) and
+  up to 24 of 44 reveal pairs. Each slice now waits until two consecutive
+  shots (canvases hidden) match, capped at 3s; motion checks run on the
+  freshly loaded pages before the image check scrolls everything into view;
+  reveal pairs are sampled side by side per offset, matched by element size
+  as well as text (short labels matched decoys and always-visible ancestors),
+  and a failing pair must fail again after a reload. The reference now passes
+  against itself twice at every width. The skill's mandatory
+  reading drops from 68,489 to about 4,100 words. Recon probes and the GPU
+  extraction path now ship as repository-owned implementations.
+- `forensicPreservation` is required on more sites than CSS-Modules builds:
+  styled-component hashes, Next.js static CSS chunks, and pages whose rules
+  mostly come from authored CSS now add to the score (Tailwind is excluded),
+  with a higher threshold when no reference CSS was captured.
+- Fast QA records each reference slice twice and derives bounded AE/SSIM noise
+  floors before a clone can fail; selector video checks now self-calibrate by
+  default. Fresh motion runs cannot reuse a completed run's scroll frames, and
+  only an explicitly incomplete run may resume its nonce-bound capture. Widths
+  run through two isolated workers by default, and 1440px slice evidence is
+  attributed to recon sections for quick diagnosis.
+- `python -m ui_clone.fast gpu` provides a focused post-compositing live-context
+  check before the full sweep. The component extraction wrapper turns settled
+  DOM and computed styles into deterministic section TSX as an alternative to
+  whole-page captured-markup injection.
+
+### Removed
+
+- Removed the legacy strict pipeline and its gate driver, continuation/goal
+  state, verification-plan dispatcher, strict-only hooks, formal models,
+  subagents, docs, and tests. The final retained source is tagged
+  `strict-pipeline-final`; the supported product flow is now fast recon,
+  measured per-section construction, compositing, and one final QA.
+- Removed the orphaned strict ref-vs-ref CI script, whose deleted check targets
+  made it unusable after the pipeline removal.
+
+### Fixed
+
+- Color grounding checks placement: a reference color used in a different
+  section (a footer accent painting the hero) fails when it covers a
+  hero-sized area. `SECTION_CAPTURE_REF_CALIB_EXTRA_LOADS=N` adds independent
+  reference loads so a theme that varies per load is sampled; palette parity
+  clusters reference samples (Lab join distance 50) and applies the tolerance
+  per cluster, so a blue/orange reference no longer lets a pink clone pass.
+- Decision-contract bypasses are denied: launching a host CLI or scheduling a
+  prompt with a `ui-clone decide` line, and scripts that import the
+  clonability recorder and write. The contract targets a non-adversarial agent.
+- `wget -P impl/… <asset>` single-asset downloads are no longer taken for a
+  site mirror; a non-UTF-8 `pipeline-state.json` is quarantined like corrupt
+  JSON; an unreadable state file is not overwritten; a script under a cache
+  directory (`__pycache__`, `*.pyc`) is never exempt as shipped; report
+  decisions are written under a file lock.
+
+- A dynamic (ref-varying) section now also gates on dominant-color palette
+  parity (`ui_clone.section_palette`, k=6 Lab colors; fail when impl's
+  distance to the nearest ref sample exceeds 3x the ref-vs-ref spread + 15).
+  A live FEConf 2026 run passed a full-viewport WebGL hero reimplemented as
+  static pink bands against a blue original (89 Lab units apart) because the
+  ref's own motion raised the AE/DSSIM ceiling.
+- The WebGL/canvas clonability mitigation no longer reads as "pixels don't
+  matter": placement, size, palette, and motion character must match, and a
+  static or recolored substitute fails.
+
 ## [0.8.16] - 2026-09-26
 
 ### Fixed

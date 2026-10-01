@@ -237,9 +237,9 @@ def test_batch_scroll_missing_screenshots_are_hard_failure() -> None:
     assert 'exit "$CAPTURE_RC"' in script
 
 
-def test_scroll_coverage_propagates_batch_scroll_capture_failure() -> None:
-    script = (REPO_ROOT / "skills/visual-debug/scripts/scroll-coverage-check.sh").read_text()
+def test_batch_scroll_never_globally_reaps_other_browser_sessions() -> None:
+    script = (REPO_ROOT / "skills/visual-debug/scripts/batch-scroll.sh").read_text()
 
-    assert "BS_RC=$?" in script
-    assert "batch-scroll capture failed" in script
-    assert 'exit 1' in script
+    assert "ab_reap" not in script
+    assert "close --all" not in script
+    assert "agent-browser-preflight.sh" not in script

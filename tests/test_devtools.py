@@ -303,7 +303,7 @@ class TestDevtoolsMainOutput:
             rd = sr / "comp"
             rd.mkdir()
             (rd / ".ui-re-active").touch()
-            (rd / "extracted.json").write_text('{"sections": []}')
+            (rd / "recon.json").write_text('{"schemaVersion": 1}')
             ref_dir = rd
 
             monkeypatch.setattr(mod, "_find_project_root", fake_find_project_root)
@@ -357,7 +357,7 @@ class TestDevtoolsMainOutput:
             rd = sr / "comp"
             rd.mkdir()
             (rd / ".ui-re-active").touch()
-            (rd / "extracted.json").write_text('{"sections": []}')
+            (rd / "recon.json").write_text('{"schemaVersion": 1}')
             ref_dir = rd
 
             monkeypatch.setattr(mod, "_find_project_root", fake_find_project_root)

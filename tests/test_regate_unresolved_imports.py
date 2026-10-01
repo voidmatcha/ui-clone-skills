@@ -132,7 +132,7 @@ def test_unresolvable_non_driver_import_fails_loudly(tmp_path: Path) -> None:
 
 
 def test_check_mode_reports_without_editing(tmp_path: Path) -> None:
-    """--check is the verification-plan row: report, never mutate."""
+    """--check reports without mutating."""
     impl = _impl_with_app(tmp_path, _app_importing("ScrollLatchDriver"))
     before = (impl / "src" / "App.tsx").read_text(encoding="utf-8")
     proc = _run(impl, "--check")
@@ -151,11 +151,7 @@ def test_clean_tree_passes(tmp_path: Path) -> None:
 
 
 def test_report_artifact_records_the_verdict(tmp_path: Path) -> None:
-    """The plan row declares `produces`, so the check must write that artifact.
-
-    Every other row writes evidence; staleness tracking reads it. A row with an
-    empty `produces` would be the only unverifiable one in the plan.
-    """
+    """The optional report captures the verdict for callers."""
     import json
 
     impl = _impl_with_app(tmp_path, _app_importing("ScrollLatchDriver"))
@@ -354,6 +350,42 @@ def test_named_import_does_not_treat_default_declaration_name_as_export(
 
     assert proc.returncode == 3, proc.stdout + proc.stderr
     assert "OnlyDefault" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["?raw", "?url", "?inline", "?worker", "?worker&inline", "#fragment"],
+)
+def test_bundler_query_suffix_resolves_against_the_real_file(
+    tmp_path: Path, suffix: str
+) -> None:
+    """Vite (and other bundlers) resolve `./captured.html?raw` to the file
+    `captured.html` on disk and use the suffix only to pick an import mode.
+    The captured-markup DOM strategy relies on exactly this form
+    (`import html from './captured.html?raw'`); without stripping the
+    suffix before resolving, every such import reads as dangling even
+    though the file is right there.
+    """
+    impl = _impl_with_app(
+        tmp_path,
+        f"import captured from './captured.html{suffix}';\n"
+        "export default function App() { return <div>{captured}</div>; }\n",
+    )
+    (impl / "src" / "captured.html").write_text("<div>hi</div>\n", encoding="utf-8")
+    proc = _run(impl, "--check")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_bundler_query_suffix_still_fails_when_file_is_missing(tmp_path: Path) -> None:
+    """The suffix strip must not turn a genuinely missing file into a pass."""
+    impl = _impl_with_app(
+        tmp_path,
+        "import captured from './missing.html?raw';\n"
+        "export default function App() { return <div>{captured}</div>; }\n",
+    )
+    proc = _run(impl, "--check")
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "missing.html" in (proc.stdout + proc.stderr)
 
 
 def test_named_import_accepts_every_exported_variable_declarator(

@@ -19,6 +19,8 @@
 #
 # Env:
 #   MAX_CLICK_TARGETS=5    — cap on click targets evaluated (default 5)
+#   CLICK_TARGET_IDS=""    — comma-separated manifest ids/names to rerun.
+#                            Empty selects the normal first-N sample.
 #   VIEWPORTS=""           — comma-separated WxH list (e.g.
 #                            "375x812,1920x1080"). When set, the target loop
 #                            runs once per viewport; results land in
@@ -43,7 +45,33 @@ set -uo pipefail
 export AGENT_BROWSER_COLOR_SCHEME
 
 MAX_CLICK_TARGETS="${MAX_CLICK_TARGETS:-5}"
+CLICK_TARGET_IDS="${CLICK_TARGET_IDS:-}"
 VIEWPORTS="${VIEWPORTS:-}"
+
+# Self-calibration (video-transition-compare.sh, opt-in there): click targets
+# can land on a ROI whose content is not perfectly deterministic across two
+# independent page loads (background canvas, autoplaying element), which
+# false-failed even a ref-vs-ref self-comparison. click-state-compare.sh
+# opts every invocation in by default — a caller can still set
+# UI_CLONE_VMC_SELF_CALIBRATE=0 beforehand to force the strict, uncalibrated
+# verdict. Every OTHER caller of video-transition-compare.sh (hover-state-
+# compare.sh, transition-compare.sh) leaves this unset and keeps today's
+# behavior unchanged.
+UI_CLONE_VMC_SELF_CALIBRATE="${UI_CLONE_VMC_SELF_CALIBRATE:-1}"
+export UI_CLONE_VMC_SELF_CALIBRATE
+
+# Canvas hiding (video-transition-compare.sh, opt-in there): the fast-QA
+# approach to the same noise source (ui_clone/fast/qa.py's
+# install_gpu_toggle hides canvas for its DOM layer the same way) — a live
+# GPU/WebGL canvas bleeding into an unrelated click target's ROI can be
+# non-deterministic enough that self-calibration's margin cannot absorb it
+# (measured ref-vs-ref SSIM as low as 0.42 on one such target). GPU surfaces
+# are verified separately by fast QA's live-context and motion checks, so
+# hiding canvas here trades no coverage away. Opt-in, same pattern as
+# self-calibration; a caller can set UI_CLONE_VMC_HIDE_CANVAS=0 beforehand
+# to disable it.
+UI_CLONE_VMC_HIDE_CANVAS="${UI_CLONE_VMC_HIDE_CANVAS:-1}"
+export UI_CLONE_VMC_HIDE_CANVAS
 
 ORIG_URL="${1:?Usage: click-state-compare.sh <orig-url> <impl-url> <session> <ref-dir>}"
 IMPL_URL="${2:?Usage: click-state-compare.sh <orig-url> <impl-url> <session> <ref-dir>}"
@@ -66,6 +94,7 @@ if [ ! -f "$COMPARE" ]; then
 fi
 
 REGIONS="$REF_DIR/regions.json"
+CLICK_MANIFEST="$REF_DIR/states/click/manifest.json"
 OUT_DIR="$REF_DIR/transitions/click-state"
 mkdir -p "$OUT_DIR"
 RESULT="$REF_DIR/transitions/click-state-result.txt"
@@ -75,11 +104,29 @@ NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
   echo "# click-state-compare"
   echo "# generated: $NOW"
   echo "# max targets: $MAX_CLICK_TARGETS"
+  echo "# target ids: ${CLICK_TARGET_IDS:-<sample>}"
   echo
 } > "$RESULT"
 
-if [ ! -f "$REGIONS" ]; then
-  echo "✅ no regions.json — click-state compare skipped (verification-plan should not have required this row)" >> "$RESULT"
+# Fast recon ref dirs do not produce regions.json; it is a legacy capture
+# artifact that may still exist in older evidence directories.
+# (scripts/extract/capture-region-artifacts.py). Bootstrap
+# states/click/manifest.json instead by running the standalone click-discovery
+# extractor (scripts/extract/capture-click.sh) live against the reference URL:
+# it walks button/[role=button]/[aria-expanded]/summary/etc. candidates,
+# clicks each in an isolated session, and records whether the DOM actually
+# changed — no legacy capture artifact required.
+if [ ! -f "$REGIONS" ] && [ ! -f "$CLICK_MANIFEST" ]; then
+  CAPTURE_CLICK="$PROJECT_ROOT/scripts/extract/capture-click.sh"
+  if [ -f "$CAPTURE_CLICK" ]; then
+    bash "$CAPTURE_CLICK" "$ORIG_URL" "$SESSION-click-bootstrap" "$REF_DIR" \
+      >/dev/null 2>&1 || true
+    agent-browser --session "$SESSION-click-bootstrap" close >/dev/null 2>&1 || true
+  fi
+fi
+
+if [ ! -f "$REGIONS" ] && [ ! -f "$CLICK_MANIFEST" ]; then
+  echo "✅ no regions.json and no click manifest — click-state compare skipped" >> "$RESULT"
   echo "Wrote $RESULT"
   exit 0
 fi
@@ -92,22 +139,53 @@ TARGETS_FILE="$(mktemp)"
 trap 'rm -f "$TARGETS_FILE"' EXIT
 
 if command -v jq >/dev/null 2>&1; then
-  jq -r '
-    [.. | objects | select(.triggerType? | type == "string") | select(.triggerType | startswith("click-"))]
-    | unique_by(.selector)
-    | .[0:'"$MAX_CLICK_TARGETS"']
-    | .[]
-    | "\(.name // .triggerType)\t\(.triggerType)\t\(.selector)"
-  ' "$REGIONS" > "$TARGETS_FILE" 2>/dev/null || true
+  if [ -f "$REGIONS" ]; then
+    jq -r --arg wanted "$CLICK_TARGET_IDS" '
+      ($wanted | split(",") | map(select(length > 0))) as $ids
+      |
+      [.. | objects | select(.triggerType? | type == "string") | select(.triggerType | startswith("click-"))]
+      | unique_by(.selector)
+      | map(select(($ids | length) == 0 or ((.id // .name // .triggerType) as $id | $ids | index($id))))
+      | .[0:'"$MAX_CLICK_TARGETS"']
+      | .[]
+      | "\(.id // .name // .triggerType)\t\(.name // .triggerType)\t\(.triggerType)\t\(.selector)"
+    ' "$REGIONS" > "$TARGETS_FILE" 2>/dev/null || true
+  fi
+  if [ ! -s "$TARGETS_FILE" ] && [ -f "$CLICK_MANIFEST" ]; then
+    # Live-discovered candidates carry no click-toggle/click-cycle/
+    # click-content-swap classification — only whether clicking them changed
+    # the DOM on the reference (changedCount>0) and whether the click merely
+    # navigated (navigationOnly). A same-page DOM mutation from a click is
+    # exactly the class this gate exists to catch a missing/mistimed motion
+    # arc for, so it is scheduled the same way a regions.json click-* entry
+    # would be.
+    jq -r --arg wanted "$CLICK_TARGET_IDS" '
+      ($wanted | split(",") | map(select(length > 0))) as $ids
+      |
+      (.entries // [])
+      | map(select(.navigationOnly != true and (.changedCount // 0) > 0))
+      | unique_by(.selector)
+      | map(select(($ids | length) == 0 or (.id as $id | $ids | index($id))))
+      | .[0:'"$MAX_CLICK_TARGETS"']
+      | .[]
+      | "\(.id // .triggerType)\t\(.id // .triggerType)\t\(.triggerType // "click-action")\t\(.selector)"
+    ' "$CLICK_MANIFEST" > "$TARGETS_FILE" 2>/dev/null || true
+  fi
 fi
 
 if [ ! -s "$TARGETS_FILE" ]; then
-  echo "✅ no click-* regions found in regions.json — nothing to compare" >> "$RESULT"
+  if [ -n "$CLICK_TARGET_IDS" ]; then
+    echo "⚠️ requested click target ids were not found: $CLICK_TARGET_IDS" >> "$RESULT"
+    echo "Wrote $RESULT"
+    exit 2
+  fi
+  echo "✅ no click-* regions/manifest entries found — nothing to compare" >> "$RESULT"
   echo "Wrote $RESULT"
   exit 0
 fi
 
 FAIL_COUNT=0
+UNMEASURABLE_COUNT=0
 RUN_COUNT=0
 
 # Build viewport list. Empty VIEWPORTS = single iteration (back-compat).
@@ -144,23 +222,35 @@ for VP in "${VP_LIST[@]}"; do
     } >> "$RESULT"
   fi
 
-  while IFS=$'\t' read -r NAME TTYPE SELECTOR; do
+  while IFS=$'\t' read -r TARGET_ID NAME TTYPE SELECTOR; do
     [ -z "$SELECTOR" ] && continue
     RUN_COUNT=$((RUN_COUNT + 1))
-    SAFE_NAME="${NAME//[^A-Za-z0-9_-]/_}"
+    SAFE_NAME="${TARGET_ID//[^A-Za-z0-9_-]/_}"
     TARGET_DIR="$VP_OUT_DIR/$SAFE_NAME"
     mkdir -p "$TARGET_DIR"
     {
-      echo "## $NAME ($TTYPE) [$VP_LABEL]"
+      echo "## $NAME ($TTYPE) [$VP_LABEL] — id: $TARGET_ID"
       echo "selector: $SELECTOR"
       echo
     } >> "$RESULT"
 
-    if bash "$COMPARE" "$SESSION-cs${VP_SESSION_SUFFIX}-$RUN_COUNT" "$ORIG_URL" "$IMPL_URL" \
-         "$TARGET_DIR" "click:$SELECTOR" >> "$RESULT" 2>&1; then
-      echo "✅ $NAME clean [$VP_LABEL]" >> "$RESULT"
+    bash "$COMPARE" "$SESSION-cs${VP_SESSION_SUFFIX}-$RUN_COUNT" "$ORIG_URL" "$IMPL_URL" \
+         "$TARGET_DIR" "click:$SELECTOR" >> "$RESULT" 2>&1
+    COMPARE_STATUS=$?
+    # video-transition-compare.sh's exit-code contract: 0=clean, 1=measured
+    # SSIM divergence, 2=UNMEASURABLE (ROI/setup/recording failure — no
+    # measurement was ever taken). Collapsing both non-zero cases into
+    # "divergence" mislabeled a target that was never actually compared
+    # (e.g. a selector that resolved on the reference side but the ROI
+    # capture failed on the implementation side) as if the implementation
+    # had been measured and found wrong.
+    if [ "$COMPARE_STATUS" -eq 0 ]; then
+      echo "✅ $TARGET_ID clean [$VP_LABEL] — label: $NAME" >> "$RESULT"
+    elif [ "$COMPARE_STATUS" -eq 2 ]; then
+      echo "⚠️ $TARGET_ID UNMEASURABLE [$VP_LABEL] — label: $NAME; ROI/setup capture failed before any comparison (exit 2); re-run to measure, never a pass" >> "$RESULT"
+      UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
     else
-      echo "❌ $NAME divergence [$VP_LABEL] — inspect $TARGET_DIR/diff-frames/" >> "$RESULT"
+      echo "❌ $TARGET_ID divergence [$VP_LABEL] — label: $NAME; inspect $TARGET_DIR/diff-frames/" >> "$RESULT"
       FAIL_COUNT=$((FAIL_COUNT + 1))
     fi
     echo >> "$RESULT"
@@ -169,18 +259,25 @@ done
 
 {
   echo
-  if [ "$FAIL_COUNT" -eq 0 ]; then
+  if [ "$FAIL_COUNT" -eq 0 ] && [ "$UNMEASURABLE_COUNT" -eq 0 ]; then
     echo "✅ all $RUN_COUNT click target-run(s) within SSIM threshold"
   else
-    echo "❌ $FAIL_COUNT/$RUN_COUNT click target-run(s) diverged"
+    echo "❌ $FAIL_COUNT/$RUN_COUNT click target-run(s) diverged, $UNMEASURABLE_COUNT/$RUN_COUNT UNMEASURABLE"
   fi
 } >> "$RESULT"
 
 echo "Wrote $RESULT"
 # severity=block: a diverging click target-run must fail the gate so the
 # dispatcher (which trusts the exit code) blocks. Exiting 0 unconditionally
-# made click-state a gate that could never fail.
+# made click-state a gate that could never fail. Exit code mirrors
+# video-transition-compare.sh's own contract (0=clean, 1=measured
+# divergence, 2=unmeasurable) so a caller distinguishing "the implementation
+# is wrong" from "this run proved nothing" can key on it the same way.
+# Divergence outranks unmeasurable when both occurred in one run.
 if [ "$FAIL_COUNT" -gt 0 ]; then
   exit 1
+fi
+if [ "$UNMEASURABLE_COUNT" -gt 0 ]; then
+  exit 2
 fi
 exit 0

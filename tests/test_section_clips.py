@@ -11,7 +11,6 @@ SCRIPT = ROOT / "scripts/extract/section-clips.sh"
 OWNED_DOCS = (
     ROOT / "skills/ui-capture/SKILL.md",
     ROOT / "skills/ui-capture/capture-transitions.md",
-    ROOT / "skills/visual-debug/verification.md",
 )
 
 

@@ -32,10 +32,9 @@ WHAT IT DOES.
 Usage:
   regate_unresolved_imports.py <impl-dir> [--check] [--report <path>]
 
-  --check reports without mutating (the verification-plan row). Exit 0 clean,
+  --check reports without mutating. Exit 0 clean,
   3 when unresolved imports remain (or, under --check, when any were found).
-  --report writes the evidence artifact the plan row declares in `produces`;
-  every other check writes one, and staleness tracking reads it.
+  --report writes the evidence artifact for callers that need one.
 """
 
 from __future__ import annotations
@@ -98,12 +97,26 @@ def _default_name(clause: str) -> str | None:
     return head if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", head) else None
 
 
+def _strip_bundler_suffix(spec: str) -> str:
+    """Drop a bundler query/hash suffix (`?raw`, `?url`, `?inline`,
+    `?worker`, `?worker&inline`, `#fragment`, …) before touching the
+    filesystem. Vite (and other bundlers) resolve the path component to a
+    real file and let the suffix pick an *import mode* — `./captured.html?raw`
+    still names `captured.html` on disk. Without this, every one of these
+    specifiers reads as dangling even though the file is right there,
+    e.g. the captured-markup DOM strategy's `import html from
+    './captured.html?raw'`.
+    """
+    return spec.split("?", 1)[0].split("#", 1)[0]
+
+
 def _resolve_path(spec: str, from_file: Path, src_root: Path) -> Path | None:
     """Concrete file a local specifier resolves to, or None when it dangles.
 
     Returns None for bare package specifiers too — node_modules is not our
     business, and callers distinguish via `_resolve`.
     """
+    spec = _strip_bundler_suffix(spec)
     if spec.startswith("@/"):
         base = src_root / spec[2:]
     elif spec.startswith("./") or spec.startswith("../"):

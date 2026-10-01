@@ -11,7 +11,7 @@
 #   - CSSOM scan for :hover rules covering the declared channels (CSS-driven
 #     hover; synthetic events cannot activate :hover, and unmounted overlay
 #     targets can only be verified this way)
-# Verdicts live in ui_clone.gates.hover_probe.
+# Verdicts live in ui_clone.hover_probe.
 #
 # Usage: hover-fallback-probe.sh <session> <impl-url> <ref-dir>
 #
@@ -49,7 +49,7 @@ if [ -z "$SAMPLES_FILE" ]; then
   }
   LIB_SRC="$(cat "$SCRIPTS_DIR/lib/visible-identity.js")"
   PLAN_JSON="$(PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
-    python3 -m ui_clone.gates.hover_probe plan "$REF_DIR")"
+    python3 -m ui_clone.hover_probe plan "$REF_DIR")"
   SAMPLES_FILE="$(mktemp "${TMPDIR:-/tmp}/hover-probe-samples.XXXXXX")"
   trap 'rm -f "$SAMPLES_FILE"' EXIT
   echo "{}" > "$SAMPLES_FILE"
@@ -486,7 +486,7 @@ set +e
 UI_CLONE_HOVER_RUNTIME_SCANNED="$RUNTIME_SCANNED" \
 UI_CLONE_HOVER_SCAN_RECEIPT="$SCAN_RECEIPT" \
 PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
-  python3 -m ui_clone.gates.hover_probe verdict "$REF_DIR" "$SAMPLES_FILE"
+  python3 -m ui_clone.hover_probe verdict "$REF_DIR" "$SAMPLES_FILE"
 CODE=$?
 set -e
 

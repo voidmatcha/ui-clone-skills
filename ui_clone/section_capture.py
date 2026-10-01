@@ -532,6 +532,21 @@ def capture_matched_sections(matches: list[dict[str, Any]]) -> int:
     # (framer scroll-scrub / splash / carousel) downstream — measured on the
     # reference's OWN instability, never on the impl.
     ref_calib = os.environ.get("SECTION_CAPTURE_REF_CALIB", "0") == "1"
+    # Extra independent ref loads beyond the single "ref-calib" one, for
+    # ui_clone.section_palette's multi-load ref sampling: a site whose theme
+    # legitimately varies per load (this repo's motivating case showed orange
+    # in one capture and blue in another) needs more than two observed
+    # samples before "does the impl match any legitimate ref moment" is a
+    # reliable question. Default 0 keeps the original two-sample (ref +
+    # ref-calib) cost/behavior; set to 1 for three total samples
+    # (ref + ref-calib + ref-calib-3), etc. Extra loads reuse the SAME
+    # capture path as ref-calib (independent browser session + fresh page
+    # load) and are written to sections/ref-calib-<n>/ (n starting at 3) so
+    # existing readers of sections/ref-calib/ are unaffected.
+    try:
+        ref_calib_extra_loads = max(0, int(os.environ.get("SECTION_CAPTURE_REF_CALIB_EXTRA_LOADS", "0") or "0"))
+    except ValueError:
+        ref_calib_extra_loads = 0
     ref_url = os.environ.get("SECTION_CAPTURE_REF_URL", "")
     calib_vw = os.environ.get("SECTION_CAPTURE_VIEW_W", "")
     calib_vh = os.environ.get("SECTION_CAPTURE_VIEW_H", "")
@@ -730,52 +745,57 @@ def capture_matched_sections(matches: list[dict[str, Any]]) -> int:
     # minimal/ref-path calib here cannot reproduce for scroll-scrub sections);
     # this branch remains for single-pass callers that opt in via SECTION_REF_CALIB.
     if ref_calib and not reuse_frozen_ref and ref_url:
-        (section_dir / "ref-calib").mkdir(parents=True, exist_ok=True)
-        calib_session = f"{session_ref}-cal"
-        if calib_vw and calib_vh:
-            _run_agent_browser(
-                ["agent-browser", "--session", calib_session, "set", "viewport", calib_vw, calib_vh],
-            )
-        _run_agent_browser(
-            ["agent-browser", "--session", calib_session, "open", ref_url],
-        )
-        _run_agent_browser(
-            ["agent-browser", "--session", calib_session, "wait", "2500"],
-        )
-        for match in matches:
-            name = safe_section_name(match.get("name"))
-            ref = match.get("ref")
-            if not isinstance(ref, dict):
-                continue
-            rect = ref.get("rect")
-            if not isinstance(rect, dict):
-                continue
-            try:
-                _capture_one(
-                    session=calib_session,
-                    section_dir=section_dir,
-                    side="ref-calib",
-                    name=name,
-                    rect=rect,
-                    scroller_selector=ref_scroller,
-                    pause_js=pause_js,
-                    finish_js=finish_js,
-                    skip_finish=skip_finish,
-                    wait_scroll_settle=wait_scroll_settle,
-                    identity=ref,
+        # load_no 2 is the original "ref-calib" side/dir name (back-compat);
+        # load_no 3..N (SECTION_CAPTURE_REF_CALIB_EXTRA_LOADS) are additional
+        # independent loads written to sections/ref-calib-<load_no>/.
+        for load_no in range(2, 3 + ref_calib_extra_loads):
+            calib_side = "ref-calib" if load_no == 2 else f"ref-calib-{load_no}"
+            (section_dir / calib_side).mkdir(parents=True, exist_ok=True)
+            calib_session = f"{session_ref}-cal" if load_no == 2 else f"{session_ref}-cal{load_no}"
+            if calib_vw and calib_vh:
+                _run_agent_browser(
+                    ["agent-browser", "--session", calib_session, "set", "viewport", calib_vw, calib_vh],
                 )
-            except RuntimeError as exc:
-                # A missing calib crop only disables dynamic classification for
-                # this section (strict AE stays in force); never abort the run.
-                (section_dir / "ref-calib" / f"{name}.png").unlink(missing_ok=True)
-                sys.stdout.write(f"  ✗ calib {name}: capture failed — {exc}\n")
+            _run_agent_browser(
+                ["agent-browser", "--session", calib_session, "open", ref_url],
+            )
+            _run_agent_browser(
+                ["agent-browser", "--session", calib_session, "wait", "2500"],
+            )
+            for match in matches:
+                name = safe_section_name(match.get("name"))
+                ref = match.get("ref")
+                if not isinstance(ref, dict):
+                    continue
+                rect = ref.get("rect")
+                if not isinstance(rect, dict):
+                    continue
+                try:
+                    _capture_one(
+                        session=calib_session,
+                        section_dir=section_dir,
+                        side=calib_side,
+                        name=name,
+                        rect=rect,
+                        scroller_selector=ref_scroller,
+                        pause_js=pause_js,
+                        finish_js=finish_js,
+                        skip_finish=skip_finish,
+                        wait_scroll_settle=wait_scroll_settle,
+                        identity=ref,
+                    )
+                except RuntimeError as exc:
+                    # A missing calib crop only disables dynamic classification for
+                    # this section (strict AE stays in force); never abort the run.
+                    (section_dir / calib_side / f"{name}.png").unlink(missing_ok=True)
+                    sys.stdout.write(f"  ✗ calib {name} ({calib_side}): capture failed — {exc}\n")
+                    sys.stdout.flush()
+                    continue
+                sys.stdout.write(f"  ◇ calib {name} ({calib_side})\n")
                 sys.stdout.flush()
-                continue
-            sys.stdout.write(f"  ◇ calib {name}\n")
-            sys.stdout.flush()
-        _run_agent_browser(
-            ["agent-browser", "--session", calib_session, "close"],
-        )
+            _run_agent_browser(
+                ["agent-browser", "--session", calib_session, "close"],
+            )
 
     if confidence_map:
         suspects = sorted(

@@ -15,7 +15,7 @@
 #
 # Usage:
 #   runtime-image-validity-check.sh <session> <impl-url> [w] [h]
-#   REF_DIR=<dir>  — required when invoked by verification-plan.sh
+#   REF_DIR=<dir>  — directory containing captured reference artifacts
 #                    (writes <REF_DIR>/runtime-image-validity.json)
 #
 # Exit: 0 = pass, 1 = at least one broken image, 2 = setup error.

@@ -55,18 +55,6 @@ SCROLL_ANCHOR_MAX="${SCROLL_ANCHOR_MAX:-24}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
-# Daemon hygiene: agent-browser leaks orphan Chrome renderer processes and never
-# prunes ~/.agent-browser/*.engine registrations, so both accumulate across loop
-# iterations and degrade the daemon under sustained load (the os error 35
-# territory). Clear that accumulation before this batch opens its own sessions.
-# DESTRUCTIVE — ab_reap runs `agent-browser close --all` + kills every
-# agent-browser Chrome on the machine (it cannot target one loop's sessions).
-# Do NOT run batch-scroll concurrently with another capture, or disable the reap
-# for that run with UI_CLONE_AB_REAP=0. Default on per the daemon-stability call.
-# shellcheck source=lib/agent-browser-preflight.sh
-. "$SCRIPT_DIR/lib/agent-browser-preflight.sh"
-ab_reap
-
 SESSION_REF="${SESSION}-ref"
 SESSION_IMPL="${SESSION}-impl"
 BROWSER_ARGS=""

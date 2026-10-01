@@ -20,8 +20,8 @@ UV_PROJECT_ENVIRONMENT="${UI_CLONE_HOOK_VENV:-${XDG_CACHE_HOME:-$HOME/.cache}/ui
   uv run --project "$UI_CLONE_ROOT" --no-dev --frozen python -m ui_clone.evidence_pack "$OUT_DIR" --out-dir "$OUT_DIR/brief"
 ```
 
-This rolls up existing paths; it does not replace bundle analysis, transition
-spec generation, or gate artifacts. Downstream work reads the briefs first and
+This rolls up existing paths; it does not replace bundle analysis, recon, or
+final QA. Downstream work reads the briefs first and
 opens raw evidence only by named path.
 
 ## Concrete element
@@ -34,15 +34,12 @@ bash "$PLUGIN_ROOT/scripts/extract/element-evidence.sh" <session> <url> \
   '<css-selector-from-dom-evidence>' "$(pwd)/tmp/ref/<target>/element-target.json"
 ```
 
-Write the values in literally and run it as its own Bash command: the hook
-ledgers `element-target.json` only for this lone form and expands no variable
-besides the plugin root and `$(pwd)` (see
-[element-capture.md](../../ui-reverse-engineering/element-capture.md)).
+Write the values in literally and run it as its own Bash command. Expand no
+variable besides the plugin root and `$(pwd)`.
 
-This is an element probe that identifies a scoped clone's target; by itself it is
-not proof that a section-only clone stayed within scope. Scoped fidelity still
-needs the target's bundle, transition, state, and element-scope verification
-evidence.
+This is an element probe that identifies a scoped clone's target; by itself it
+is not proof that a section-only clone stayed within scope. The final report
+must name the target and the evidence used to compare its states.
 
 ## Scroll state machine and mutations
 

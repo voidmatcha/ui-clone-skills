@@ -12,9 +12,8 @@ FAIL(54) plus one dispatcher truncation to 0 rows. Three documented modes:
       the expected frames, first change within the first two thirds) and the
       recording is anchored on a navigation-complete event, else the run is
       an UNMEASURABLE hard error (exit 2), never a verdict.
-  (c) truncation to 0 measurement rows must be a hard error — in-process
-      (0 rows after the SSIM loop → exit 2) and at the consumer (the result
-      file carries a completion sentinel; the rollup rejects files without it).
+  (c) truncation to 0 measurement rows must be a hard error in-process
+      (0 rows after the SSIM loop → exit 2).
 
 UI_CLONE_VMC_SKIP_RECORD=1 drives extraction/compare against pre-seeded
 recordings so these behaviors are testable without a browser.
@@ -34,8 +33,6 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 COMPARE = ROOT / "scripts" / "verify" / "video-transition-compare.sh"
 WRAPPER = ROOT / "skills" / "visual-debug" / "scripts" / "video-motion-compare.sh"
-ROLLUP = ROOT / "skills" / "visual-debug" / "scripts" / "transition-proof-rollup.sh"
-ROLLUP_DRIVER = ROLLUP.with_name("transition_proof_rollup.py")
 
 needs_ffmpeg = pytest.mark.skipif(
     shutil.which("ffmpeg") is None or shutil.which("magick") is None,
@@ -91,8 +88,8 @@ def test_video_motion_rejects_concurrent_writers_for_one_ref(tmp_path: Path) -> 
 
     ref = tmp_path / "ref"
     ref.mkdir()
-    (ref / "verification-plan.json").write_text(
-        '{"signals":{"hasSplash":true}}\n',
+    (ref / "motion.json").write_text(
+        '{"waapi":[{"target":".intro"}]}\n',
         encoding="utf-8",
     )
     started = tmp_path / "started"
@@ -230,14 +227,9 @@ def test_extraction_has_no_silenced_ffmpeg() -> None:
 
 
 def test_wrapper_writes_completion_sentinel_on_all_paths() -> None:
-    """(c) lock: every result-writing path stamps the completion sentinel,
-    and the rollup rejects results without it."""
+    """(c) lock: every result-writing path stamps the completion sentinel."""
     wrapper = WRAPPER.read_text(encoding="utf-8")
     assert wrapper.count("# video-motion-compare: COMPLETE") >= 3
-    rollup_wrapper = ROLLUP.read_text(encoding="utf-8")
-    assert 'python3 "$SCRIPTS_DIR/transition_proof_rollup.py"' in rollup_wrapper
-    rollup_driver = ROLLUP_DRIVER.read_text(encoding="utf-8")
-    assert "missing completion sentinel" in rollup_driver
 
 
 def test_zero_measurement_rows_guard_present() -> None:
@@ -247,41 +239,15 @@ def test_zero_measurement_rows_guard_present() -> None:
     assert "did not actually run" in text
 
 
-def test_rollup_rejects_truncated_result_without_sentinel(tmp_path: Path) -> None:
-    """(c): a result file truncated mid-run (dispatcher timeout/kill) lacks
-    the completion sentinel — the rollup must reject it even when surviving
-    markers look passable."""
-    import json
-
-    ref = tmp_path / "ref"
-    ref.mkdir()
-    (ref / "transition-spec.json").write_text(json.dumps({
-        "transitions": [{"id": "hero-scroll"}],
-    }))
-    (ref / "transition-spec-coverage.json").write_text(json.dumps({
-        "schemaVersion": 1, "status": "pass", "total": 1, "covered": 1,
-    }))
-    (ref / "spec-implementation-coverage.json").write_text(json.dumps({
-        "schemaVersion": 1, "status": "pass", "total": 1, "withMotion": 1,
-    }))
-    (ref / "transition-coverage.json").write_text(json.dumps({
-        "animatedElements": [
-            {"selector": ".hero",
-             "samples": [{"scrollY": 0, "opacity": "0"}, {"scrollY": 800, "opacity": "1"}]},
-        ],
-    }))
-    transitions = ref / "transitions"
-    transitions.mkdir()
-    # looks passing, but no completion sentinel — truncated run
-    (transitions / "video-motion-result.txt").write_text(
-        "Pass: 100\nFail: 0\n", encoding="utf-8",
-    )
-    proc = subprocess.run(
-        ["bash", str(ROLLUP), str(ref)], capture_output=True, text=True, timeout=120,
-    )
-    assert proc.returncode == 1, proc.stdout + proc.stderr
-    artifact = json.loads((ref / "transition-proof.json").read_text())
-    assert any("sentinel" in r for r in artifact["reasons"]), artifact["reasons"]
+def test_scroll_resume_is_scoped_to_one_incomplete_top_level_run() -> None:
+    """A completed run's frames must never become an implicit cache."""
+    text = COMPARE.read_text(encoding="utf-8")
+    scroll = text.split('if [[ "$ACTION" == "scroll" ]]; then', 1)[1]
+    assert 'SCROLL_RESUME_MARKER="$OUT_DIR/scroll-resume.json"' in scroll
+    assert 'marker.get("runNonce")' in scroll
+    assert '"runNonce": nonce' in scroll
+    assert 'rm -f "$SCROLL_RESUME_MARKER"' in scroll
+    assert "|${SCROLL_RUN_NONCE}|scrollv2" in scroll
 
 
 def test_anchor_timeout_is_attempt_failure() -> None:
@@ -299,23 +265,19 @@ def test_anchor_timeout_is_attempt_failure() -> None:
 
 
 def test_signals_read_without_jq_dependency() -> None:
-    """F13: reading the plan signals must NOT be gated on jq being installed.
-    Previously `if [ -f PLAN ] && command -v jq` meant a host without jq left every
-    signal 'false' -> RUN_COUNT 0 -> 'no motion signals — skipped' + exit 0 even
-    when the plan declared scroll/splash: a silent clean pass for unmeasured motion.
-    Signals are now parsed with python (already a hard dependency)."""
+    """Recon motion signals must not depend on jq being installed."""
     txt = WRAPPER.read_text(encoding="utf-8")
     assert "jq -r '.signals" not in txt, (
         "signal reading must not depend on jq (F13 silent-skip on jq-less hosts)"
     )
-    assert ".get(\"signals\")" in txt or "hasScrollScrub" in txt, (
-        "signals must be parsed (via python) from the plan"
+    assert '"scrollTrigger"' in txt and '"intersectionObservers"' in txt, (
+        "signals must be parsed from motion.json"
     )
 
 
 def test_wrapper_skips_full_frame_scroll_only_for_target_local_state_machines() -> None:
-    """Realfood class: verification-plan may say hasScrollScrub=true even when
-    the transition-spec only declares target-local scroll state machines. After
+    """motion.json may report scroll motion even when the transition-spec only
+    declares target-local scroll state machines. After
     trajectory passes, full-frame scroll SSIM is redundant and noisy; the wrapper
     may skip it only when every scroll-state-machine target is a dispatchOnly
     region from regions.json."""
@@ -357,14 +319,12 @@ def _write_wrapper_motion_ref(
 ) -> None:
     ref.mkdir(parents=True)
     (ref / "transitions").mkdir()
-    (ref / "verification-plan.json").write_text(
+    (ref / "motion.json").write_text(
         json.dumps(
             {
-                "signals": {
-                    "hasScrollScrub": True,
-                    "hasSplash": False,
-                    "hasIOReveal": False,
-                }
+                "scrollTrigger": [{"trigger": ".nav"}],
+                "intersectionObservers": [],
+                "waapi": [],
             }
         )
     )

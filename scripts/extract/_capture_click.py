@@ -32,25 +32,52 @@ DISCOVERY_JS = r"""(() => {
     if (window.CSS && CSS.escape) return CSS.escape(value);
     return String(value).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
   };
-  const cssPath = (el) => {
-    if (el.id) return "#" + esc(el.id);
-    const attrKeys = ["data-testid", "data-test", "data-state", "aria-controls", "aria-label"];
-    for (const key of attrKeys) {
-      const value = el.getAttribute(key);
-      if (value) return el.tagName.toLowerCase() + "[" + key + "='" + value.replace(/'/g, "\\'") + "']";
+  const attrValue = (value) => String(value)
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"');
+  const unique = (selector, el) => {
+    try {
+      const matches = document.querySelectorAll(selector);
+      return matches.length === 1 && matches[0] === el;
+    } catch (error) {
+      return false;
     }
+  };
+  const siblingSegment = (el) => {
+    const tag = el.tagName.toLowerCase();
     const cls = typeof el.className === "string"
       ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2)
       : [];
-    let selector = el.tagName.toLowerCase() + cls.map(c => "." + esc(c)).join("");
-    if (document.querySelectorAll(selector).length === 1) return selector;
+    const base = tag + cls.map(c => "." + esc(c)).join("");
     let nth = 1;
-    let sib = el;
-    while ((sib = sib.previousElementSibling)) {
-      if (sib.tagName === el.tagName) nth++;
+    let sibling = el;
+    while ((sibling = sibling.previousElementSibling)) {
+      if (sibling.tagName === el.tagName) nth++;
     }
-    selector += ":nth-of-type(" + nth + ")";
-    return selector;
+    return base + ":nth-of-type(" + nth + ")";
+  };
+  const cssPath = (el) => {
+    if (el.id) {
+      const idSelector = "#" + esc(el.id);
+      if (unique(idSelector, el)) return idSelector;
+    }
+    const attrKeys = ["data-testid", "data-test", "data-state", "aria-controls", "aria-label"];
+    for (const key of attrKeys) {
+      const value = el.getAttribute(key);
+      if (value) {
+        const attrSelector = el.tagName.toLowerCase() + "[" + key + "=\"" + attrValue(value) + "\"]";
+        if (unique(attrSelector, el)) return attrSelector;
+      }
+    }
+    const parts = [];
+    let current = el;
+    while (current && current.nodeType === Node.ELEMENT_NODE) {
+      parts.unshift(siblingSegment(current));
+      const selector = parts.join(" > ");
+      if (unique(selector, el)) return selector;
+      current = current.parentElement;
+    }
+    return "";
   };
   for (const sel of selectors) {
     let nodes;
@@ -64,6 +91,7 @@ DISCOVERY_JS = r"""(() => {
         continue;
       }
       const selector = cssPath(el);
+      if (!selector || !unique(selector, el)) continue;
       const href = el.href || el.getAttribute("href") || "";
       const target = el.getAttribute("target") || "";
       const download = el.hasAttribute("download");
@@ -75,6 +103,7 @@ DISCOVERY_JS = r"""(() => {
         id: "",
         name: (el.getAttribute("aria-label") || el.textContent || selector).trim().slice(0, 80),
         selector,
+        selectorMatchCount: document.querySelectorAll(selector).length,
         triggerType,
         href,
         target,
@@ -207,6 +236,21 @@ def _safe_id(candidate: dict[str, Any], index: int) -> str:
     return hashlib.sha256(selector.encode("utf-8")).hexdigest()[:8]
 
 
+def _unique_id(candidate: dict[str, Any], index: int, used: set[str]) -> str:
+    base = _safe_id(candidate, index)
+    candidate_id = base
+    selector = str(candidate.get("selector") or "")
+    suffix = hashlib.sha256(selector.encode("utf-8")).hexdigest()[:8]
+    if candidate_id in used:
+        candidate_id = f"{base[:31]}-{suffix}"
+    serial = 2
+    while candidate_id in used:
+        candidate_id = f"{base[:29]}-{suffix}-{serial}"
+        serial += 1
+    used.add(candidate_id)
+    return candidate_id
+
+
 def _dom_changed(before: dict[str, Any], after: dict[str, Any]) -> tuple[bool, list[str]]:
     signals: list[str] = []
     for key in ("domHash", "domLength", "visibleTextHash", "bodyClass", "htmlClass", "visibleSections"):
@@ -254,13 +298,19 @@ def capture(url: str, base_session: str, ref_dir: Path) -> int:
 
     manifest_entries: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
+    seen_selectors: set[str] = set()
+    used_ids: set[str] = set()
     for index, candidate in enumerate(candidates[: int(discovery.get("candidatesCappedAt") or 25)]):
         if not isinstance(candidate, dict):
             continue
         selector = str(candidate.get("selector") or "")
-        if not selector:
+        if not selector or selector in seen_selectors:
             continue
-        candidate_id = _safe_id(candidate, index)
+        match_count = candidate.get("selectorMatchCount")
+        if match_count is not None and match_count != 1:
+            continue
+        seen_selectors.add(selector)
+        candidate_id = _unique_id(candidate, index, used_ids)
         skip_reason = _skip_reason(candidate)
         if skip_reason is not None:
             navigation_type = _navigation_type_for_skip(skip_reason)

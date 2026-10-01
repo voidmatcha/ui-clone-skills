@@ -2057,8 +2057,8 @@ if [ "$MATCH_COUNT" -eq 0 ]; then
 fi
 
 # ── Step 3a: Record dynamic-mask coverage sidecar ─────────────────────
-# Evidence-only artifact for pass-under-mask audits. Do NOT change result.txt:
-# check-converged.sh parses that table shape. The active DYNAMIC_SELECTORS are
+# Evidence-only artifact for pass-under-mask audits. Keep result.txt stable for
+# diagnostic consumers. The active DYNAMIC_SELECTORS are
 # evaluated in the REF session at capture time; Python computes exact union
 # coverage per matched section and writes {section: coveragePct}.
 echo "▸ Recording dynamic-mask coverage..."
@@ -2470,8 +2470,7 @@ for REF_IMG in "${REF_IMGS[@]}"; do
     # STRUCTURAL_ONLY rows are visual-evidence-deferred, not pixel passes.
     # They increment SUBSTITUTED_COUNT only — NOT PASS_COUNT — so the footer's
     # PASS count stays equal to the ✅ rows in the table (no hidden inflation).
-    # Convergence still accepts them: check-converged keys on FAIL==0, and
-    # post-implement counts PASS+STRUCTURAL_ONLY as evidence.
+    # They remain explicit deferrals rather than pixel passes.
     RESULTS="${RESULTS}| ${NAME} | — | — | substituted | 🔁 STRUCTURAL_ONLY |\n"
     SUBSTITUTED_COUNT=$((SUBSTITUTED_COUNT + 1))
     continue
@@ -2706,6 +2705,7 @@ for REF_IMG in "${REF_IMGS[@]}"; do
         "$DIR/sections/ref-dynamic.json" "$NAME" "$REF_IMG" "$IMPL_IMG" \
         "$REF_W" "$REF_H" "$IMPL_SIZE" "$AE_PER_MPX" <<'PY' 2>/dev/null || true
 import json, subprocess, sys
+from pathlib import Path
 from ui_clone.section_dynamic import dynamic_section_verdict
 dynjson, name, ref_img, impl_img, ref_w, ref_h, impl_size, ae_per_mpx = sys.argv[1:9]
 try:
@@ -2741,6 +2741,29 @@ status, reason = dynamic_section_verdict(
     impl_ae_per_mpx=_f(ae_per_mpx),
     ref_self_ae_per_mpx=_f(rec.get("selfAePerMpx")),
 )
+# Palette-parity gate (FEConf incident): dynamic_section_verdict above is
+# deliberately palette-blind (its AE ceiling is derived from the ref's OWN
+# frame-to-frame variance, so ANY palette fits under it). A wrong-palette
+# static substitute (e.g. a WebGL blue shader reimplemented as a pink 2D
+# gradient) can pass structural/AE parity while looking nothing like the
+# reference. Run the palette check ONLY on a structural pass — it can only
+# turn a pass into a fail, never rescue a structural fail.
+if status == "pass":
+    from ui_clone.section_palette import palette_verdict_from_paths
+    sections_dir = Path(dynjson).parent
+    # Multi-load ref sampling: sections/ref-calib/ is the original second
+    # sample; sections/ref-calib-3/, ref-calib-4/, ... are additional
+    # independent loads (SECTION_CAPTURE_REF_CALIB_EXTRA_LOADS). A site whose
+    # theme legitimately varies per load needs more than two observed
+    # samples before "impl matches no legitimate ref moment" is reliable —
+    # palette_verdict_from_paths already accepts any number of ref samples
+    # and passes if the impl is close to ANY of them.
+    ref_sample_imgs = [ref_img, str(sections_dir / "ref-calib" / f"{name}.png")]
+    for extra_dir in sorted(sections_dir.glob("ref-calib-*")):
+        ref_sample_imgs.append(str(extra_dir / f"{name}.png"))
+    pstatus, preason = palette_verdict_from_paths(ref_sample_imgs, impl_img)
+    if pstatus == "fail":
+        status, reason = "fail", preason
 print(f"{status}\t{reason}")
 PY
 )

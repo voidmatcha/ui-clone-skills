@@ -527,9 +527,27 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         ref_dir = Path(args[1])
         vps = _plan_viewports(ref_dir)
-        from ui_clone.verification_scope import probe_widths
-
-        scoped = probe_widths(ref_dir)
+        scoped = None
+        plan = _load_json(ref_dir / "verification-plan.json")
+        if isinstance(plan, dict):
+            scope = plan.get("verificationScope")
+            if isinstance(scope, dict) and scope.get("mode") == "desktop":
+                representative = scope.get("representative")
+                boundaries = scope.get("boundaryViewports")
+                scoped_widths: set[int] = set()
+                if isinstance(representative, dict) and isinstance(
+                    representative.get("w"), int
+                ):
+                    scoped_widths.add(representative["w"])
+                if isinstance(boundaries, list):
+                    scoped_widths.update(
+                        viewport["w"]
+                        for viewport in boundaries
+                        if isinstance(viewport, dict)
+                        and isinstance(viewport.get("w"), int)
+                    )
+                if scoped_widths:
+                    scoped = sorted(scoped_widths)
         widths = scoped if scoped is not None else sweep_widths([w for w, _ in vps], _breakpoints(ref_dir))
         for width in widths:
             print(f"{width} {nearest_height(width, vps)}")

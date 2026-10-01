@@ -299,8 +299,8 @@ It opens and closes `<project>-region-artifacts`; pass
 Auto-generated specs, dispatch-only regions, and interaction inventories are
 reconciled to the selectors that live capture actually proved, with structured
 skip reasons for stale entries. A non-hover dispatch stub is stale only when
-its corresponding current `verification-plan.json` signals are explicitly
-false; active or unknown scroll/reveal/canvas/carousel signals remain
+its corresponding current `recon.json` and `motion-summary.json` signals are
+explicitly false; active or unknown scroll/reveal/canvas/carousel signals remain
 unsupported failures. Authored/manual inventories are never pruned; any
 uncaptured obligation remains a failure for its owner to resolve.
 Before capture, a non-capture-backed `regions.json` derived from an older
@@ -375,7 +375,7 @@ Rules that keep the pair honest:
 
 ### Swiper carousel
 
-When `verification-plan.json` reports `signals.hasSwiper: true`, capture the
+When `motion-summary.json` or the surface map reports a live Swiper, capture the
 live runtime instance instead of treating library detection as sufficient:
 
 ```bash

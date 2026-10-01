@@ -1,0 +1,154 @@
+/* Runtime inventory for raster, video, iframe, and animated SVG surfaces. */
+
+const UI_CLONE_CONTEXT = Symbol.for('ui-clone.context-kind');
+const UI_CLONE_OFFSCREEN = Symbol.for('ui-clone.offscreen');
+
+function instrumentGetContext() {
+  if (typeof HTMLCanvasElement === 'undefined') return;
+  const proto = HTMLCanvasElement.prototype;
+  if (proto.getContext && !proto.getContext.__uiCloneWrapped) {
+    const original = proto.getContext;
+    const wrapped = function (kind, ...args) {
+      if (!this[UI_CLONE_CONTEXT]) this[UI_CLONE_CONTEXT] = String(kind || '');
+      return original.call(this, kind, ...args);
+    };
+    Object.defineProperty(wrapped, '__uiCloneWrapped', { value: true });
+    proto.getContext = wrapped;
+  }
+  if (proto.transferControlToOffscreen && !proto.transferControlToOffscreen.__uiCloneWrapped) {
+    const original = proto.transferControlToOffscreen;
+    const wrapped = function (...args) {
+      this[UI_CLONE_OFFSCREEN] = true;
+      return original.apply(this, args);
+    };
+    Object.defineProperty(wrapped, '__uiCloneWrapped', { value: true });
+    proto.transferControlToOffscreen = wrapped;
+  }
+}
+
+function surfaceMap() {
+  const W = window;
+  const D = document;
+  const viewport = { w: W.innerWidth, h: W.innerHeight, dpr: W.devicePixelRatio || 1 };
+  const surfaces = [];
+  const quote = (value) => "'" + String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+  const selectorFor = (element) => {
+    if (!element || !element.tagName) return null;
+    if (element.id) return '[id=' + quote(element.id) + ']';
+    const tag = element.tagName.toLowerCase();
+    const classes = typeof element.className === 'string' ? element.className.trim().split(/\s+/).filter(Boolean) : [];
+    if (classes.length) return tag + classes.slice(0, 3).map((name) => '[class~=' + quote(name) + ']').join('');
+    const parent = element.parentElement;
+    if (!parent) return tag;
+    const peers = Array.from(parent.children || []).filter((node) => node.tagName === element.tagName);
+    return peers.length > 1 ? tag + ':nth-of-type(' + (peers.indexOf(element) + 1) + ')' : tag;
+  };
+  const roundedRect = (rect) => ({ x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) });
+  const coverage = (rect) => {
+    const width = Math.max(0, Math.min(rect.right, viewport.w) - Math.max(rect.left, 0));
+    const height = Math.max(0, Math.min(rect.bottom, viewport.h) - Math.max(rect.top, 0));
+    return Math.round((width * height * 1000) / Math.max(1, viewport.w * viewport.h)) / 10;
+  };
+  const normalizeContext = (kind) => {
+    const value = String(kind || '').toLowerCase();
+    if (value === 'webgpu') return 'WEBGPU';
+    if (value === 'webgl2') return 'WEBGL2';
+    if (value === 'webgl' || value === 'experimental-webgl') return 'WEBGL1';
+    if (value === '2d') return 'CANVAS2D';
+    if (value === 'bitmaprenderer') return 'BITMAP';
+    return 'CANVAS_UNKNOWN';
+  };
+  const classifyCanvas = (canvas) => {
+    if (canvas[UI_CLONE_CONTEXT]) return normalizeContext(canvas[UI_CLONE_CONTEXT]);
+    for (const kind of ['webgl2', 'webgl', 'experimental-webgl', 'webgpu', '2d']) {
+      try { if (canvas.getContext(kind)) return normalizeContext(kind); } catch (_) {}
+    }
+    return 'CANVAS_UNKNOWN';
+  };
+  const detectDriver = (canvas) => {
+    const root = canvas.closest && canvas.closest('[data-engine],[data-renderer],[class]');
+    const hints = ((root && root.getAttribute && root.getAttribute('data-engine')) || '') + ' ' + ((root && root.className) || '');
+    if (W.THREE || /three/i.test(hints)) return 'three';
+    if (W.PIXI || /pixi/i.test(hints)) return 'pixi';
+    if (W.BABYLON || /babylon/i.test(hints)) return 'babylon';
+    if (W.regl || /regl/i.test(hints)) return 'regl';
+    return 'unknown';
+  };
+  const canvasRow = (canvas, id, offset) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = (offset && offset.x || 0) + rect.x;
+    const y = (offset && offset.y || 0) + rect.y;
+    const mapped = { x, y, left: x, top: y, right: x + rect.width, bottom: y + rect.height, width: rect.width, height: rect.height };
+    const kind = classifyCanvas(canvas);
+    const style = getComputedStyle(canvas);
+    return {
+      id, surface: kind, route: /^WEBG/.test(kind) ? 'gpu-rebuild' : 'inspect-raster-runtime',
+      selector: selectorFor(canvas), rect: roundedRect(mapped), coveragePct: coverage(mapped),
+      fullscreenHero: coverage(mapped) > 70 && mapped.top < viewport.h / 2,
+      zIndex: style.zIndex, position: style.position, pointerEvents: style.pointerEvents,
+      offscreen: !!canvas[UI_CLONE_OFFSCREEN], requestedType: canvas[UI_CLONE_CONTEXT] || null,
+      driver: detectDriver(canvas), animated: null,
+    };
+  };
+
+  Array.from(D.querySelectorAll('canvas')).forEach((canvas, index) => surfaces.push(canvasRow(canvas, 'canvas-' + index)));
+  Array.from(D.querySelectorAll('video')).forEach((video, index) => {
+    const rect = video.getBoundingClientRect();
+    surfaces.push({
+      id: 'video-' + index, surface: 'VIDEO', route: 'dom-rebuild', selector: selectorFor(video),
+      rect: roundedRect(rect), coveragePct: coverage(rect), src: video.currentSrc || video.src || null,
+      autoplay: !!video.autoplay, loop: !!video.loop, muted: !!video.muted, poster: video.poster || null,
+    });
+  });
+  Array.from(D.querySelectorAll('iframe')).forEach((frame, index) => {
+    const frameRect = frame.getBoundingClientRect();
+    let childDocument = null;
+    try { childDocument = frame.contentDocument; } catch (_) {}
+    if (!childDocument) {
+      surfaces.push({ id: 'iframe-' + index, surface: 'IFRAME_OPAQUE', route: 'inspect-frame-source', selector: selectorFor(frame), rect: roundedRect(frameRect), coveragePct: coverage(frameRect), src: frame.src || null });
+      return;
+    }
+    Array.from(childDocument.querySelectorAll('canvas')).forEach((canvas, childIndex) => {
+      const row = canvasRow(canvas, 'iframe-' + index + '-canvas-' + childIndex, { x: frameRect.x, y: frameRect.y });
+      row.selector = selectorFor(frame) + ' >> ' + selectorFor(canvas);
+      row.inIframe = frame.src || true;
+      surfaces.push(row);
+    });
+  });
+  Array.from(D.querySelectorAll('svg')).forEach((svg, index) => {
+    if (!svg.querySelector('animate, animateTransform, animateMotion, set')) return;
+    surfaces.push({ id: 'svg-animated-' + index, surface: 'SVG_ANIMATED', route: 'dom-rebuild', selector: selectorFor(svg), rect: roundedRect(svg.getBoundingClientRect()) });
+  });
+
+  const gpu = surfaces.filter((row) => /^(WEBGL1|WEBGL2|WEBGPU)$/.test(row.surface));
+  const raster = surfaces.filter((row) => /^(CANVAS2D|CANVAS_UNKNOWN|BITMAP)$/.test(row.surface));
+  return {
+    url: location.href, title: D.title, viewport,
+    globals: { three: !!W.THREE, babylon: !!W.BABYLON, pixi: !!W.PIXI, regl: !!W.regl, gsap: !!W.gsap, spline: !!D.querySelector('spline-viewer'), rive: !!W.rive },
+    scroll: {
+      lenis: !!W.Lenis || D.documentElement.classList.contains('lenis'),
+      locomotive: !!D.querySelector('[data-scroll-container]'),
+      scrollTimelineCSS: !!(W.CSS && W.CSS.supports && W.CSS.supports('animation-timeline: scroll()')),
+      scrollSnap: getComputedStyle(D.documentElement).scrollSnapType !== 'none' || getComputedStyle(D.body).scrollSnapType !== 'none',
+    },
+    counts: { canvas: D.querySelectorAll('canvas').length, gpuCanvas: gpu.length, video: D.querySelectorAll('video').length, iframe: D.querySelectorAll('iframe').length, opaqueIframe: surfaces.filter((row) => row.surface === 'IFRAME_OPAQUE').length },
+    surfaces,
+    routingSummary: {
+      gpuRebuild: gpu.map((row) => row.selector), inspectRasterRuntime: raster.map((row) => row.selector),
+      domRebuild: surfaces.filter((row) => row.route === 'dom-rebuild').map((row) => row.selector),
+      opaqueFrames: surfaces.filter((row) => row.surface === 'IFRAME_OPAQUE').map((row) => row.selector),
+    },
+  };
+}
+
+async function isCanvasAnimating(selector, sampleMs) {
+  const canvas = typeof selector === 'string' ? document.querySelector(selector) : selector;
+  if (!canvas || canvas.tagName !== 'CANVAS') return false;
+  const fingerprint = () => { try { return canvas.toDataURL('image/png'); } catch (_) { return null; } };
+  const before = fingerprint();
+  await new Promise((resolve) => setTimeout(resolve, sampleMs == null ? 500 : sampleMs));
+  const after = fingerprint();
+  return before !== null && after !== null && before !== after;
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { instrumentGetContext, surfaceMap, isCanvasAnimating };

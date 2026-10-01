@@ -18,17 +18,12 @@ EXTRACT_SCRIPTS = Path(__file__).resolve().parents[1] / "scripts" / "extract"
 
 PINNED = [
     "section-compare.sh",
-    "transition-fires-check.sh",
     "transition-compare.sh",
-    "visual-fidelity-judge-check.sh",
-    "dynamic-behavior-parity.sh",
     "extract-section-map.sh",
     "hover-state-compare.sh",
     "click-state-compare.sh",
     "video-motion-compare.sh",
     "batch-scroll.sh",
-    "desktop-band-fluidity-check.sh",
-    "resize-behavior-probe.sh",
 ]
 
 
@@ -36,9 +31,7 @@ PINNED = [
 # defeats the purpose — a dark-evening Phase-0 capture bakes dark styles into
 # the ref corpus permanently.
 PINNED_EXTRACT = [
-    "capture.sh",
     "responsive-sweep.sh",
-    "canvas-replay-capture.sh",
 ]
 
 

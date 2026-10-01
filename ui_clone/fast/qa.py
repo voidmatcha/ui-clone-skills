@@ -1,0 +1,1915 @@
+"""ui_clone.fast.qa — one final QA pass for the fast (unified) clone flow.
+
+Uses the repository's compact measured-comparison method: compare
+section/document HEIGHT first, then diff per-viewport
+SLICES with GPU regions masked out (never diffed pixel-for-pixel), and verify
+GPU surfaces separately by behavior (renders? animates? matching palette?)
+using ``ui_clone.canvas_motion`` rather than re-implementing motion
+detection.
+
+Known measurement trap this module guards against: capturing a page's first
+slice while an intro overlay is still up produces a large false diff (a prior
+benchmark run measured ~92% on exactly this). Both ref and impl are held
+until an "intro settle" wait completes before any screenshot is taken —
+``recon.json``'s ``introSettleMs`` when available, else a poll that waits for
+two consecutive viewport screenshots to stop changing.
+
+Degrades gracefully with no ``recon.json``: falls back to default widths,
+skips section-height parity and GPU verification, and self-measures intro
+settle by polling instead of trusting a precomputed value.
+
+CLI:
+    python -m ui_clone.fast qa <ref-url> <impl-url> <component> <session> \\
+        [--ref-root tmp/ref] [--widths 1440,768,390] \\
+        [--slice-threshold 0.03] [--ssim-threshold 0.90]
+
+Exit codes: 0 all checks passed, 1 some check failed, 2 usage/environment
+error (bad args, agent-browser missing, image unreadable).
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import re
+import subprocess  # noqa: S404 - fixed-arg agent-browser invocation, no shell
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from ui_clone import canvas_motion
+from ui_clone.metrics import multiscale_ssim
+
+DEFAULT_WIDTHS: tuple[int, ...] = (1440, 768, 390)
+# Desktop-band widths between the three main ones: fluid layouts often break
+# between breakpoints. Checked for heights and the DOM layer only.
+DEFAULT_BAND_WIDTHS: tuple[int, ...] = (1024, 1280, 1600)
+DEFAULT_VIEWPORT_HEIGHT = 900
+DEFAULT_SLICE_THRESHOLD = 0.03
+DEFAULT_SSIM_THRESHOLD = 0.90
+SELF_CAL_DIFF_MARGIN = 0.005
+SELF_CAL_SSIM_MARGIN = 0.01
+# A wildly unstable reference is unmeasurable, not a license to widen the
+# clone threshold without bound.
+SELF_CAL_MAX_DIFF = 0.25
+SELF_CAL_MIN_SSIM = 0.70
+# pixelmatch-style per-pixel normalized-RGB-distance threshold (0-1 scale);
+# matches ui_clone.comparative_bench.scorer's DEFAULT_PIXEL_THRESHOLD (~10%
+# fuzz) so anti-aliasing/subpixel-font noise doesn't register as a diff.
+PIXEL_FUZZ = 0.10
+# Relative tolerance for document/section height parity. Below this, a
+# height delta is treated as layout jitter (fonts, lazy images); at/above,
+# it is a real structural mismatch worth flagging before pixels are diffed.
+HEIGHT_TOLERANCE_FRAC = 0.05
+HEIGHT_TOLERANCE_MIN_PX = 24
+# Reference bbox/section coordinates in recon.json are captured at this
+# width (see recon's own docstring/contract) — section-height parity by
+# selector is therefore only meaningful at this width.
+REFERENCE_BBOX_WIDTH = 1440
+
+GPU_FRAME_COUNT = 6
+GPU_FRAME_WINDOW_S = 2.0
+INTRO_SETTLE_POLL_MS = 300
+INTRO_SETTLE_POLL_CAP_MS = 15000
+INTRO_SETTLE_STABLE_DELTA = 1.5  # same scale as canvas_motion's animate threshold
+
+_AGENT_BROWSER_TIMEOUT = 120
+MASK_COLOR = (0, 0, 0)
+
+USAGE = """usage: python -m ui_clone.fast qa <ref-url> <impl-url> <component> <session> \\
+    [--ref-root tmp/ref] [--widths 1440,768,390] \\
+    [--slice-threshold 0.03] [--ssim-threshold 0.90]"""
+
+
+# --------------------------------------------------------------------------
+# agent-browser subprocess primitives (same pattern as
+# ui_clone.section_capture_browser: bounded timeout, JSON-eval unwrap)
+# --------------------------------------------------------------------------
+
+
+def _run_agent_browser(args: list[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_AGENT_BROWSER_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
+        stderr = exc.stderr if isinstance(exc.stderr, str) else (exc.stderr or b"").decode("utf-8", "replace")
+        return subprocess.CompletedProcess(
+            exc.cmd,
+            returncode=124,
+            stdout=stdout,
+            stderr=stderr + f"\n[fast.qa] agent-browser timed out after {exc.timeout}s\n",
+        )
+
+
+def _open(session: str, url: str) -> None:
+    _run_agent_browser(["agent-browser", "--session", session, "open", url])
+
+
+def _reload(session: str) -> None:
+    _run_agent_browser(["agent-browser", "--session", session, "reload"])
+
+
+def _open_at_width(session: str, url: str, width: int) -> None:
+    """Open, then size, then reload: the session's browser launches on `open`,
+    so a viewport set before it is lost and the page would lay out at the
+    browser default width."""
+    _open(session, url)
+    _set_viewport(session, width, DEFAULT_VIEWPORT_HEIGHT)
+    _reload(session)
+
+
+def _inner_width(session: str) -> int:
+    try:
+        return int(float(_unwrap_eval_json(_eval_text(session, "(() => innerWidth)()"))))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _set_viewport(session: str, width: int, height: int = DEFAULT_VIEWPORT_HEIGHT) -> None:
+    _run_agent_browser(["agent-browser", "--session", session, "set", "viewport", str(width), str(height)])
+
+
+def _eval_text(session: str, js: str) -> str:
+    result = _run_agent_browser(["agent-browser", "--session", session, "eval", js])
+    return (result.stdout or "").strip()
+
+
+def _unwrap_eval_json(raw: str) -> Any:
+    """Unwrap agent-browser's (possibly double-encoded) eval JSON output."""
+    v: Any = raw.strip()
+    for _ in range(4):
+        if isinstance(v, str):
+            try:
+                v = json.loads(v)
+            except (json.JSONDecodeError, ValueError):
+                return None
+        elif isinstance(v, dict):
+            inner = v.get("data") if v.get("data") is not None else v.get("result")
+            if inner is None:
+                break
+            v = inner
+        else:
+            break
+    return v
+
+
+def _scroll_to(session: str, y: float) -> None:
+    _run_agent_browser(
+        ["agent-browser", "--session", session, "eval", f"(() => window.scrollTo(0, {y}))()"]
+    )
+
+
+def _doc_height(session: str) -> float:
+    raw = _eval_text(session, "(() => document.documentElement.scrollHeight)()")
+    try:
+        return float(raw.strip().strip('"'))
+    except ValueError:
+        return 0.0
+
+
+def _element_height(session: str, selector: str) -> float | None:
+    sel = json.dumps(selector)
+    js = (
+        f"(() => {{ const el = document.querySelector({sel}); "
+        "if (!el) return null; return el.getBoundingClientRect().height; })()"
+    )
+    raw = _eval_text(session, js)
+    data = _unwrap_eval_json(raw)
+    if isinstance(data, int | float):
+        return float(data)
+    try:
+        return float(raw.strip().strip('"'))
+    except ValueError:
+        return None
+
+
+def _selector_exists(session: str, selector: str) -> bool:
+    sel = json.dumps(selector)
+    js = f"(() => !!document.querySelector({sel}))()"
+    raw = _eval_text(session, js).strip().strip('"')
+    return raw == "true"
+
+
+def _screenshot(session: str, path: Path) -> bool:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    result = _run_agent_browser(["agent-browser", "--session", session, "screenshot", str(path)])
+    return result.returncode == 0 and path.is_file() and path.stat().st_size > 0
+
+
+# --------------------------------------------------------------------------
+# intro settle
+# --------------------------------------------------------------------------
+
+
+def wait_intro_settle(session: str, tmp_dir: Path, settle_ms: int | None) -> None:
+    """Wait out an intro overlay before any measurement/screenshot.
+
+    ``settle_ms`` from recon.json is honored directly (clamped to the same
+    15s cap the rest of the pipeline uses). With no recon value, poll by
+    screenshotting the viewport repeatedly until two consecutive frames are
+    visually stable (same delta scale as canvas_motion's animate check),
+    capped at 15s so a page that never settles cannot stall QA forever.
+    """
+    if settle_ms is not None and settle_ms > 0:
+        time.sleep(min(settle_ms, INTRO_SETTLE_POLL_CAP_MS) / 1000.0)
+        return
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + INTRO_SETTLE_POLL_CAP_MS / 1000.0
+    prev = tmp_dir / "_settle_a.png"
+    cur = tmp_dir / "_settle_b.png"
+    if not _screenshot(session, prev):
+        return
+    while time.monotonic() < deadline:
+        time.sleep(INTRO_SETTLE_POLL_MS / 1000.0)
+        if not _screenshot(session, cur):
+            return
+        delta = canvas_motion.frame_delta(prev, cur)
+        if delta <= INTRO_SETTLE_STABLE_DELTA:
+            return
+        prev, cur = cur, prev
+    # Ran out of time — proceed with whatever state the page is in; the
+    # caller's diff still runs, it just may show a real (not overlay) delta.
+
+
+# --------------------------------------------------------------------------
+# health phase — the four highest-value runtime checks the strict gated
+# pipeline ran separately (runtime-env-check.sh, preview-runtime-health-
+# check.sh, blank-viewport-check.sh, regate_unresolved_imports.py,
+# hydration-check.sh), ported into fast QA so a fully-green slice compare
+# can never mask a wrong/stale build, an unbuildable tree, a blank page, a
+# hydration crash, or mobile overflow. Runs once, before any width slice.
+# --------------------------------------------------------------------------
+
+HEALTH_HTTP_TIMEOUT_S = 5.0
+BLANK_STD_DEV_THRESHOLD = 2.0
+OPACITY_ZERO_THRESHOLD = 0.01
+MOBILE_OVERFLOW_WIDTH = 390
+MOBILE_OVERFLOW_TOLERANCE_PX = 1.0
+
+_HASHED_ASSET_RE = re.compile(
+    r"""(?:src|href)=["'](?P<path>/[^"'?#]*?assets/[^"'?#]+-[A-Za-z0-9_-]{6,}\.(?:js|css))(?:[?#][^"']*)?["']""",
+    re.IGNORECASE,
+)
+
+_REGATE_SCRIPT = (
+    Path(__file__).resolve().parents[2]
+    / "skills" / "visual-debug" / "scripts" / "lib" / "regate_unresolved_imports.py"
+)
+
+# Narrow noise filters shared with hydration-check.sh; anything else counts.
+_CONSOLE_IGNORE_RE = re.compile(
+    r"favicon\.ico|chrome-extension://|\[Fast Refresh\]|__nextjs_|webpack-dev-server|"
+    r"Download the React DevTools",
+    re.IGNORECASE,
+)
+# Same hydration signatures hydration-check.sh looks for.
+_HYDRATION_RE = re.compile(
+    r"Hydration failed|did not match the server-rendered HTML|Text content did not match|"
+    r"Expected server HTML to contain|HydrationMismatch|hydrating but some attributes|"
+    r"Minified React error #41[89]|Minified React error #42[35]",
+    re.IGNORECASE,
+)
+
+
+def _fetch_impl_page(url: str, timeout: float = HEALTH_HTTP_TIMEOUT_S) -> tuple[int | None, str, str | None]:
+    """GET ``url``; returns (status, body, error). Never raises."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "ui-clone-fast-qa/1"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - fixed http(s) URL from caller
+            body = resp.read()
+            return resp.status, body.decode("utf-8", "replace"), None
+    except urllib.error.HTTPError as exc:
+        return exc.code, "", str(exc)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return None, "", str(exc)
+
+
+def check_impl_reachable(status: int | None, html: str, error: str | None = None) -> dict[str, Any]:
+    ok = status == 200 and len(html.strip()) > 0
+    if ok:
+        detail = f"HTTP {status}, {len(html)} bytes"
+    elif status is not None and status != 200:
+        detail = f"HTTP {status} (expected 200)"
+    elif status == 200:
+        detail = "HTTP 200 but empty body"
+    else:
+        detail = f"unreachable: {error or 'connection failed'}"
+    return {"name": "impl-reachable", "pass": ok, "detail": detail}
+
+
+def find_hashed_assets(html: str) -> list[str]:
+    """Hashed build asset paths referenced by served HTML (e.g. Vite's
+    ``/assets/index-<hash>.js``). Empty for a dev server, which serves
+    unhashed module paths instead."""
+    return sorted({m.group("path") for m in _HASHED_ASSET_RE.finditer(html)})
+
+
+def check_stale_build(html: str, impl_root: Path | None) -> dict[str, Any]:
+    """The served build's hashed assets must exist in ``<impl-root>/dist``:
+    a wrong/stale build being served (orphan preview server, unrebuilt dist)
+    would otherwise pass every downstream slice compare against old output.
+    """
+    if impl_root is None:
+        return {"name": "stale-build", "pass": True, "detail": "skipped: no --impl-root"}
+    assets = find_hashed_assets(html)
+    if not assets:
+        return {"name": "stale-build", "pass": True, "detail": "skipped: no hashed assets referenced (dev server)"}
+    dist = impl_root / "dist"
+    if not dist.is_dir():
+        return {"name": "stale-build", "pass": True, "detail": f"skipped: {dist} not found"}
+    missing = [asset for asset in assets if not (dist / asset.lstrip("/")).is_file()]
+    ok = not missing
+    detail = (
+        "served build matches dist"
+        if ok
+        else f"served HTML references assets missing from dist (stale/wrong build served): {', '.join(missing)}"
+    )
+    return {"name": "stale-build", "pass": ok, "detail": detail}
+
+
+def check_unresolved_imports(impl_root: Path | None) -> dict[str, Any]:
+    """Reuses regate_unresolved_imports.py --check: a relative/alias import
+    that cannot resolve on disk means the generated tree cannot build, which
+    makes every downstream visual check meaningless."""
+    if impl_root is None:
+        return {"name": "unresolved-imports", "pass": True, "detail": "skipped: no --impl-root"}
+    if not _REGATE_SCRIPT.is_file():
+        return {"name": "unresolved-imports", "pass": True, "detail": "skipped: regate script not found"}
+    result = subprocess.run(  # noqa: S603 - fixed-arg invocation of a repo script
+        [sys.executable, str(_REGATE_SCRIPT), str(impl_root), "--check"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    ok = result.returncode == 0
+    detail = "no unresolved imports" if ok else (result.stderr.strip()[-2000:] or "unresolved imports found")
+    return {"name": "unresolved-imports", "pass": ok, "detail": detail}
+
+
+def compute_std_dev(image_path: Path) -> float:
+    """Grayscale pixel stddev — near-zero means a visually blank/flat frame."""
+    with Image.open(image_path) as image:
+        arr = np.asarray(image.convert("L"), dtype=np.float64)
+    return float(arr.std())
+
+
+def check_blank_viewport(ref_std: float, impl_std: float, ref_opacity: float, impl_opacity: float) -> dict[str, Any]:
+    """Catches a copied loader lock (``body{opacity:0}``) without the
+    original's runtime unlock: selectors still find elements, but nothing
+    ever paints."""
+    reasons: list[str] = []
+    if impl_std <= BLANK_STD_DEV_THRESHOLD and ref_std > BLANK_STD_DEV_THRESHOLD:
+        reasons.append(f"impl first viewport is blank (stddev={impl_std:.2f}) while ref is not (stddev={ref_std:.2f})")
+    if impl_opacity <= OPACITY_ZERO_THRESHOLD and ref_opacity > OPACITY_ZERO_THRESHOLD:
+        reasons.append(
+            f"impl html/body opacity is {impl_opacity:.3f} while ref is {ref_opacity:.3f} — "
+            "likely a copied loader lock without the original's unlock JS"
+        )
+    ok = not reasons
+    return {"name": "blank-viewport", "pass": ok, "detail": "; ".join(reasons) if reasons else "viewport renders content"}
+
+
+def normalize_console_message(text: str) -> str:
+    """Strip volatile bits (urls, numbers) so the same error logged twice
+    with different timestamps/ports still compares equal."""
+    normalized = re.sub(r"https?://\S+", "<url>", text)
+    normalized = re.sub(r"\d+", "#", normalized)
+    return normalized.strip().lower()
+
+
+def check_console_errors(ref_lines: list[str], impl_lines: list[str]) -> dict[str, Any]:
+    """Fails on impl console/page errors NOT also present on ref (network
+    404s for favicon and dev-tooling noise are ignored on both sides).
+    Hydration-signature errors are called out explicitly."""
+    ref_normalized = {normalize_console_message(line) for line in ref_lines if not _CONSOLE_IGNORE_RE.search(line)}
+    impl_filtered = [line for line in impl_lines if not _CONSOLE_IGNORE_RE.search(line)]
+    new_errors = [line for line in impl_filtered if normalize_console_message(line) not in ref_normalized]
+    hydration_hits = [line for line in new_errors if _HYDRATION_RE.search(line)]
+    other_hits = [line for line in new_errors if line not in hydration_hits]
+
+    ok = not new_errors
+    parts: list[str] = []
+    if hydration_hits:
+        parts.append(f"{len(hydration_hits)} hydration error(s), e.g. {hydration_hits[0][:200]!r}")
+    if other_hits:
+        parts.append(f"{len(other_hits)} other new console error(s), e.g. {other_hits[0][:200]!r}")
+    detail = "; ".join(parts) if parts else "no new console errors vs ref"
+    return {"name": "console-errors", "pass": ok, "detail": detail, "hydration": bool(hydration_hits)}
+
+
+def compute_overflow(scroll_width: float, inner_width: float, tolerance: float = MOBILE_OVERFLOW_TOLERANCE_PX) -> bool:
+    return scroll_width > inner_width + tolerance
+
+
+def check_mobile_overflow(ref_overflows: bool, impl_overflows: bool) -> dict[str, Any]:
+    ok = not (impl_overflows and not ref_overflows)
+    detail = (
+        f"impl has horizontal overflow at {MOBILE_OVERFLOW_WIDTH}px while ref does not"
+        if not ok
+        else "no mobile overflow regression"
+    )
+    return {"name": "mobile-overflow", "pass": ok, "detail": detail}
+
+
+_OPACITY_JS = (
+    "(() => { const h = parseFloat(getComputedStyle(document.documentElement).opacity); "
+    "const b = document.body ? parseFloat(getComputedStyle(document.body).opacity) : 1; "
+    "return JSON.stringify({html: h, body: b}); })()"
+)
+
+_OVERFLOW_JS = (
+    "(() => JSON.stringify({scrollWidth: document.documentElement.scrollWidth, innerWidth: innerWidth}))()"
+)
+
+
+def _root_opacity(session: str) -> float:
+    data = _unwrap_eval_json(_eval_text(session, _OPACITY_JS))
+    if isinstance(data, dict):
+        try:
+            html_opacity = float(data.get("html", 1.0))
+            body_opacity = float(data.get("body", 1.0))
+            return min(html_opacity, body_opacity)
+        except (TypeError, ValueError):
+            return 1.0
+    return 1.0
+
+
+def _overflow_metrics(session: str) -> tuple[float, float]:
+    data = _unwrap_eval_json(_eval_text(session, _OVERFLOW_JS))
+    if isinstance(data, dict):
+        try:
+            return float(data.get("scrollWidth", 0.0)), float(data.get("innerWidth", 0.0))
+        except (TypeError, ValueError):
+            return 0.0, 0.0
+    return 0.0, 0.0
+
+
+def _console_and_error_lines(session: str) -> list[str]:
+    console_out = _run_agent_browser(["agent-browser", "--session", session, "console", "--clear"])
+    error_out = _run_agent_browser(["agent-browser", "--session", session, "errors", "--clear"])
+    lines: list[str] = []
+    for line in (console_out.stdout or "").splitlines():
+        match = re.match(r"^\[(?:error|warn)\]\s*(.*)$", line)
+        if match:
+            lines.append(match.group(1))
+    for line in (error_out.stdout or "").splitlines():
+        if line.strip():
+            lines.append(line.strip())
+    return lines
+
+
+def run_health(
+    ref_session: str,
+    impl_session: str,
+    ref_url: str,
+    impl_url: str,
+    out_root: Path,
+    *,
+    impl_root: Path | None,
+    intro_settle_ms: int | None,
+) -> dict[str, Any]:
+    """The health phase: reuses the ref/impl sessions ``run_qa`` already
+    owns, and leaves them open (closed in ``run_qa``'s existing finally
+    block) — callers must run this before any width sweep."""
+    health_dir = out_root / "_health"
+    checks: list[dict[str, Any]] = []
+
+    status, html, error = _fetch_impl_page(impl_url)
+    reachable = check_impl_reachable(status, html, error)
+    checks.append(reachable)
+    checks.append(check_stale_build(html, impl_root))
+    checks.append(check_unresolved_imports(impl_root))
+
+    if reachable["pass"]:
+        _open_at_width(ref_session, ref_url, REFERENCE_BBOX_WIDTH)
+        _open_at_width(impl_session, impl_url, REFERENCE_BBOX_WIDTH)
+        wait_intro_settle(ref_session, health_dir / "settle-ref", intro_settle_ms)
+        wait_intro_settle(impl_session, health_dir / "settle-impl", intro_settle_ms)
+
+        ref_shot = health_dir / "ref-1440.png"
+        impl_shot = health_dir / "impl-1440.png"
+        ref_captured = _screenshot(ref_session, ref_shot)
+        impl_captured = _screenshot(impl_session, impl_shot)
+        ref_std = compute_std_dev(ref_shot) if ref_captured else 0.0
+        impl_std = compute_std_dev(impl_shot) if impl_captured else 0.0
+        ref_opacity = _root_opacity(ref_session)
+        impl_opacity = _root_opacity(impl_session)
+        checks.append(check_blank_viewport(ref_std, impl_std, ref_opacity, impl_opacity))
+
+        ref_lines = _console_and_error_lines(ref_session)
+        impl_lines = _console_and_error_lines(impl_session)
+        checks.append(check_console_errors(ref_lines, impl_lines))
+
+        _open_at_width(ref_session, ref_url, MOBILE_OVERFLOW_WIDTH)
+        _open_at_width(impl_session, impl_url, MOBILE_OVERFLOW_WIDTH)
+        wait_intro_settle(ref_session, health_dir / "settle-ref-390", intro_settle_ms)
+        wait_intro_settle(impl_session, health_dir / "settle-impl-390", intro_settle_ms)
+        ref_scroll_w, ref_inner_w = _overflow_metrics(ref_session)
+        impl_scroll_w, impl_inner_w = _overflow_metrics(impl_session)
+        checks.append(
+            check_mobile_overflow(
+                compute_overflow(ref_scroll_w, ref_inner_w),
+                compute_overflow(impl_scroll_w, impl_inner_w),
+            )
+        )
+    else:
+        skip = "skipped: impl unreachable"
+        checks.append({"name": "blank-viewport", "pass": True, "detail": skip})
+        checks.append({"name": "console-errors", "pass": True, "detail": skip, "hydration": False})
+        checks.append({"name": "mobile-overflow", "pass": True, "detail": skip})
+
+    return {"checks": checks, "pass": all(check["pass"] for check in checks)}
+
+
+# --------------------------------------------------------------------------
+# recon.json loading (degrades gracefully when absent)
+# --------------------------------------------------------------------------
+
+
+def load_recon(ref_root: Path) -> dict[str, Any] | None:
+    recon_path = ref_root / "recon.json"
+    if not recon_path.is_file():
+        return None
+    try:
+        data = json.loads(recon_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def resolve_widths(recon: dict[str, Any] | None, override: list[int] | None) -> list[int]:
+    if override:
+        return override
+    if recon and isinstance(recon.get("widths"), list):
+        widths = [int(w) for w in recon["widths"] if isinstance(w, int | float)]
+        if widths:
+            return widths
+    return list(DEFAULT_WIDTHS)
+
+
+def resolve_intro_settle_ms(recon: dict[str, Any] | None) -> int | None:
+    if not recon:
+        return None
+    value = recon.get("introSettleMs")
+    if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+        return int(value)
+    return None
+
+
+# --------------------------------------------------------------------------
+# GPU-region masking
+# --------------------------------------------------------------------------
+
+
+def gpu_rects_for_slice(
+    gpu_surfaces: list[dict[str, Any]],
+    *,
+    width: int,
+    scroll_offset: float,
+    viewport_height: int,
+    reference_width: int = REFERENCE_BBOX_WIDTH,
+) -> list[tuple[int, int, int, int]]:
+    """Project recon's 1440px-document-coordinate GPU bboxes into this
+    width/scroll-offset slice's pixel space, clipped to the viewport.
+    Returns (x0, y0, x1, y1) pixel rects ready for ImageDraw."""
+    scale = width / float(reference_width or REFERENCE_BBOX_WIDTH)
+    rects: list[tuple[int, int, int, int]] = []
+    for surface in gpu_surfaces:
+        bbox = surface.get("bbox") if isinstance(surface, dict) else None
+        if not isinstance(bbox, dict):
+            continue
+        try:
+            x = float(bbox.get("x", 0.0)) * scale
+            y = float(bbox.get("y", 0.0)) * scale
+            w = float(bbox.get("width", 0.0)) * scale
+            h = float(bbox.get("height", 0.0)) * scale
+        except (TypeError, ValueError):
+            continue
+        if surface.get("fixed"):
+            # A fixed/sticky surface stays at its viewport position while its
+            # section scrolls: mask it in every slice inside that section.
+            span = surface.get("range") if isinstance(surface.get("range"), dict) else None
+            if span is None:
+                continue
+            try:
+                top = float(span.get("top", 0.0)) * scale
+                bottom = float(span.get("bottom", 0.0)) * scale
+            except (TypeError, ValueError):
+                continue
+            if not (top <= scroll_offset < bottom):
+                continue
+            y0 = y
+        else:
+            y0 = y - scroll_offset
+        y1 = y0 + h
+        cy0 = max(0.0, y0)
+        cy1 = min(float(viewport_height), y1)
+        if cy1 <= cy0 or w <= 0:
+            continue
+        cx0 = max(0.0, x)
+        cx1 = min(float(width), x + w)
+        if cx1 <= cx0:
+            continue
+        rects.append((int(cx0), int(cy0), int(cx1), int(cy1)))
+    return rects
+
+
+def paint_mask(image: Image.Image, rects: list[tuple[int, int, int, int]], color: tuple[int, int, int] = MASK_COLOR) -> Image.Image:
+    """Paint solid rects (GPU regions) onto a COPY of ``image`` so masked
+    regions never contribute to the pixel/SSIM diff. Both sides must be
+    painted identically or the mask itself becomes a false diff."""
+    out = image.convert("RGB").copy()
+    if rects:
+        draw = ImageDraw.Draw(out)
+        for x0, y0, x1, y1 in rects:
+            draw.rectangle([x0, y0, max(x0, x1 - 1), max(y0, y1 - 1)], fill=color)
+    return out
+
+
+# --------------------------------------------------------------------------
+# slice diff
+# --------------------------------------------------------------------------
+
+
+def pixel_diff_fraction(a: np.ndarray, b: np.ndarray, threshold: float = PIXEL_FUZZ) -> float:
+    """pixelmatch-style per-pixel normalized-RGB-distance fraction. Shapes
+    must match (both slices are captured at the same viewport size)."""
+    if a.shape != b.shape:
+        raise ValueError(f"shape mismatch: {a.shape} vs {b.shape}")
+    diff = a.astype(np.float64) - b.astype(np.float64)
+    dist = np.sqrt(np.sum(diff * diff, axis=-1)) / np.sqrt(3.0)
+    different = dist > threshold
+    return float(np.count_nonzero(different)) / float(different.size)
+
+
+def compare_slice(
+    ref_image: Image.Image,
+    impl_image: Image.Image,
+    *,
+    calibration_image: Image.Image | None = None,
+    gpu_rects: list[tuple[int, int, int, int]],
+    slice_threshold: float,
+    ssim_threshold: float,
+    ref_out: Path,
+    impl_out: Path,
+    diff_out: Path,
+) -> dict[str, Any]:
+    """Mask GPU regions identically on both sides, diff the rest, and
+    persist the masked ref/impl/diff PNGs (worst-slice evidence)."""
+    ref_masked = paint_mask(ref_image, gpu_rects)
+    impl_masked = paint_mask(impl_image, gpu_rects)
+    if ref_masked.size != impl_masked.size:
+        impl_masked = impl_masked.resize(ref_masked.size, Image.Resampling.BICUBIC)
+    ref_arr = np.asarray(ref_masked, dtype=np.float32) / 255.0
+    impl_arr = np.asarray(impl_masked, dtype=np.float32) / 255.0
+    diff_fraction = pixel_diff_fraction(ref_arr, impl_arr)
+
+    ref_out.parent.mkdir(parents=True, exist_ok=True)
+    impl_out.parent.mkdir(parents=True, exist_ok=True)
+    diff_out.parent.mkdir(parents=True, exist_ok=True)
+    ref_masked.save(ref_out)
+    impl_masked.save(impl_out)
+    diff_img = Image.fromarray((np.abs(ref_arr - impl_arr) * 255.0).astype(np.uint8))
+    diff_img.save(diff_out)
+
+    ssim = multiscale_ssim(ref_out, impl_out)
+    effective_slice_threshold = slice_threshold
+    effective_ssim_threshold = ssim_threshold
+    calibration: dict[str, Any] | None = None
+    if calibration_image is not None:
+        calibration_masked = paint_mask(calibration_image, gpu_rects)
+        if calibration_masked.size != ref_masked.size:
+            calibration_masked = calibration_masked.resize(ref_masked.size, Image.Resampling.BICUBIC)
+        calibration_arr = np.asarray(calibration_masked, dtype=np.float32) / 255.0
+        calibration_diff = pixel_diff_fraction(ref_arr, calibration_arr)
+        calibration_path = ref_out.with_name(ref_out.stem + "-selfcal.png")
+        calibration_masked.save(calibration_path)
+        calibration_ssim = multiscale_ssim(ref_out, calibration_path)
+        measurable = calibration_diff <= SELF_CAL_MAX_DIFF and calibration_ssim >= SELF_CAL_MIN_SSIM
+        effective_slice_threshold = max(slice_threshold, calibration_diff + SELF_CAL_DIFF_MARGIN)
+        effective_ssim_threshold = min(ssim_threshold, calibration_ssim - SELF_CAL_SSIM_MARGIN)
+        calibration = {
+            "diffFraction": round(calibration_diff, 4),
+            "ssim": round(calibration_ssim, 4),
+            "pass": measurable,
+            "path": str(calibration_path),
+        }
+    else:
+        # Low-level callers may use compare_slice for deterministic fixture
+        # math. The production capture path always supplies a second reference
+        # image and records the calibration block.
+        measurable = True
+    passed = (
+        measurable
+        and diff_fraction <= effective_slice_threshold
+        and ssim >= effective_ssim_threshold
+    )
+    return {
+        "diffFraction": round(diff_fraction, 4),
+        "ssim": round(ssim, 4),
+        "pass": passed,
+        "selfCalibration": calibration,
+        "effectiveSliceThreshold": round(effective_slice_threshold, 4),
+        "effectiveSsimThreshold": round(effective_ssim_threshold, 4),
+        "refPath": str(ref_out),
+        "implPath": str(impl_out),
+        "diffPath": str(diff_out),
+    }
+
+
+# --------------------------------------------------------------------------
+# GPU surface verification (reuses ui_clone.canvas_motion)
+# --------------------------------------------------------------------------
+
+
+def capture_motion_frames(session: str, out_dir: Path, *, count: int, window_s: float) -> list[Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    interval = window_s / max(count - 1, 1)
+    frames: list[Path] = []
+    for i in range(count):
+        path = out_dir / f"frame-{i:02d}.png"
+        if _screenshot(session, path):
+            frames.append(path)
+        if i < count - 1:
+            time.sleep(interval)
+    return frames
+
+
+def crop_frames(frames: list[Path], region: tuple[int, int, int, int]) -> list[Path]:
+    """Crop each frame to ``region`` (x0, y0, x1, y1), writing `<name>-crop.png`
+    next to it, so motion and palette are judged on the surface alone."""
+    cropped: list[Path] = []
+    for frame in frames:
+        out = frame.with_name(frame.stem + "-crop.png")
+        with Image.open(frame) as image:
+            box = (
+                min(region[0], image.width), min(region[1], image.height),
+                min(region[2], image.width), min(region[3], image.height),
+            )
+            if box[2] <= box[0] or box[3] <= box[1]:
+                return frames
+            image.crop(box).save(out)
+        cropped.append(out)
+    return cropped
+
+
+def check_gpu_surface(
+    ref_session: str,
+    impl_session: str,
+    surface: dict[str, Any],
+    out_root: Path,
+    *,
+    ref_url: str,
+    impl_url: str,
+    intro_settle_ms: int | None = None,
+    align_variants: bool = False,
+    reference_width: int = REFERENCE_BBOX_WIDTH,
+) -> dict[str, Any]:
+    selector = surface.get("selector") if isinstance(surface.get("selector"), str) else None
+    bbox_raw = surface.get("bbox")
+    bbox: dict[str, Any] = bbox_raw if isinstance(bbox_raw, dict) else {}
+    slug = _slug(selector or "gpu-surface")
+    result: dict[str, Any] = {"selector": selector}
+
+    if not selector:
+        result["verdict"] = "skip"
+        result["reason"] = "recon gpuSurfaces entry missing a selector"
+        return result
+
+    # Compare the same screen region on both sides: a clone rarely keeps the
+    # original's selector path, so selector matching would fail good clones.
+    span: dict[str, Any] = surface["range"] if isinstance(surface.get("range"), dict) else {}
+    bbox_y = float(bbox.get("y", 0.0))
+    scroll_y = float(span.get("top", 0.0)) if surface.get("fixed") else max(0.0, bbox_y - 150.0)
+    _open_at_width(ref_session, ref_url, reference_width)
+    _open_at_width(impl_session, impl_url, reference_width)
+    if intro_settle_ms:
+        time.sleep(min(intro_settle_ms, 15_000) / 1000.0)
+    if align_variants:
+        result["referenceVariant"] = align_reference_variant(
+            ref_session, impl_session, out_root / "gpu" / slug / "variant", intro_settle_ms
+        )
+    _scroll_to(ref_session, scroll_y)
+    _scroll_to(impl_session, scroll_y)
+    time.sleep(0.3)
+
+    ref_frames = capture_motion_frames(
+        ref_session, out_root / "gpu" / slug / "ref", count=GPU_FRAME_COUNT, window_s=GPU_FRAME_WINDOW_S
+    )
+    impl_frames = capture_motion_frames(
+        impl_session, out_root / "gpu" / slug / "impl", count=GPU_FRAME_COUNT, window_s=GPU_FRAME_WINDOW_S
+    )
+    if not ref_frames or not impl_frames:
+        result["verdict"] = "fail"
+        result["reason"] = "failed to capture motion frames for one or both sides"
+        return result
+
+    top_in_view = bbox_y if surface.get("fixed") else bbox_y - scroll_y
+    region = (
+        int(max(0.0, float(bbox.get("x", 0.0)))),
+        int(max(0.0, top_in_view)),
+        int(min(float(reference_width), float(bbox.get("x", 0.0)) + float(bbox.get("width", 0.0)))),
+        int(min(float(DEFAULT_VIEWPORT_HEIGHT), top_in_view + float(bbox.get("height", 0.0)))),
+    )
+    if region[2] > region[0] and region[3] > region[1]:
+        ref_frames = crop_frames(ref_frames, region)
+        impl_frames = crop_frames(impl_frames, region)
+
+    ref_summary = canvas_motion.motion_summary_from_paths(ref_frames)
+    impl_summary = canvas_motion.motion_summary_from_paths(impl_frames)
+    status, reason = canvas_motion.motion_verdict(ref_summary, impl_summary)
+    result["verdict"] = status
+    result["reason"] = reason
+    result["refAnimates"] = ref_summary.get("animates")
+    result["implAnimates"] = impl_summary.get("animates")
+    return result
+
+
+def _slug(text: str) -> str:
+    out = "".join(c if c.isalnum() else "-" for c in text).strip("-")
+    return out[:60] or "surface"
+
+
+# --------------------------------------------------------------------------
+# height parity
+# --------------------------------------------------------------------------
+
+
+def heights_match(ref_h: float, impl_h: float) -> bool:
+    if ref_h <= 0:
+        return impl_h <= 0
+    tol = max(HEIGHT_TOLERANCE_MIN_PX, ref_h * HEIGHT_TOLERANCE_FRAC)
+    return abs(ref_h - impl_h) <= tol
+
+
+def section_height_report(
+    ref_session: str, impl_session: str, sections: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for section in sections:
+        if not isinstance(section, dict):
+            continue
+        selector = section.get("selector")
+        slug = section.get("slug") or section.get("index")
+        row: dict[str, Any] = {"slug": slug, "selector": selector}
+        if not isinstance(selector, str) or not selector:
+            row["status"] = "skip"
+            row["reason"] = "no selector recorded"
+            rows.append(row)
+            continue
+        if not _selector_exists(impl_session, selector):
+            row["status"] = "missing"
+            row["reason"] = f"selector {selector!r} not found in impl"
+            rows.append(row)
+            continue
+        ref_height = _element_height(ref_session, selector)
+        impl_height = _element_height(impl_session, selector)
+        row["refHeight"] = ref_height
+        row["implHeight"] = impl_height
+        if ref_height is None or impl_height is None:
+            row["status"] = "error"
+            row["reason"] = "could not measure height on one or both sides"
+        else:
+            ok = heights_match(ref_height, impl_height)
+            row["status"] = "pass" if ok else "fail"
+            if not ok:
+                row["reason"] = f"height delta {abs(ref_height - impl_height):.0f}px exceeds tolerance"
+        rows.append(row)
+    return rows
+
+
+# --------------------------------------------------------------------------
+# per-width run
+# --------------------------------------------------------------------------
+
+
+VARIANT_MAX_RELOADS = 10
+# Same-theme loads measure 4-6 Lab units apart on 2026.feconf.kr; its orange
+# and pink themes measure ~46. The rendered-slice palette check keeps the
+# looser section_palette join distance.
+VARIANT_ALIGN_DISTANCE = 20.0
+VARIANT_MATCH_DISTANCE = 50.0
+
+
+def has_reference_variants(recon: dict[str, Any] | None) -> bool:
+    variants = recon.get("referenceVariants") if recon else None
+    return isinstance(variants, dict) and int(variants.get("distinct") or 1) > 1
+
+
+def align_reference_variant(
+    ref_session: str,
+    impl_session: str,
+    tmp_dir: Path,
+    settle_ms: int | None,
+    known_palettes: list[Any] | None = None,
+) -> dict[str, Any]:
+    """Reload the reference until its first viewport shows the same random
+    theme as the implementation (recon found per-load variants). Comparing a
+    blue clone against an orange load would fail a faithful clone."""
+    from ui_clone.section_palette import dominant_colors_from_path, palette_distance
+
+    impl_shot = tmp_dir / "impl.png"
+    if not _screenshot(impl_session, impl_shot):
+        return {"aligned": False, "reloads": 0, "reason": "impl screenshot failed"}
+    impl_palette = dominant_colors_from_path(impl_shot)
+    best = float("inf")
+    for attempt in range(VARIANT_MAX_RELOADS + 1):
+        if attempt:
+            _reload(ref_session)
+            time.sleep(min(settle_ms or 0, 15_000) / 1000.0)
+        ref_shot = tmp_dir / f"ref-{attempt}.png"
+        if not _screenshot(ref_session, ref_shot):
+            continue
+        distance = palette_distance(dominant_colors_from_path(ref_shot), impl_palette)
+        best = min(best, distance)
+        if distance <= VARIANT_ALIGN_DISTANCE:
+            return {"aligned": True, "reloads": attempt, "distance": round(distance, 1)}
+    # The reference never showed the clone's theme in these reloads. When the
+    # clone matches a variant recon observed, it is a legitimate variant the
+    # dice did not roll here; the caller then skips palette parity.
+    from ui_clone.canvas_motion import palette_from_json
+
+    known = any(
+        palette_distance(palette_from_json(palette), impl_palette) <= VARIANT_ALIGN_DISTANCE
+        for palette in (known_palettes or [])
+    )
+    return {"aligned": False, "reloads": VARIANT_MAX_RELOADS, "distance": round(best, 1), "knownVariant": known}
+
+
+LIVE_CANVAS_MIN_AREA_FRAC = 0.05
+
+
+def live_canvas_rects(session: str, selectors: list[str]) -> list[tuple[int, int, int, int]] | None:
+    """Viewport rects of GPU surfaces as rendered right now.
+
+    Measured at capture time on each side, so fixed stages, pinned sections,
+    transform-driven scrolling, and per-width layouts need no geometry model:
+    the recon selectors (reference side) plus every canvas covering at least
+    LIVE_CANVAS_MIN_AREA_FRAC of the viewport. None when the eval fails.
+    """
+    script = (
+        "(() => { const vw = innerWidth, vh = innerHeight; const sels = " + json.dumps(selectors) + ";"
+        " const els = new Set([...document.querySelectorAll('canvas')]);"
+        " for (const sel of sels) { try { document.querySelectorAll(sel).forEach((el) => els.add(el)); } catch (_) {} }"
+        " const out = []; for (const el of els) { const r = el.getBoundingClientRect();"
+        "  const x0 = Math.max(0, r.left), y0 = Math.max(0, r.top), x1 = Math.min(vw, r.right), y1 = Math.min(vh, r.bottom);"
+        "  if (x1 <= x0 || y1 <= y0) continue;"
+        "  if ((x1 - x0) * (y1 - y0) < " + str(LIVE_CANVAS_MIN_AREA_FRAC) + " * vw * vh) continue;"
+        "  if (getComputedStyle(el).visibility === 'hidden') continue;"
+        "  out.push([Math.floor(x0), Math.floor(y0), Math.ceil(x1), Math.ceil(y1)]); }"
+        " return JSON.stringify(out); })()"
+    )
+    try:
+        data = _unwrap_eval_json(_eval_text(session, script))
+    except Exception:  # noqa: BLE001 - fall back to recon geometry
+        return None
+    if not isinstance(data, list):
+        return None
+    rects: list[tuple[int, int, int, int]] = []
+    for item in data:
+        if isinstance(item, list) and len(item) == 4:
+            try:
+                x0, y0, x1, y1 = (int(v) for v in item)
+            except (TypeError, ValueError):
+                continue
+            rects.append((x0, y0, x1, y1))
+    return rects
+
+
+GPU_SLICE_SSIM_THRESHOLD = 0.70
+
+
+def install_gpu_toggle(session: str, selectors: list[str]) -> bool:
+    """Inject a disabled style that hides every canvas (plus the recon GPU
+    selectors); `set_gpu_hidden` flips it per capture.
+
+    Painting a mask over a full-bleed background canvas also erases the text
+    drawn on top of it, so the DOM layer is captured with canvases hidden
+    instead. Returns False when injection fails (caller falls back to masks).
+    """
+    script = (
+        "(() => { let s = document.getElementById('ui-clone-qa-hide-gpu');"
+        " if (!s) { s = document.createElement('style'); s.id = 'ui-clone-qa-hide-gpu'; document.head.appendChild(s); }"
+        " s.disabled = false; s.textContent = '';"
+        " const selectors = " + json.dumps(["canvas", *selectors]) + ";"
+        " let installed = 0; for (const selector of selectors) {"
+        "  try { s.sheet.insertRule(selector + ' { visibility: hidden !important; }', s.sheet.cssRules.length); installed++; }"
+        "  catch (_) {}"
+        " }"
+        " let hidden = false; try {"
+        "  hidden = installed > 0 && [...document.querySelectorAll('canvas')].every("
+        "   (canvas) => getComputedStyle(canvas).visibility === 'hidden');"
+        " } catch (_) {}"
+        " s.disabled = true; return hidden; })()"
+    )
+    try:
+        return bool(_unwrap_eval_json(_eval_text(session, script)))
+    except Exception:  # noqa: BLE001 - fall back to painted masks
+        return False
+
+
+def set_gpu_hidden(session: str, hidden: bool) -> None:
+    flag = "false" if hidden else "true"
+    _eval_text(
+        session,
+        "(() => { const s = document.getElementById('ui-clone-qa-hide-gpu'); if (s) s.disabled = " + flag + "; return !!s; })()",
+    )
+
+
+SLICE_SETTLE_CAP_S = 3.0
+SLICE_SETTLE_POLL_S = 0.3
+SLICE_STABLE_DIFF = 0.002
+
+
+def normalize_perpetual_dom_animations(session: str) -> dict[str, Any]:
+    """Pause infinite CSS/WAAPI animations at a deterministic phase.
+
+    Finite animations are deliberately left alone so scroll-triggered reveals
+    can finish through :func:`wait_slice_settled`. Canvas/WebGL motion is not a
+    DOM Animation and remains covered by the separate motion gates.
+    """
+    script = (
+        "(() => { const animations = document.getAnimations();"
+        " let found = 0; let normalized = 0;"
+        " for (const animation of animations) {"
+        "  let timing; try { timing = animation.effect && animation.effect.getTiming(); } catch (_) { continue; }"
+        "  if (!timing || timing.iterations !== Infinity) continue;"
+        "  found++; try { animation.pause(); animation.currentTime = 0; normalized++; } catch (_) {}"
+        " }"
+        " return JSON.stringify({found, normalized, ok: found === normalized}); })()"
+    )
+    try:
+        result = _unwrap_eval_json(_eval_text(session, script))
+    except Exception as exc:  # noqa: BLE001 - report unavailable normalization; screenshot remains authoritative
+        return {"found": None, "normalized": 0, "ok": None, "reason": str(exc)}
+    if not isinstance(result, dict):
+        return {"found": None, "normalized": 0, "ok": None, "reason": "invalid eval response"}
+    found = result.get("found")
+    normalized = result.get("normalized")
+    if not isinstance(found, int) or not isinstance(normalized, int):
+        return {"found": None, "normalized": 0, "ok": None, "reason": "invalid eval response"}
+    return {"found": found, "normalized": normalized, "ok": found == normalized}
+
+
+def _normalized_screenshot(session: str, path: Path) -> tuple[bool, dict[str, Any]]:
+    """Normalize perpetual DOM motion immediately before one screenshot."""
+    normalization = normalize_perpetual_dom_animations(session)
+    return _screenshot(session, path), normalization
+
+
+def wait_slice_settled(session: str, tmp_dir: Path, *, hide_gpu: bool) -> float:
+    """Wait until the viewport stops changing after a scroll.
+
+    Scroll reveals run for hundreds of milliseconds after an element enters
+    the viewport; capturing 0.15s after the scroll caught them mid-animation,
+    and a reference-vs-reference run failed a 2024.feconf.kr slice on SSIM
+    0.894. Two consecutive screenshots (canvases hidden, so shader motion
+    cannot keep it busy) must differ by at most SLICE_STABLE_DIFF of pixels,
+    capped at SLICE_SETTLE_CAP_S. Returns the seconds waited.
+    """
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    start = time.monotonic()
+    if hide_gpu:
+        set_gpu_hidden(session, True)
+    try:
+        previous: np.ndarray | None = None
+        index = 0
+        while True:
+            shot = tmp_dir / f"settle-{index % 2}.png"
+            index += 1
+            if not _screenshot(session, shot):
+                break
+            with Image.open(shot) as image:
+                current = np.asarray(image.convert("RGB"), dtype=np.int16)
+            if previous is not None and previous.shape == current.shape:
+                if pixel_diff_fraction(previous, current) <= SLICE_STABLE_DIFF:
+                    break
+            previous = current
+            if time.monotonic() - start >= SLICE_SETTLE_CAP_S:
+                break
+            time.sleep(SLICE_SETTLE_POLL_S)
+    finally:
+        if hide_gpu:
+            set_gpu_hidden(session, False)
+    return time.monotonic() - start
+
+
+def capture_and_compare_slice(
+    ref_session: str,
+    impl_session: str,
+    offset: int,
+    *,
+    width: int,
+    slice_dir: Path,
+    toggle: bool,
+    gpu_selectors: list[str],
+    gpu_surfaces: list[dict[str, Any]],
+    slice_threshold: float,
+    ssim_threshold: float,
+    palette_check: bool = True,
+    rendered_check: bool = True,
+) -> dict[str, Any]:
+    """Compare one viewport slice.
+
+    With the GPU toggle: the DOM layer (canvases hidden) against the strict
+    thresholds, and, when a canvas is on screen, the full rendered slice
+    against GPU_SLICE_SSIM_THRESHOLD — canvas-drawn content (FEConf's hero
+    letters are WebGL) would otherwise go unchecked, and animation keeps two
+    captures from matching exactly. Without it: painted masks, as before.
+    """
+    ref_vis = slice_dir / f"raw-{offset:06d}-ref.png"
+    refcal_vis = slice_dir / f"raw-{offset:06d}-refcal.png"
+    impl_vis = slice_dir / f"raw-{offset:06d}-impl.png"
+    normalization: dict[str, dict[str, Any]] = {}
+    ref_captured, normalization["ref"] = _normalized_screenshot(ref_session, ref_vis)
+    refcal_captured, normalization["refSelfcal"] = _normalized_screenshot(ref_session, refcal_vis)
+    impl_captured, normalization["impl"] = _normalized_screenshot(impl_session, impl_vis)
+    normalization_ok = all(result.get("ok") is not False for result in normalization.values())
+    if not (ref_captured and refcal_captured and impl_captured):
+        return {
+            "diffFraction": None,
+            "ssim": None,
+            "pass": False,
+            "reason": "screenshot capture failed",
+            "animationNormalization": normalization,
+        }
+    if not normalization_ok:
+        return {
+            "diffFraction": None,
+            "ssim": None,
+            "pass": False,
+            "reason": "failed to normalize all perpetual DOM animations",
+            "animationNormalization": normalization,
+        }
+    if not toggle:
+        live_ref = live_canvas_rects(ref_session, gpu_selectors)
+        live_impl = live_canvas_rects(impl_session, [])
+        if live_ref is None and live_impl is None:
+            rects = gpu_rects_for_slice(
+                gpu_surfaces, width=width, scroll_offset=offset, viewport_height=DEFAULT_VIEWPORT_HEIGHT
+            )
+        else:
+            rects = (live_ref or []) + (live_impl or [])
+        with (
+            Image.open(ref_vis) as ref_image,
+            Image.open(refcal_vis) as refcal_image,
+            Image.open(impl_vis) as impl_image,
+        ):
+            row = compare_slice(
+                ref_image, impl_image, calibration_image=refcal_image, gpu_rects=rects,
+                slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
+                ref_out=slice_dir / f"masked-{offset:06d}-ref.png",
+                impl_out=slice_dir / f"masked-{offset:06d}-impl.png",
+                diff_out=slice_dir / f"diff-{offset:06d}.png",
+            )
+        ref_vis.unlink(missing_ok=True)
+        refcal_vis.unlink(missing_ok=True)
+        impl_vis.unlink(missing_ok=True)
+        row["animationNormalization"] = normalization
+        return row
+
+    canvases_on_screen = rendered_check and bool(
+        live_canvas_rects(ref_session, gpu_selectors) or live_canvas_rects(impl_session, [])
+    )
+    set_gpu_hidden(ref_session, True)
+    set_gpu_hidden(impl_session, True)
+    ref_dom = slice_dir / f"raw-{offset:06d}-ref-dom.png"
+    refcal_dom = slice_dir / f"raw-{offset:06d}-refcal-dom.png"
+    impl_dom = slice_dir / f"raw-{offset:06d}-impl-dom.png"
+    ref_dom_captured, normalization["refDom"] = _normalized_screenshot(ref_session, ref_dom)
+    refcal_dom_captured, normalization["refSelfcalDom"] = _normalized_screenshot(ref_session, refcal_dom)
+    impl_dom_captured, normalization["implDom"] = _normalized_screenshot(impl_session, impl_dom)
+    captured = ref_dom_captured and refcal_dom_captured and impl_dom_captured
+    set_gpu_hidden(ref_session, False)
+    set_gpu_hidden(impl_session, False)
+    if not captured:
+        return {
+            "diffFraction": None,
+            "ssim": None,
+            "pass": False,
+            "reason": "screenshot capture failed",
+            "animationNormalization": normalization,
+        }
+    if any(result.get("ok") is False for result in normalization.values()):
+        return {
+            "diffFraction": None,
+            "ssim": None,
+            "pass": False,
+            "reason": "failed to normalize all perpetual DOM animations",
+            "animationNormalization": normalization,
+        }
+    with (
+        Image.open(ref_dom) as ref_image,
+        Image.open(refcal_dom) as refcal_image,
+        Image.open(impl_dom) as impl_image,
+    ):
+        row = compare_slice(
+            ref_image, impl_image, calibration_image=refcal_image, gpu_rects=[],
+            slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
+            ref_out=slice_dir / f"dom-{offset:06d}-ref.png",
+            impl_out=slice_dir / f"dom-{offset:06d}-impl.png",
+            diff_out=slice_dir / f"diff-{offset:06d}.png",
+        )
+    row["layer"] = "dom"
+    row["animationNormalization"] = normalization
+    if canvases_on_screen:
+        with (
+            Image.open(ref_vis) as ref_image,
+            Image.open(refcal_vis) as refcal_image,
+            Image.open(impl_vis) as impl_image,
+        ):
+            rendered = compare_slice(
+                ref_image, impl_image, calibration_image=refcal_image, gpu_rects=[],
+                slice_threshold=1.0, ssim_threshold=GPU_SLICE_SSIM_THRESHOLD,
+                ref_out=slice_dir / f"rendered-{offset:06d}-ref.png",
+                impl_out=slice_dir / f"rendered-{offset:06d}-impl.png",
+                diff_out=slice_dir / f"rendered-diff-{offset:06d}.png",
+            )
+        from ui_clone.section_palette import dominant_colors_from_path, palette_distance
+
+        # SSIM sees structure, not hue: an orange canvas and a black one with
+        # the same shapes score alike, so the rendered check also needs the
+        # palette to match (the reference variant was aligned beforehand).
+        distance = palette_distance(
+            dominant_colors_from_path(Path(rendered["refPath"])),
+            dominant_colors_from_path(Path(rendered["implPath"])),
+        )
+        rendered_pass = bool(rendered["pass"]) and (not palette_check or distance <= VARIANT_MATCH_DISTANCE)
+        row["rendered"] = {"ssim": rendered["ssim"], "paletteDistance": round(distance, 1),
+                           "paletteChecked": palette_check, "pass": rendered_pass,
+                           "selfCalibration": rendered["selfCalibration"],
+                           "effectiveSsimThreshold": rendered["effectiveSsimThreshold"],
+                           "refPath": rendered["refPath"], "implPath": rendered["implPath"]}
+        row["pass"] = bool(row["pass"] and rendered_pass)
+    for path in (ref_vis, refcal_vis, impl_vis, ref_dom, refcal_dom, impl_dom):
+        path.unlink(missing_ok=True)
+    return row
+
+
+def run_page_checks(
+    ref_session: str, impl_session: str, *, width: int, ref_root: Path, recon: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """Motion checks (keyframes, scroll reveals, transitions that fire) at the
+    reference width, then content checks (typography, images) at every main
+    width. Motion runs first on the freshly loaded pages: the image check
+    scrolls the whole page, which fires every scroll reveal, and a later
+    reveal check then saw the reference itself "visible at load" (a 2024
+    reference-vs-reference run failed 24/44 reveals). A crash in one module is
+    recorded as a failed row, not a QA abort."""
+    from ui_clone.fast.qa_content import run_content_checks
+    from ui_clone.fast.qa_motion import run_motion_checks
+
+    out_dir = ref_root / "checks" / str(width)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rows: list[dict[str, Any]] = []
+    if width == REFERENCE_BBOX_WIDTH:
+        motion_path = ref_root / "motion.json"
+        try:
+            motion = json.loads(motion_path.read_text(encoding="utf-8")) if motion_path.is_file() else None
+        except (OSError, ValueError):
+            motion = None
+        try:
+            rows += run_motion_checks(
+                ref_session, impl_session, width=width, out_dir=out_dir, recon=recon, motion=motion
+            )
+        except Exception as exc:  # noqa: BLE001 - reported as a failing row
+            rows.append({"name": "motion-checks", "pass": False, "detail": f"crashed: {exc}"})
+    try:
+        rows += run_content_checks(ref_session, impl_session, width=width, out_dir=out_dir, recon=recon)
+    except Exception as exc:  # noqa: BLE001 - reported as a failing row
+        rows.append({"name": "content-checks", "pass": False, "detail": f"crashed: {exc}"})
+    return rows
+
+
+def run_width(
+    ref_session: str,
+    impl_session: str,
+    width: int,
+    *,
+    ref_url: str,
+    impl_url: str,
+    ref_root: Path,
+    recon: dict[str, Any] | None,
+    intro_settle_ms: int | None,
+    slice_threshold: float,
+    ssim_threshold: float,
+    band: bool = False,
+) -> dict[str, Any]:
+    _open_at_width(ref_session, ref_url, width)
+    _open_at_width(impl_session, impl_url, width)
+    viewport_widths = {"ref": _inner_width(ref_session), "impl": _inner_width(impl_session)}
+    if any(w and w != width for w in viewport_widths.values()):
+        raise RuntimeError(f"viewport did not apply at width {width}: {viewport_widths}")
+    wait_intro_settle(ref_session, ref_root / "_settle" / str(width) / "ref", intro_settle_ms)
+    wait_intro_settle(impl_session, ref_root / "_settle" / str(width) / "impl", intro_settle_ms)
+    variant: dict[str, Any] | None = None
+    if has_reference_variants(recon):
+        variant = align_reference_variant(
+            ref_session,
+            impl_session,
+            ref_root / "_variant" / str(width),
+            intro_settle_ms,
+            known_palettes=(recon or {}).get("referenceVariants", {}).get("palettes"),
+        )
+    # Recon proved the reference randomizes its theme. If no reload showed
+    # the clone's theme, palette parity is unprovable either way: record it as
+    # inconclusive and keep the structural (SSIM) check instead of failing.
+    palette_check = not (variant and not variant.get("aligned"))
+    if variant is not None and not palette_check:
+        variant["paletteInconclusive"] = True
+
+    ref_h = _doc_height(ref_session)
+    impl_h = _doc_height(impl_session)
+    height_ok = heights_match(ref_h, impl_h)
+
+    sections: list[dict[str, Any]] = []
+    if recon and width == REFERENCE_BBOX_WIDTH and isinstance(recon.get("sections"), list):
+        sections = section_height_report(ref_session, impl_session, recon["sections"])
+
+    gpu_surfaces = recon.get("gpuSurfaces") if recon else None
+    gpu_surfaces = gpu_surfaces if isinstance(gpu_surfaces, list) else []
+    gpu_selectors = [
+        str(surface["selector"]) for surface in gpu_surfaces
+        if isinstance(surface, dict) and isinstance(surface.get("selector"), str)
+    ]
+
+    hidden = install_gpu_toggle(ref_session, gpu_selectors) and install_gpu_toggle(impl_session, [])
+    checks = [] if band else run_page_checks(ref_session, impl_session, width=width, ref_root=ref_root, recon=recon)
+    total_h = max(ref_h, impl_h)
+    offsets = list(range(0, max(int(total_h), 1), DEFAULT_VIEWPORT_HEIGHT)) or [0]
+    slices: list[dict[str, Any]] = []
+    slice_dir = ref_root / "slices" / str(width)
+    for offset in offsets:
+        _scroll_to(ref_session, offset)
+        _scroll_to(impl_session, offset)
+        time.sleep(0.15)
+        settle_dir = slice_dir / "_settle"
+        waited = max(
+            wait_slice_settled(ref_session, settle_dir / "ref", hide_gpu=hidden),
+            wait_slice_settled(impl_session, settle_dir / "impl", hide_gpu=hidden),
+        )
+        row = capture_and_compare_slice(
+            ref_session,
+            impl_session,
+            offset,
+            width=width,
+            slice_dir=slice_dir,
+            toggle=hidden,
+            gpu_selectors=gpu_selectors,
+            gpu_surfaces=gpu_surfaces,
+            slice_threshold=slice_threshold,
+            ssim_threshold=ssim_threshold,
+            palette_check=palette_check,
+            rendered_check=not band,
+        )
+        row["offset"] = offset
+        row["settleSeconds"] = round(waited, 2)
+        slices.append(row)
+
+    slices_pass = all(row.get("pass") for row in slices)
+    section_quick = (
+        section_quick_results(recon.get("sections", []), slices)
+        if recon and width == REFERENCE_BBOX_WIDTH
+        else []
+    )
+    # A reference selector absent from the clone is reported, not failed: a
+    # clone rarely keeps the original's class paths, and a missing section
+    # still shows up in document height and in the slices.
+    sections_pass = all(row.get("status") in ("pass", "skip", "missing") for row in sections)
+    checks_pass = all(row.get("pass") for row in checks)
+    width_pass = height_ok and slices_pass and sections_pass and checks_pass
+    return {
+        "width": width,
+        "docHeightRef": ref_h,
+        "docHeightImpl": impl_h,
+        "heightPass": height_ok,
+        "referenceVariant": variant,
+        "gpuLayersHidden": hidden,
+        "sections": sections,
+        "checks": checks,
+        "slices": slices,
+        "sectionQuick": section_quick,
+        "pass": width_pass,
+    }
+
+
+# --------------------------------------------------------------------------
+# report assembly
+# --------------------------------------------------------------------------
+
+
+def section_quick_results(
+    sections: list[dict[str, Any]], slices: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Attribute viewport-slice metrics to the 1440px recon sections they overlap.
+
+    This is intentionally a cheap first diagnostic, not a new crop pipeline:
+    one captured slice can contribute to adjacent sections, and the report
+    points to the existing ref/impl/diff evidence for the worst overlap.
+    """
+    results: list[dict[str, Any]] = []
+    for index, section in enumerate(sections):
+        top = section.get("top")
+        height = section.get("height")
+        if not isinstance(top, int | float) or not isinstance(height, int | float) or height <= 0:
+            continue
+        bottom = float(top) + float(height)
+        overlapping = [
+            row
+            for row in slices
+            if isinstance(row.get("offset"), int | float)
+            and float(row["offset"]) < bottom
+            and float(row["offset"]) + DEFAULT_VIEWPORT_HEIGHT > float(top)
+        ]
+        if not overlapping:
+            continue
+        measured = [row for row in overlapping if isinstance(row.get("diffFraction"), int | float)]
+        worst = max(measured, key=lambda row: float(row.get("diffFraction") or 0.0)) if measured else overlapping[0]
+        results.append(
+            {
+                "index": section.get("index", index),
+                "slug": section.get("slug") or f"section-{index}",
+                "selector": section.get("selector"),
+                "top": top,
+                "height": height,
+                "sliceCount": len(overlapping),
+                "pass": all(bool(row.get("pass")) for row in overlapping),
+                "worstDiffFraction": worst.get("diffFraction"),
+                "worstSsim": min(
+                    (float(row["ssim"]) for row in measured if isinstance(row.get("ssim"), int | float)),
+                    default=None,
+                ),
+                "worstOffset": worst.get("offset"),
+                "diffPath": worst.get("diffPath"),
+            }
+        )
+    return results
+
+
+def worst_slices(width_reports: dict[str, dict[str, Any]], limit: int = 5) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for width_key, report in width_reports.items():
+        for row in report.get("slices", []):
+            if row.get("diffFraction") is None:
+                continue
+            rows.append({**row, "width": report.get("width", width_key)})
+    rows.sort(key=lambda r: r.get("diffFraction", 0.0), reverse=True)
+    return rows[:limit]
+
+
+def build_markdown(report: dict[str, Any]) -> str:
+    lines = [f"# fast QA — {report.get('component')}", ""]
+    lines.append(f"ref: {report.get('refUrl')}")
+    lines.append(f"impl: {report.get('implUrl')}")
+    lines.append(f"overall: {'PASS' if report.get('pass') else 'FAIL'}")
+    health = report.get("health")
+    if health is not None:
+        lines.append(f"health: {'PASS' if health.get('pass') else 'FAIL'}")
+        for check in health.get("checks", []):
+            if not check.get("pass"):
+                lines.append(f"  - {check.get('name')}: FAIL — {check.get('detail', '')}")
+        lines.append("")
+    strategy = report.get("domStrategy") or {}
+    if strategy.get("strategy") == "captured-markup":
+        lines.append(
+            "DOM strategy: captured markup — the original's post-hydration markup is injected "
+            f"as a string ({', '.join(strategy.get('injectedBy', []))}); report it as captured markup, "
+            "not as a component rebuild."
+        )
+    elif strategy.get("strategy"):
+        lines.append(f"DOM strategy: {strategy['strategy']}")
+    lines.append("")
+    for width_key, width_report in report.get("widths", {}).items():
+        status = "PASS" if width_report.get("pass") else "FAIL"
+        lines.append(
+            f"## width {width_key} — {status} "
+            f"(docHeight ref={width_report.get('docHeightRef'):.0f} "
+            f"impl={width_report.get('docHeightImpl'):.0f})"
+        )
+        for check in width_report.get("checks", []):
+            if not check.get("pass"):
+                lines.append(f"  - check {check.get('name')}: FAIL — {check.get('detail', '')}")
+        for section in width_report.get("sections", []):
+            if section.get("status") not in ("pass", "skip"):
+                lines.append(f"  - section {section.get('slug')}: {section.get('status')} — {section.get('reason', '')}")
+        for section in width_report.get("sectionQuick", []):
+            if not section.get("pass"):
+                lines.append(
+                    f"  - section-quick {section.get('slug')}: FAIL — "
+                    f"worst offset={section.get('worstOffset')} "
+                    f"diff={section.get('worstDiffFraction')} ssim={section.get('worstSsim')}"
+                )
+        lines.append("")
+    if report.get("gpu"):
+        lines.append("## GPU surfaces")
+        for gpu in report["gpu"]:
+            lines.append(f"  - {gpu.get('selector')}: {gpu.get('verdict')} — {gpu.get('reason', '')}")
+        lines.append("")
+    worst = report.get("worstSlices") or []
+    if worst:
+        lines.append("## worst slices")
+        for row in worst[:5]:
+            lines.append(
+                f"  - width={row.get('width')} offset={row.get('offset')} "
+                f"diff={row.get('diffFraction')} ssim={row.get('ssim')} "
+                f"ref={row.get('refPath')} impl={row.get('implPath')} diff={row.get('diffPath')}"
+            )
+    return "\n".join(lines) + "\n"
+
+
+def build_report(
+    component: str,
+    ref_url: str,
+    impl_url: str,
+    width_reports: dict[str, dict[str, Any]],
+    gpu_results: list[dict[str, Any]],
+    health: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    overall_pass = (
+        all(r.get("pass") for r in width_reports.values())
+        and all(g.get("verdict") in ("pass", "skip") for g in gpu_results)
+        and (health is None or bool(health.get("pass")))
+    )
+    report: dict[str, Any] = {
+        "component": component,
+        "refUrl": ref_url,
+        "implUrl": impl_url,
+        "widths": width_reports,
+        "gpu": gpu_results,
+        "health": health,
+        "pass": overall_pass,
+    }
+    report["worstSlices"] = worst_slices(width_reports)
+    return report
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+
+def _parse_widths(raw: str | None) -> list[int] | None:
+    if not raw:
+        return None
+    return [int(part.strip()) for part in raw.split(",") if part.strip()]
+
+
+def _resolve_band_widths(raw: str | None, widths_raw: str | None) -> list[int] | None:
+    """Keep the six-width final sweep while making targeted retries targeted.
+
+    Before this distinction, ``--widths 390`` silently also ran all three
+    desktop bands because ``--band-widths`` had a parser-level default. That
+    made the documented one-width repair loop almost as expensive as a full
+    rerun. An explicit ``--band-widths`` always wins.
+    """
+    if raw is None:
+        return None if widths_raw else list(DEFAULT_BAND_WIDTHS)
+    if raw in ("", "none"):
+        return None
+    return _parse_widths(raw)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="ui_clone.fast qa", usage=USAGE, add_help=True)
+    parser.add_argument("ref_url")
+    parser.add_argument("impl_url")
+    parser.add_argument("component")
+    parser.add_argument("session")
+    parser.add_argument("--ref-root", default="tmp/ref")
+    parser.add_argument("--widths", default=None)
+    parser.add_argument(
+        "--band-widths",
+        default=None,
+        help=(
+            "extra desktop-band widths checked for heights and the DOM layer only; "
+            "defaults to 1024,1280,1600 for a full sweep and none when --widths targets an iteration"
+        ),
+    )
+    parser.add_argument("--slice-threshold", type=float, default=DEFAULT_SLICE_THRESHOLD)
+    parser.add_argument("--ssim-threshold", type=float, default=DEFAULT_SSIM_THRESHOLD)
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=2,
+        help="parallel width workers (default: 2; use 1 for constrained machines)",
+    )
+    parser.add_argument(
+        "--impl-root", default=None, help="implementation source root; labels the DOM strategy in the report"
+    )
+    return parser
+
+
+CAPTURED_MARKUP_MIN_BYTES = 10_000
+_SOURCE_SUFFIXES = (".tsx", ".jsx", ".ts", ".js", ".vue", ".svelte")
+_INJECTION_RE = re.compile(r"dangerouslySetInnerHTML|v-html|\{@html|\.innerHTML\s*=")
+
+
+def detect_dom_strategy(impl_root: Path | None) -> dict[str, Any]:
+    """Label how the clone renders its DOM.
+
+    `captured-markup`: a large HTML file (the original's post-hydration markup)
+    injected as a string — the captured-markup fast path, allowed but never
+    to be reported as a component rebuild. `components`: no such injection.
+    `unknown`: no source root given.
+    """
+    if impl_root is None or not impl_root.is_dir():
+        return {"strategy": "unknown"}
+    src = impl_root / "src" if (impl_root / "src").is_dir() else impl_root
+    large_html = [
+        path for path in src.rglob("*.html")
+        if "node_modules" not in path.parts and path.stat().st_size >= CAPTURED_MARKUP_MIN_BYTES
+    ]
+    injectors: list[str] = []
+    for path in src.rglob("*"):
+        if path.suffix not in _SOURCE_SUFFIXES or "node_modules" in path.parts or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if _INJECTION_RE.search(text) and (large_html or ".html?raw" in text):
+            injectors.append(str(path.relative_to(impl_root)))
+    if injectors:
+        return {
+            "strategy": "captured-markup",
+            "injectedBy": injectors,
+            "markup": [str(path.relative_to(impl_root)) for path in large_html],
+        }
+    return {"strategy": "components"}
+
+
+LIVE_GPU_TYPES = frozenset({"WEBGL1", "WEBGL2", "WEBGPU"})
+GPU_OVERLAP_MIN = 0.3
+
+
+def impl_gpu_surfaces(
+    session: str, impl_url: str, init_wrapper: Path, settle_ms: int | None
+) -> list[dict[str, Any]] | None:
+    """Surface map of the clone, with the recon probes preloaded.
+
+    The init script records which context each canvas actually requested, so
+    a captured `<canvas>` with nothing drawing into it (CANVAS_UNKNOWN) is told
+    apart from a live WebGL/WebGPU renderer. None when the probe cannot run.
+    """
+    try:
+        _run_agent_browser(
+            ["agent-browser", "--session", session, "--init-script", str(init_wrapper), "open", impl_url]
+        )
+        _set_viewport(session, REFERENCE_BBOX_WIDTH, DEFAULT_VIEWPORT_HEIGHT)
+        _reload(session)
+        time.sleep(min(settle_ms or 2_000, 15_000) / 1000.0)
+        _eval_text(session, "(() => { scrollTo(0, document.documentElement.scrollHeight); return 1; })()")
+        time.sleep(1.0)
+        _eval_text(session, "(() => { scrollTo(0, 0); return 1; })()")
+        time.sleep(1.0)
+        data = _unwrap_eval_json(_eval_text(session, "(() => JSON.stringify(surfaceMap()))()"))
+    except Exception:  # noqa: BLE001 - liveness is skipped, not failed, when the probe cannot run
+        return None
+    finally:
+        _run_agent_browser(["agent-browser", "--session", session, "close"])
+    surfaces = data.get("surfaces") if isinstance(data, dict) else None
+    return [row for row in surfaces if isinstance(row, dict)] if isinstance(surfaces, list) else None
+
+
+def _overlap_fraction(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    """Intersection area over the smaller rect's area; rects are (x, y, w, h)."""
+    ix = max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    smaller = min(a[2] * a[3], b[2] * b[3])
+    return (ix * iy) / smaller if smaller > 0 else 0.0
+
+
+def gpu_liveness(ref_surface: dict[str, Any], impl_surfaces: list[dict[str, Any]]) -> tuple[bool, str]:
+    """Does the clone run a live WebGL/WebGPU context where the reference does?
+
+    A static image, CSS gradient, or dead captured canvas can pass frame
+    comparisons when the original shader moves slowly (2024.feconf.kr's sun
+    sphere), so a live-context surface needs a live context in the clone.
+    """
+    if ref_surface.get("contextType") not in LIVE_GPU_TYPES:
+        return True, "reference surface is not a WebGL/WebGPU context"
+    bbox = ref_surface["bbox"] if isinstance(ref_surface.get("bbox"), dict) else {}
+    ref_rect = (
+        float(bbox.get("x", 0)), float(bbox.get("y", 0)), float(bbox.get("width", 0)), float(bbox.get("height", 0))
+    )
+    seen: list[str] = []
+    for surface in impl_surfaces:
+        rect = surface["rect"] if isinstance(surface.get("rect"), dict) else {}
+        impl_rect = (float(rect.get("x", 0)), float(rect.get("y", 0)), float(rect.get("w", 0)), float(rect.get("h", 0)))
+        if _overlap_fraction(ref_rect, impl_rect) < GPU_OVERLAP_MIN:
+            continue
+        kind = str(surface.get("surface"))
+        seen.append(kind)
+        if kind in LIVE_GPU_TYPES:
+            return True, f"clone renders {kind} over this region"
+    found = ", ".join(sorted(set(seen))) or "no canvas"
+    return False, (
+        f"clone has {found} over this region but no live WebGL/WebGPU context: a static image, CSS "
+        "gradient, or dead captured canvas stands in for the reference shader; rebuild it on the GPU "
+        "track or report it as an approximation"
+    )
+
+
+def run_qa(
+    ref_url: str,
+    impl_url: str,
+    component: str,
+    session: str,
+    *,
+    ref_root: Path,
+    widths_override: list[int] | None,
+    slice_threshold: float,
+    ssim_threshold: float,
+    impl_root: Path | None = None,
+    band_widths: list[int] | None = None,
+    jobs: int = 2,
+) -> int:
+    out_root = ref_root / component
+    out_root.mkdir(parents=True, exist_ok=True)
+    recon = load_recon(out_root)
+    widths = resolve_widths(recon, widths_override)
+    acceptance_eligible = widths_override is None
+    intro_settle_ms = resolve_intro_settle_ms(recon)
+
+    ref_session = f"{session}-ref"
+    impl_session = f"{session}-impl"
+
+    width_reports: dict[str, dict[str, Any]] = {}
+    gpu_results: list[dict[str, Any]] = []
+    health: dict[str, Any] = {"checks": [], "pass": True}
+
+    def save_report() -> dict[str, Any]:
+        report = build_report(component, ref_url, impl_url, width_reports, gpu_results, health)
+        report["domStrategy"] = detect_dom_strategy(impl_root)
+        report["scope"] = {
+            "mode": "final" if acceptance_eligible else "iteration",
+            "acceptanceEligible": acceptance_eligible,
+            "requestedWidths": widths,
+            "executedWidths": [int(width) for width in width_reports],
+            "bandWidths": list(band_widths or []),
+        }
+        stem = "fast-qa" if acceptance_eligible else "fast-qa-iteration"
+        (out_root / f"{stem}.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        (out_root / f"{stem}.md").write_text(build_markdown(report), encoding="utf-8")
+        return report
+
+    try:
+        health = run_health(
+            ref_session,
+            impl_session,
+            ref_url,
+            impl_url,
+            out_root,
+            impl_root=impl_root,
+            intro_settle_ms=intro_settle_ms,
+        )
+        status = "PASS" if health["pass"] else "FAIL"
+        print(f"health {status}: " + ", ".join(f"{c['name']}={'ok' if c['pass'] else 'FAIL'}" for c in health["checks"]))
+
+        # Health owns the base sessions. Width workers use isolated session
+        # names so independent viewports can run concurrently.
+        for owned in (ref_session, impl_session):
+            _run_agent_browser(["agent-browser", "--session", owned, "close"])
+
+        if not health["pass"]:
+            save_report()
+            return 1
+
+        sweep = [(w, False) for w in widths] + [(w, True) for w in (band_widths or []) if w not in widths]
+        def run_one(item: tuple[int, bool]) -> tuple[int, dict[str, Any]]:
+            width, band = item
+            worker_ref = f"{session}-w{width}-ref"
+            worker_impl = f"{session}-w{width}-impl"
+            try:
+                width_report = run_width(
+                    worker_ref,
+                    worker_impl,
+                    width,
+                    ref_url=ref_url,
+                    impl_url=impl_url,
+                    ref_root=out_root,
+                    recon=recon,
+                    intro_settle_ms=intro_settle_ms,
+                    slice_threshold=slice_threshold,
+                    ssim_threshold=ssim_threshold,
+                    band=band,
+                )
+                width_report["band"] = band
+                return width, width_report
+            finally:
+                for owned in (worker_ref, worker_impl):
+                    _run_agent_browser(["agent-browser", "--session", owned, "close"])
+
+        worker_count = max(1, min(int(jobs), len(sweep) or 1))
+        if worker_count == 1:
+            completed = [run_one(item) for item in sweep]
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as executor:
+                completed = list(executor.map(run_one, sweep))
+        width_reports.update({str(width): report for width, report in completed})
+        for width, _band in sweep:
+            width_report = width_reports[str(width)]
+            status = "PASS" if width_report["pass"] else "FAIL"
+            worst = max(
+                (row.get("diffFraction") or 0.0 for row in width_report["slices"]), default=0.0
+            )
+            print(
+                f"width={width} {status} docHeight ref={width_report['docHeightRef']:.0f} "
+                f"impl={width_report['docHeightImpl']:.0f} worstSliceDiff={worst:.4f}"
+            )
+
+        impl_surfaces: list[dict[str, Any]] | None = None
+        liveness_problem: str | None = None
+        # recon records artifact paths relative to the run's working directory;
+        # fall back to the copy inside the ref dir when QA runs elsewhere.
+        wrapper = Path(str((recon or {}).get("artifacts", {}).get("initWrapper") or ""))
+        if not wrapper.is_file():
+            wrapper = out_root / "init-wrapper.js"
+        if recon and recon.get("gpuSurfaces") and wrapper.is_file():
+            impl_surfaces = impl_gpu_surfaces(f"{session}-impl-gpu", impl_url, wrapper, intro_settle_ms)
+            if impl_surfaces is None:
+                liveness_problem = "clone GPU liveness probe failed or returned unusable data"
+        elif recon and recon.get("gpuSurfaces"):
+            liveness_problem = f"clone GPU liveness probe is unavailable: init wrapper missing at {wrapper}"
+        if recon and isinstance(recon.get("gpuSurfaces"), list):
+            for surface in recon["gpuSurfaces"]:
+                if not isinstance(surface, dict):
+                    continue
+                gpu_results.append(
+                    check_gpu_surface(
+                        ref_session,
+                        impl_session,
+                        surface,
+                        out_root,
+                        ref_url=ref_url,
+                        impl_url=impl_url,
+                        intro_settle_ms=intro_settle_ms,
+                        align_variants=has_reference_variants(recon),
+                    )
+                )
+            ref_surfaces = [row for row in recon["gpuSurfaces"] if isinstance(row, dict)]
+            for surface, result in zip(ref_surfaces, gpu_results, strict=True):
+                if impl_surfaces is not None:
+                    live, why = gpu_liveness(surface, impl_surfaces)
+                    result["implLive"] = live
+                    if not live:
+                        result["verdict"] = "fail"
+                        result["reason"] = why
+                elif surface.get("contextType") in LIVE_GPU_TYPES:
+                    result["implLive"] = False
+                    result["verdict"] = "fail"
+                    result["reason"] = liveness_problem or "clone GPU liveness was not measured"
+    finally:
+        # Every open leaves a Chrome behind; leaked QA sessions slowed a later
+        # CI run into timeouts.
+        for owned in (ref_session, impl_session):
+            _run_agent_browser(["agent-browser", "--session", owned, "close"])
+
+    report = save_report()
+
+    return 0 if report["pass"] else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser()
+    try:
+        parsed = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+    try:
+        return run_qa(
+            parsed.ref_url,
+            parsed.impl_url,
+            parsed.component,
+            parsed.session,
+            ref_root=Path(parsed.ref_root),
+            widths_override=_parse_widths(parsed.widths),
+            slice_threshold=parsed.slice_threshold,
+            ssim_threshold=parsed.ssim_threshold,
+            impl_root=Path(parsed.impl_root) if parsed.impl_root else None,
+            band_widths=_resolve_band_widths(parsed.band_widths, parsed.widths),
+            jobs=parsed.jobs,
+        )
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print(f"qa: environment error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

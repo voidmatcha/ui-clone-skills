@@ -25,10 +25,7 @@ TRIGGER_OPTIONAL_KEYS = {"note"}
 
 # Eval ids that other repo runners look up by number. Keep in sync with the
 # consumer named in each comment so a renumbering fails loudly here.
-RUNNER_ID_REFERENCES: dict[str, set[int]] = {
-    # tests/test_repo_hygiene.py: static-state capture contract (PNG only).
-    "ui-capture": {3, 12, 13},
-}
+RUNNER_ID_REFERENCES: dict[str, set[int]] = {}
 
 HANGUL = re.compile(r"[ᄀ-ᇿ㄰-㆏가-힯]")
 

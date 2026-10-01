@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # alignment-sweep-check.sh — alignment invariant transfer at intermediate widths.
 #
-# Plan viewports have ref geometry (alignment-parity's matches.json data);
+# Captured viewports have ref geometry (matches.json data);
 # intermediate widths have none. Sections/groups the ref keeps centered (or
 # fixed-gutter) at EVERY enforced desktop viewport must keep that invariant
 # at midpoint/breakpoint widths — pixel constants baked for one design width
@@ -10,7 +10,7 @@
 # set per width, DOM rects via the shared enumerator, no screenshots.
 #
 # Blocking requires a violation at two ADJACENT sweep widths or at one
-# enforced plan width (single mid-width wobbles are advisory).
+# enforced captured width (single mid-width wobbles are advisory).
 #
 # Usage: alignment-sweep-check.sh <session> <impl-url> <ref-dir>
 #
@@ -19,7 +19,6 @@
 #                                 skips the browser (test fixtures).
 #
 # Reads:
-#   <ref-dir>/verification-plan.json        (plan viewports)
 #   <ref-dir>/detected-breakpoints.json     (breakpoint widths)
 #   <ref-dir>/sections/viewports/*/sections/matches.json  (ref classification)
 #

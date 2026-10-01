@@ -1,5 +1,5 @@
-"""Allow `python -m ui_clone` to dispatch to the pipeline."""
+"""Allow ``python -m ui_clone`` to dispatch to the default fast workflow."""
 
-from ui_clone.pipeline import main
+from ui_clone.fast.__main__ import main
 
-main()
+raise SystemExit(main())

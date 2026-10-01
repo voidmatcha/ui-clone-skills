@@ -5,52 +5,39 @@ const { delimiter, dirname, join, resolve } = require("node:path");
 
 const root = resolve(dirname(realpathSync(__filename)), "..");
 const modules = new Map([
-  ["pipeline", "ui_clone.pipeline"],
-  ["state", "ui_clone.state"],
-  ["gate", "ui_clone.gate"],
-  ["goal", "ui_clone.goal"],
-  ["scoped-check", "ui_clone.scoped_check"],
-  ["scoped-diff", "ui_clone.scoped_diff"],
+  ["fast", "ui_clone.fast"],
   ["hooks", "ui_clone.codex_hooks_install"],
+  ["teardown", "ui_clone.teardown"],
 ]);
 
 function printHelp() {
   console.log(`ui-clone — agent-readable ui-clone-skills CLI
 
 Usage:
-  ui-clone pipeline <url> <component-or-run-dir> <session> <action> [options]
-  ui-clone gate <ref-dir> <gate-name> [--json]
-  ui-clone goal <ref-dir> [--json]
-  ui-clone scoped-check <ref-dir> [--impl-root <dir>] [--json]
-  ui-clone scoped-diff <ref-dir> [--impl-root <dir>] [--impl-files <path> ...] [--json]
+  ui-clone recon <url> <component> <session> [options]
+  ui-clone gpu <impl-url> <component> <session> [options]
+  ui-clone qa <ref-url> <impl-url> <component> <session> [options]
+  ui-clone fast <recon|gpu|qa> ...
   ui-clone hooks enable|disable|status [--project-root <path>] [--json]
-  ui-clone state terminal <ref-dir> --status <status> --category <category> --reason <reason> [--gate <gate>]
-  ui-clone <url> <component-or-run-dir> <session> <action> [options]
+  ui-clone teardown <ref-dir> [--out <path>]
 
 Package:
   npx ui-clone-cli --help
-  npx ui-clone-cli pipeline <url> <component-or-run-dir> <session> status --json
+  npx ui-clone-cli recon <url> <component> <session>
 
 Installed/local binary:
   ui-clone --help
-  ui-clone pipeline <url> <component-or-run-dir> <session> status --json
-
-Agent-readable actions:
-  status --json       Print run truth/status JSON.
-  next --json         Print next action and safe read paths.
-  report --for-llm    Print compact handoff context.
-  verify --json       Run post-impl gates and print machine-readable result.
+  ui-clone qa <ref-url> <impl-url> <component> <session> --impl-root impl
 
 Examples:
-  npx ui-clone-cli pipeline https://example.com hero sess status --json
-  ui-clone https://example.com hero sess next --json
-  ui-clone state terminal tmp/ref/hero --status incomplete --category hardening-probe-incomplete --gate section-compare --reason "canonical verify failed"
+  npx ui-clone-cli recon https://example.com hero sess
+  ui-clone qa https://example.com http://127.0.0.1:4173 hero sess --impl-root impl
 
 Dispatch:
   The wrapper prefers 'uv run --project <package-root> python -m ...'.
   It falls back to python3/python with PYTHONPATH=<package-root> when uv is unavailable.
   Set UI_CLONE_CLI_PYTHON_DIRECT=1 to skip uv and dispatch via python3 directly
-  (stdlib-only actions like status/next/report/state need no scientific deps).`);
+  (help and hook-management actions need no scientific deps).`);
 }
 
 function isHelp(value) {
@@ -127,7 +114,6 @@ if (modules.has(first)) {
   runPythonModule(modules.get(first), rest);
 }
 
-// Default shorthand:
-//   ui-clone <url> <component> <session> status --json
-// maps to ui_clone.pipeline.
-runPythonModule("ui_clone.pipeline", argv);
+// recon and qa are the default public workflow; the optional `fast` prefix is
+// accepted for parity with `python -m ui_clone.fast`.
+runPythonModule("ui_clone.fast", argv);
