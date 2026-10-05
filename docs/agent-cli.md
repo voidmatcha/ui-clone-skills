@@ -40,6 +40,15 @@ error leaves recon partial instead of silently omitting the state.
 Viewport sweeps use the active native, element-backed Lenis, or Locomotive
 scroll driver. A sweep that cannot reach its requested offset fails as
 unmeasurable rather than saving repeated first-viewport images.
+Fast QA calibrates each slice against a second same-session reference frame,
+which cannot see per-load randomness or time-based animation. A failing row
+that calibration left unwidened triggers one reference reload per width; if the
+clone differs no more than the reload does (diff within 0.005, SSIM within 0.01)
+the row is `noise-bound`: not pass, not fail. The report carries
+`verdict: NOISE-BOUND`, `noiseBound`, `acceptanceEligible: false`, a repair-plan
+issue, a stderr line, and exit 1. Reference-variant sites and worse-than-noise rows keep
+FAIL. `selfCalibration.source` and `independentCalibration.source` record the
+frame origin.
 Open only the needed overlay's raw markup when rebuilding transient UI.
 `opaqueFrameInspections` retains each cross-origin iframe as an unresolved
 inspection obligation even when `gpuSurfaces` is empty. Classify content versus

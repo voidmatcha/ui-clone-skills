@@ -81,6 +81,13 @@ SSIM_THRESHOLD="${SSIM_THRESHOLD:-0.90}"
 # reference-vs-reference noise floor before it can fail a clone.
 UI_CLONE_VMC_SELF_CALIBRATE="${UI_CLONE_VMC_SELF_CALIBRATE:-1}"
 UI_CLONE_VMC_SELF_CALIBRATE_MARGIN="${UI_CLONE_VMC_SELF_CALIBRATE_MARGIN:-0.03}"
+# A single second reference recording is one noise sample, so a ROI whose
+# reference fails against itself (self SSIM below the threshold) can still put
+# the impl a little below that sample. When every failing frame is that case,
+# the verdict is UNMEASURABLE (noise-bound, exit 2), never PASS and never an
+# implementation FAIL. An impl more than this margin below the reference's own
+# self score stays a FAIL.
+UI_CLONE_VMC_NOISE_BOUND_MARGIN="${UI_CLONE_VMC_NOISE_BOUND_MARGIN:-0.10}"
 # Opt-in canvas hiding (click-state-compare.sh sets this): the fast-QA
 # approach to a live GPU/canvas layer bleeding into an unrelated selector's
 # ROI (ui_clone/fast/qa.py's install_gpu_toggle hides canvas for its DOM
@@ -4021,6 +4028,11 @@ fi
 PASS=0
 FAIL=0
 PIXEL_FAIL=0
+# Noise-bound accounting (selector-driven self-calibration only): failing frames
+# whose reference scores below the threshold against its OWN second recording and
+# whose impl score is within UI_CLONE_VMC_NOISE_BOUND_MARGIN of that self score.
+LOOP_FAIL=0
+NOISE_BOUND_FRAMES=0
 RESULTS=""
 
 if [[ "$SKIP_SSIM" == "true" ]]; then
@@ -4236,7 +4248,13 @@ else
     else
       FAIL=$((FAIL + 1))
       PIXEL_FAIL=$((PIXEL_FAIL + 1))
+      LOOP_FAIL=$((LOOP_FAIL + 1))
       compare -metric AE "$REF_FRAME" "$IMPL_FRAME" "$OUT_DIR/diff-frames/f-${i}.png" 2>/dev/null || true
+      if [[ "$SELF_CAL_ACTIVE" -eq 1 && -n "$SELF_SSIM" ]] \
+          && awk -v s="$SSIM" -v r="$SELF_SSIM" -v t="$SSIM_THRESHOLD" -v m="$UI_CLONE_VMC_NOISE_BOUND_MARGIN" \
+               'BEGIN{exit !(r+0 < t+0 && s+0 >= r+0 - m+0)}'; then
+        NOISE_BOUND_FRAMES=$((NOISE_BOUND_FRAMES + 1))
+      fi
       if [[ "$SELF_CAL_ACTIVE" -eq 1 ]]; then
         RESULTS="${RESULTS}| f-${i} | ${SSIM} | ❌ (self-ref=${SELF_SSIM:-n/a}, floor=${EFFECTIVE_THRESHOLD}) |\n"
       else
@@ -4873,11 +4891,18 @@ fi
 # fill Bash's internal heredoc pipe before `cat` starts reading it, deadlocking
 # the comparison on macOS. A direct printf block has no intermediary pipe.
 VERDICT_STATUS=FAIL
+NOISE_BOUND_ONLY=0
+if [[ "${SELF_CAL_ACTIVE:-0}" -eq 1 && "$ACTION" != "splash" && "$FAIL" -gt 0 \
+      && "$FAIL" -eq "$LOOP_FAIL" && "$LOOP_FAIL" -eq "$NOISE_BOUND_FRAMES" ]]; then
+  NOISE_BOUND_ONLY=1
+fi
 if [[ "$ACTION" == "splash" && -n "$SPLASH_MASK_SELECTORS" ]] \
     || [[ "$CAPTURE_RETRYABLE" -eq 1 ]] \
     || [[ "${SPLASH_ARC_UNMEASURABLE:-0}" -eq 1 && "$FAIL" -eq 0 ]] \
     || [[ "${SPLASH_STRUCTURAL_ONLY:-0}" -eq 1 && "$FAIL" -eq 0 ]]; then
   VERDICT_STATUS=UNMEASURABLE
+elif [[ "$NOISE_BOUND_ONLY" -eq 1 ]]; then
+  VERDICT_STATUS=NOISE-BOUND
 elif [[ "$FAIL" -eq 0 ]]; then
   VERDICT_STATUS=PASS
 fi
@@ -4923,6 +4948,9 @@ elif [[ "${SPLASH_ARC_UNMEASURABLE:-0}" -eq 1 && "$FAIL" -eq 0 ]]; then
   exit 2
 elif [[ "${SPLASH_STRUCTURAL_ONLY:-0}" -eq 1 && "$FAIL" -eq 0 ]]; then
   echo -e "${YELLOW}UNMEASURABLE${NC} — splash structure resembles the reference, but strict temporal SSIM failed"
+  exit 2
+elif [[ "$NOISE_BOUND_ONLY" -eq 1 ]]; then
+  echo -e "${YELLOW}UNMEASURABLE${NC} — noise-bound: the reference fails against its own second recording in this ROI and all ${FAIL} failing frame(s) are within ${UI_CLONE_VMC_NOISE_BOUND_MARGIN} SSIM of that self score; the checker, not the implementation, is the limit (never a pass)"
   exit 2
 elif [[ "$FAIL" -eq 0 ]]; then
   echo -e "${GREEN}ALL PASS${NC} — transition matches original"

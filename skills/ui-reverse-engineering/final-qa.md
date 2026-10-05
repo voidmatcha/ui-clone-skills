@@ -22,7 +22,9 @@ settling, and six widths (1440/768/390 fully; 1024/1280/1600 for height/DOM):
    otherwise palette parity is inconclusive.
 3. **Slices, two layers** — compare matching viewport offsets: strict DOM
    (canvases hidden, AE/SSIM) and loose rendered canvas (SSIM/palette).
-   Bounded ref-vs-ref calibration separates noisy or unstable references.
+   Bounded ref-vs-ref calibration separates noisy or unstable references. A
+   failing row within independent-reload reference noise is `noise-bound`: not
+   pass, not acceptance evidence.
    Unreachable/repeated slices are `UNMEASURABLE`. If recorded content sections
    exceed the reachable driver range, retain top-slice metrics but mark whole-page
    coverage `UNMEASURABLE`; check lower states with source-observed input.
@@ -98,6 +100,8 @@ Test reversible controls in both directions and dependent state. For wheel/drag
 mismatches, align post-intro baselines and compare event timing, capture/cancel,
 deltas, duration, and transforms; coordinates miss velocity. Separate capture
 drift from runtime defects before tuning; unstable evidence remains unmeasurable.
+A click ROI whose reference fails its own recording is `UNMEASURABLE`
+(noise-bound), never PASS.
 
 A trigger ROI does not certify its panel. For page-wide effects, measure
 `VIDEO_COMPARE_AFFECTED_SELECTOR=body` and retain trigger results separately.

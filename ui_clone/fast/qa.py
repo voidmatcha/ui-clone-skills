@@ -65,6 +65,15 @@ SELF_CAL_SSIM_MARGIN = 0.01
 # clone threshold without bound.
 SELF_CAL_MAX_DIFF = 0.25
 SELF_CAL_MIN_SSIM = 0.70
+# Same-session self-calibration cannot see per-load randomness (random tilt or
+# scatter, time-based animation): both frames come from one page load. A row
+# that fails while that calibration left the thresholds untouched is re-judged
+# against a frame from an independent reload of the reference. The row becomes
+# "noise-bound" (neither pass nor fail) only when the clone differs from the
+# reference NO MORE than the reference differs from its own reload, within
+# these margins; anything worse stays a FAIL.
+NOISE_BOUND_DIFF_MARGIN = SELF_CAL_DIFF_MARGIN
+NOISE_BOUND_SSIM_MARGIN = SELF_CAL_SSIM_MARGIN
 # pixelmatch-style per-pixel normalized-RGB-distance threshold (0-1 scale);
 # matches ui_clone.comparative_bench.scorer's DEFAULT_PIXEL_THRESHOLD (~10%
 # fuzz) so anti-aliasing/subpixel-font noise doesn't register as a diff.
@@ -776,6 +785,7 @@ def compare_slice(
             "diffFraction": round(calibration_diff, 4),
             "ssim": round(calibration_ssim, 4),
             "pass": measurable,
+            "source": "sameSession",
             "path": str(calibration_path),
         }
     else:
@@ -1507,6 +1517,7 @@ def capture_and_compare_slice(
         row["animationNormalization"] = normalization
         row["mediaPhase"] = raw_media_phase
         row["imagePhase"] = raw_image_phase
+        row["maskRects"] = [list(rect) for rect in rects]
         return row
 
     canvases_on_screen = rendered_check and bool(
@@ -1569,6 +1580,7 @@ def capture_and_compare_slice(
             diff_out=slice_dir / f"diff-{offset:06d}.png",
         )
     row["layer"] = "dom"
+    row["maskRects"] = []
     row["animationNormalization"] = normalization
     row["mediaPhase"] = dom_media_phase
     row["imagePhase"] = dom_image_phase
@@ -1642,6 +1654,137 @@ def run_page_checks(
     except Exception as exc:  # noqa: BLE001 - reported as a failing row
         rows.append({"name": "content-checks", "pass": False, "detail": f"crashed: {exc}"})
     return rows
+
+
+def needs_independent_calibration(row: dict[str, Any], slice_threshold: float, ssim_threshold: float) -> bool:
+    """True for a failing pixel-layer row whose same-session calibration was blind.
+
+    Blind means the calibration frame did not widen either threshold, so it saw
+    no per-load variance. Rows that fail for other reasons (capture failure,
+    unstable reference, rendered/GPU layer, unverified media or image phase)
+    are never eligible: noise-bound must not hide them.
+    """
+    if row.get("pass") is not False or row.get("diffFraction") is None or row.get("reason"):
+        return False
+    calibration = row.get("selfCalibration")
+    if not isinstance(calibration, dict) or calibration.get("pass") is not True:
+        return False
+    if (row.get("rendered") or {}).get("pass") is False:
+        return False
+    if (row.get("mediaPhase") or {}).get("status") == "visible-video-phase-unverified":
+        return False
+    if (row.get("imagePhase") or {}).get("status") == "attribution-unverified":
+        return False
+    if not (Path(str(row.get("refPath"))).is_file() and Path(str(row.get("implPath"))).is_file()):
+        return False
+    widened = (
+        float(row.get("effectiveSliceThreshold", slice_threshold)) > slice_threshold
+        or float(row.get("effectiveSsimThreshold", ssim_threshold)) < ssim_threshold
+    )
+    return not widened
+
+
+def apply_independent_calibration(
+    row: dict[str, Any],
+    reload_image: Image.Image,
+    *,
+    slice_threshold: float,
+    ssim_threshold: float,
+) -> dict[str, Any]:
+    """Grade a failing row against a frame from an independently reloaded ref.
+
+    The row stays a fail unless the reload measurably varies from the first
+    reference frame AND the clone is within the margins of that variation on
+    both diff and SSIM, in which case ``status`` becomes ``noise-bound``.
+    ``pass`` is never set True here.
+    """
+    ref_path = Path(str(row["refPath"]))
+    rects = [tuple(int(v) for v in rect) for rect in row.get("maskRects") or []]
+    with Image.open(ref_path) as ref_masked:
+        reload_masked = paint_mask(reload_image, rects)  # type: ignore[arg-type]
+        if reload_masked.size != ref_masked.size:
+            reload_masked = reload_masked.resize(ref_masked.size, Image.Resampling.BICUBIC)
+        ref_arr = np.asarray(ref_masked.convert("RGB"), dtype=np.float32) / 255.0
+        reload_arr = np.asarray(reload_masked.convert("RGB"), dtype=np.float32) / 255.0
+        cal_diff = pixel_diff_fraction(ref_arr, reload_arr)
+    cal_path = ref_path.with_name(ref_path.stem + "-reloadcal.png")
+    reload_masked.save(cal_path)
+    cal_ssim = multiscale_ssim(ref_path, cal_path)
+    impl_diff = float(row["diffFraction"])
+    impl_ssim = float(row["ssim"])
+    measurable = cal_diff <= SELF_CAL_MAX_DIFF and cal_ssim >= SELF_CAL_MIN_SSIM
+    informative = cal_diff > slice_threshold or cal_ssim < ssim_threshold
+    within_diff = impl_diff <= cal_diff + NOISE_BOUND_DIFF_MARGIN
+    within_ssim = impl_ssim >= cal_ssim - NOISE_BOUND_SSIM_MARGIN
+    noise_bound = measurable and informative and within_diff and within_ssim
+    row["independentCalibration"] = {
+        "source": "independentReload",
+        "diffFraction": round(cal_diff, 4),
+        "ssim": round(cal_ssim, 4),
+        "measurable": measurable,
+        "informative": informative,
+        "diffMargin": NOISE_BOUND_DIFF_MARGIN,
+        "ssimMargin": NOISE_BOUND_SSIM_MARGIN,
+        "path": str(cal_path),
+    }
+    if noise_bound:
+        row["status"] = "noise-bound"
+        row["noiseBoundReason"] = (
+            f"clone differs from reference (diff={impl_diff:.4f} ssim={impl_ssim:.4f}) no more than "
+            f"the reference differs from an independent reload of itself "
+            f"(diff={cal_diff:.4f} ssim={cal_ssim:.4f}); the checker, not the implementation, is the limit"
+        )
+    return row
+
+
+def run_independent_calibration(
+    ref_session: str,
+    slices: list[dict[str, Any]],
+    *,
+    width: int,
+    slice_dir: Path,
+    ref_root: Path,
+    gpu_selectors: list[str],
+    hidden: bool,
+    intro_settle_ms: int | None,
+    slice_threshold: float,
+    ssim_threshold: float,
+) -> int:
+    """Reload the reference ONCE for this width and grade eligible failing rows.
+
+    Cost is bounded: no reload when no row needs it; one reload otherwise,
+    cached for every failing offset at this width. Returns the number of rows
+    graded noise-bound.
+    """
+    candidates = [row for row in slices if needs_independent_calibration(row, slice_threshold, ssim_threshold)]
+    if not candidates:
+        return 0
+    _reload(ref_session)
+    wait_intro_settle(ref_session, ref_root / "_settle" / str(width) / "ref-reload", intro_settle_ms)
+    reload_hidden = install_gpu_toggle(ref_session, gpu_selectors)
+    graded = 0
+    for row in candidates:
+        offset = int(row["offset"])
+        _scroll_to(ref_session, offset)
+        time.sleep(0.15)
+        wait_slice_settled(ref_session, slice_dir / "_settle" / "ref-reload", hide_gpu=reload_hidden)
+        shot = slice_dir / f"raw-{offset:06d}-reload.png"
+        if hidden:
+            set_gpu_hidden(ref_session, True)
+        captured, normalization, _images = _image_observed_screenshot(ref_session, shot)
+        if hidden:
+            set_gpu_hidden(ref_session, False)
+        if not captured or normalization.get("ok") is False:
+            row["independentCalibration"] = {"source": "independentReload", "measurable": False,
+                                             "reason": "reload capture failed"}
+            continue
+        with Image.open(shot) as reload_image:
+            apply_independent_calibration(
+                row, reload_image, slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
+            )
+        shot.unlink(missing_ok=True)
+        graded += row.get("status") == "noise-bound"
+    return graded
 
 
 def run_width(
@@ -1760,6 +1903,16 @@ def run_width(
         row["settleSeconds"] = round(waited, 2)
         slices.append(row)
 
+    # Per-load randomness and time-based animation are invisible to the
+    # same-session calibration. Reference variants already re-roll on reload
+    # and are aligned separately, so they never take this path.
+    if scroll_issue is None and variant is None:
+        run_independent_calibration(
+            ref_session, slices, width=width, slice_dir=slice_dir, ref_root=ref_root,
+            gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms,
+            slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
+        )
+
     if scroll_coverage is not None:
         scroll_coverage["measuredOffsets"] = [row["offset"] for row in slices]
 
@@ -1781,7 +1934,14 @@ def run_width(
     sections_pass = all(row.get("status") in ("pass", "skip", "missing") for row in sections)
     checks_pass = all(row.get("pass") for row in checks)
     width_pass = height_ok and not measurement_issues and slices_pass and sections_pass and checks_pass
+    noise_offsets = [row["offset"] for row in slices if row.get("status") == "noise-bound"]
+    only_noise_bound = bool(
+        noise_offsets and not width_pass and height_ok and not measurement_issues and scroll_issue is None
+        and sections_pass and checks_pass
+        and all(row.get("pass") or row.get("status") == "noise-bound" for row in slices)
+    )
     return {
+        "noiseBound": {"offsets": noise_offsets, "count": len(noise_offsets), "only": only_noise_bound},
         "width": width,
         "docHeightRef": ref_h,
         "docHeightImpl": impl_h,
@@ -1816,8 +1976,11 @@ def failed_reference_calibration(row: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def slice_measurement_status(row: dict[str, Any]) -> str:
-    """Keep reference instability distinct from an implementation mismatch."""
-    return "unmeasurable" if failed_reference_calibration(row) is not None else "measured"
+    """Keep reference instability and noise-bound rows distinct from an
+    implementation mismatch; neither is a pass."""
+    if failed_reference_calibration(row) is not None:
+        return "unmeasurable"
+    return "noise-bound" if row.get("status") == "noise-bound" else "measured"
 
 
 def section_quick_results(
@@ -1873,8 +2036,14 @@ def section_quick_results(
             and isinstance(row.get("diffFraction"), int | float)
         ]
         worst = max(measured, key=lambda row: float(row.get("diffFraction") or 0.0)) if measured else overlapping[0]
+        noise_bound = [row for row in overlapping if slice_measurement_status(row) == "noise-bound"]
         measurable_failure = any(row.get("pass") is False for row in measured)
-        status = "fail" if measurable_failure else "unmeasurable" if unmeasurable or coverage == "partial" else "pass"
+        status = (
+            "fail" if measurable_failure
+            else "unmeasurable" if unmeasurable or coverage == "partial"
+            else "noise-bound" if noise_bound
+            else "pass"
+        )
         results.append(
             {
                 "index": section.get("index", index),
@@ -1887,6 +2056,7 @@ def section_quick_results(
                 "pass": coverage == "full" and all(bool(row.get("pass")) for row in overlapping),
                 "status": status,
                 "unmeasurableOffsets": [row.get("offset") for row in unmeasurable],
+                "noiseBoundOffsets": [row.get("offset") for row in noise_bound],
                 "worstDiffFraction": worst.get("diffFraction"),
                 "worstSsim": min(
                     (float(row["ssim"]) for row in measured if isinstance(row.get("ssim"), int | float)),
@@ -1903,7 +2073,7 @@ def worst_slices(width_reports: dict[str, dict[str, Any]], limit: int = 5) -> li
     rows: list[dict[str, Any]] = []
     for width_key, report in width_reports.items():
         for row in report.get("slices", []):
-            if row.get("diffFraction") is None or slice_measurement_status(row) == "unmeasurable":
+            if row.get("diffFraction") is None or slice_measurement_status(row) != "measured":
                 continue
             rows.append({**row, "width": report.get("width", width_key)})
     rows.sort(key=lambda r: r.get("diffFraction", 0.0), reverse=True)
@@ -1960,7 +2130,14 @@ def build_markdown(report: dict[str, Any]) -> str:
     lines = [f"# fast QA — {report.get('component')}", ""]
     lines.append(f"ref: {report.get('refUrl')}")
     lines.append(f"impl: {report.get('implUrl')}")
-    lines.append(f"overall: {'PASS' if report.get('pass') else 'FAIL'}")
+    lines.append(f"overall: {report.get('verdict') or ('PASS' if report.get('pass') else 'FAIL')}")
+    noise = report.get("noiseBound") or {}
+    if noise.get("rows"):
+        lines.append(
+            f"noise-bound: {noise['rows']} slice row(s) at widths {noise.get('widths')} are not distinguishable "
+            "from independent-reload reference noise. They are NOT a pass and NOT proof of a defect: "
+            "the checker, not the implementation, is the limit. They do not support acceptance."
+        )
     frames = report.get("opaqueFrames")
     if isinstance(frames, dict):
         lines.append(f"opaque frames: {frames.get('status')} — {frames.get('reason', '')}")
@@ -1996,7 +2173,11 @@ def build_markdown(report: dict[str, Any]) -> str:
         lines.append(f"DOM strategy: {strategy['strategy']}")
     lines.append("")
     for width_key, width_report in report.get("widths", {}).items():
-        status = "PASS" if width_report.get("pass") else "FAIL"
+        status = (
+            "PASS" if width_report.get("pass")
+            else "NOISE-BOUND (not a pass)" if (width_report.get("noiseBound") or {}).get("only")
+            else "FAIL"
+        )
         lines.append(
             f"## width {width_key} — {status} "
             f"(docHeight ref={width_report.get('docHeightRef'):.0f} "
@@ -2041,6 +2222,12 @@ def build_markdown(report: dict[str, Any]) -> str:
                     f"  - slice offset={row.get('offset')}: UNMEASURABLE — reference unstable "
                     f"(self-calibration diff={calibration.get('diffFraction')} "
                     f"ssim={calibration.get('ssim')} path={calibration.get('path')})"
+                )
+            elif slice_measurement_status(row) == "noise-bound":
+                independent = row.get("independentCalibration") or {}
+                lines.append(
+                    f"  - slice offset={row.get('offset')}: NOISE-BOUND — {row.get('noiseBoundReason')} "
+                    f"(calibration source={independent.get('source')} path={independent.get('path')})"
                 )
             elif not row.get("pass") and (row.get("mediaPhase") or {}).get("status") == "visible-video-phase-unverified":
                 lines.append(
@@ -2091,7 +2278,20 @@ def build_report(
         and (health is None or bool(health.get("pass")))
         and opaque_frames["pass"]
     )
+    noise_widths = [
+        int(r.get("width", key)) for key, r in width_reports.items()
+        if isinstance(r.get("noiseBound"), dict) and r["noiseBound"].get("count")
+    ]
+    noise_rows = sum(int(r["noiseBound"]["count"]) for r in width_reports.values()
+                     if isinstance(r.get("noiseBound"), dict))
+    only_noise = bool(noise_rows) and not overall_pass and all(
+        r.get("pass") or (isinstance(r.get("noiseBound"), dict) and r["noiseBound"].get("only"))
+        for r in width_reports.values()
+    ) and all(g.get("verdict") in ("pass", "skip") for g in gpu_results) \
+        and (health is None or bool(health.get("pass"))) and opaque_frames["pass"]
     report: dict[str, Any] = {
+        "verdict": "PASS" if overall_pass else "NOISE-BOUND" if only_noise else "FAIL",
+        "noiseBound": {"rows": noise_rows, "widths": sorted(noise_widths), "onlyNoiseBound": only_noise},
         "component": component,
         "refUrl": ref_url,
         "implUrl": impl_url,
@@ -2428,6 +2628,10 @@ def run_qa(
             "bandWidths": list(band_widths or []),
             "artifactRoot": str(artifact_root),
         }
+        if report["noiseBound"]["rows"]:
+            # Noise-bound rows are checker-limited: they never support acceptance.
+            report["scope"]["acceptanceEligible"] = False
+            report["scope"]["noiseBoundRows"] = report["noiseBound"]["rows"]
         if crash_error:
             report["scope"]["error"] = crash_error[0]
         report_json = json.dumps(report, indent=2) + "\n"
@@ -2494,7 +2698,11 @@ def run_qa(
         width_reports.update({str(width): report for width, report in completed})
         for width, _band in sweep:
             width_report = width_reports[str(width)]
-            status = "PASS" if width_report["pass"] else "FAIL"
+            status = (
+                "PASS" if width_report["pass"]
+                else "NOISE-BOUND(not a pass)" if width_report.get("noiseBound", {}).get("only")
+                else "FAIL"
+            )
             measured = [
                 value for row in width_report["slices"]
                 if isinstance(value := row.get("diffFraction"), int | float)
@@ -2577,6 +2785,13 @@ def run_qa(
     if crash_error:
         print(f"qa: sweep crashed: {crash_error[0]}", file=sys.stderr)
         return 1
+    if report["noiseBound"]["rows"]:
+        print(
+            f"qa: {report['verdict']}: {report['noiseBound']['rows']} slice row(s) are noise-bound "
+            f"(widths {report['noiseBound']['widths']}); indistinguishable from reference reload noise, "
+            "not a pass, not acceptance-eligible",
+            file=sys.stderr,
+        )
 
     return 0 if report["pass"] else 1
 

@@ -149,6 +149,9 @@ def _failed_fast_qa(
         measurable_slices = [
             row for row in failed_slices if slice_measurement_status(row) == "measured"
         ]
+        noise_slices = [
+            row for row in failed_slices if slice_measurement_status(row) == "noise-bound"
+        ]
         worst = max(
             measurable_slices,
             key=lambda row: float(row.get("diffFraction") or 0.0),
@@ -177,7 +180,24 @@ def _failed_fast_qa(
                     "rerunCommand": rerun,
                 }
             )
-        if not measurable_slices and unstable_slices and report.get("heightPass") is not False \
+        if noise_slices:
+            issues.append(
+                {
+                    "kind": "static-noise-bound",
+                    "target": str(width),
+                    "measurementStatus": "noise-bound",
+                    "detail": (
+                        f"slice offsets {[row.get('offset') for row in noise_slices]} differ from the reference "
+                        "no more than the reference differs from an independent reload of itself; the checker, "
+                        "not the implementation, is the limit. Not a pass and not acceptance evidence: do not "
+                        "tune the clone against this noise; verify those regions by another method"
+                    ),
+                    "evidence": str(qa_path),
+                    "independentCalibration": [row.get("independentCalibration") for row in noise_slices],
+                    "rerunCommand": rerun,
+                }
+            )
+        if not measurable_slices and (unstable_slices or noise_slices) and report.get("heightPass") is not False \
                 and not any(check.get("pass") is False for check in report.get("checks", []) if isinstance(check, dict)) \
                 and not any(section.get("status") not in ("pass", "skip", "missing")
                             for section in report.get("sections", []) if isinstance(section, dict)):

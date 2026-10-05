@@ -384,6 +384,9 @@ for VP in "${VP_LIST[@]}"; do
     # had been measured and found wrong.
     if [ "$COMPARE_STATUS" -eq 0 ]; then
       echo "✅ $TARGET_ID clean [$VP_LABEL] — label: $NAME" >> "$RESULT"
+    elif [ "$COMPARE_STATUS" -eq 2 ] && grep -q '^Verdict: NOISE-BOUND' "$TARGET_DIR/result.txt" 2>/dev/null; then
+      echo "⚠️ $TARGET_ID UNMEASURABLE [$VP_LABEL] — label: $NAME; unmeasurable-by-noise: the reference ROI fails against its own second recording (noise-bound), not an implementation fail and never a pass; see $TARGET_DIR/result.txt" >> "$RESULT"
+      UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
     elif [ "$COMPARE_STATUS" -eq 2 ]; then
       echo "⚠️ $TARGET_ID UNMEASURABLE [$VP_LABEL] — label: $NAME; ROI/setup capture failed before any comparison (exit 2); re-run to measure, never a pass" >> "$RESULT"
       UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))

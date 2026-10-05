@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Fast QA gains an independent-reload reference calibration (one reload per
+  width, only for failing rows the same-session calibration could not widen)
+  and a distinct `noise-bound` grade: neither pass nor fail, never counted
+  toward PASS or `acceptanceEligible`, surfaced in the report, repair plan, and
+  stderr. Click ROIs whose reference fails its own second recording report
+  `UNMEASURABLE` (noise-bound) instead of divergence; nothing is masked.
 - Transition recording now estimates PNG frame space up front (fps x duration x
   resolution, ~121 KB/frame at 1440x900, including delta sets) and stops before
   recording with what to free; `transition-frames-clean.sh` is an opt-in

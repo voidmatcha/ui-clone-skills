@@ -117,3 +117,17 @@ def test_other_selector_scripts_inherit_global_self_calibration_default() -> Non
     ).read_text(encoding="utf-8")
     assert "UI_CLONE_VMC_SELF_CALIBRATE" not in hover
     assert "UI_CLONE_VMC_SELF_CALIBRATE" not in transition
+
+
+def test_noise_bound_verdict_is_only_a_downgrade_to_unmeasurable() -> None:
+    """Noise-bound needs every failing frame to be reference-noise limited, exits 2, and is never PASS."""
+    body = SCRIPT.read_text(encoding="utf-8")
+    assert 'UI_CLONE_VMC_NOISE_BOUND_MARGIN="${UI_CLONE_VMC_NOISE_BOUND_MARGIN:-0.10}"' in body
+    qualify = body.split("NOISE_BOUND_FRAMES=$((NOISE_BOUND_FRAMES + 1))", 1)[0].rsplit("compare -metric AE", 1)[1]
+    assert 'r+0 < t+0' in qualify, "the reference must fail against its own second recording"
+    gate = body.split("NOISE_BOUND_ONLY=0", 1)[1].split("fi\n", 1)[0]
+    assert '"$FAIL" -eq "$LOOP_FAIL"' in gate, "arc/material changes to FAIL must disqualify"
+    assert '"$LOOP_FAIL" -eq "$NOISE_BOUND_FRAMES"' in gate
+    assert '"$ACTION" != "splash"' in gate
+    exit_branch = body.split('elif [[ "$NOISE_BOUND_ONLY" -eq 1 ]]; then\n  echo', 1)[1].split("exit", 1)[1]
+    assert exit_branch.lstrip().startswith("2")
