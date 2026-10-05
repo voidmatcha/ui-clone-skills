@@ -2979,6 +2979,44 @@ def _init_unbake():
 _init_unbake()
 
 
+def _load_downloaded_asset_paths():
+    """Use successful downloader destinations, retaining full query identity."""
+    try:
+        payload = json.loads(
+            (Path(sys.argv[1]).parent / "download-log.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(payload, dict) or not isinstance(payload.get("assetMappings"), list):
+        return {}
+    paths = {}
+    relative_candidates = {}
+    for row in payload["assetMappings"]:
+        if not isinstance(row, dict):
+            continue
+        source, local = row.get("url"), row.get("localPath")
+        if not isinstance(source, str) or not isinstance(local, str):
+            continue
+        if not local.startswith("/") or local.startswith("//") or ".." in local.split("/"):
+            continue
+        source = source.split("#", 1)[0]
+        paths[source] = local
+        parsed = urlparse(source)
+        if parsed.scheme in ("http", "https") and parsed.netloc:
+            relative = parsed.path + ("?" + parsed.query if parsed.query else "")
+            relative_candidates.setdefault(relative, set()).add(local)
+            paths["//" + parsed.netloc + relative] = local
+    # Root-relative DOM attributes can use the manifest's absolute URL when
+    # its destination is unambiguous across captured origins.
+    for relative, destinations in relative_candidates.items():
+        if len(destinations) == 1:
+            paths.setdefault(relative, next(iter(destinations)))
+    return paths
+
+
+_DOWNLOADED_ASSET_PATHS = _load_downloaded_asset_paths()
+
+
 def rewrite_asset_url(v):
     """Rewrite ref CDN/image-optimizer URLs to local public asset paths.
 
@@ -2993,6 +3031,9 @@ def rewrite_asset_url(v):
     """
     if not isinstance(v, str) or not v:
         return v
+    downloaded = _DOWNLOADED_ASSET_PATHS.get(v.split("#", 1)[0])
+    if downloaded is not None:
+        return downloaded
     # Path portion only (drop query/fragment), then strip scheme://host.
     path = v.split("?", 1)[0].split("#", 1)[0]
     m_host = re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://[^/]+(/.*)$", path)
@@ -3015,7 +3056,12 @@ def rewrite_asset_url(v):
 
 
 def rewrite_srcset(v):
-    """Rewrite each srcset candidate URL while preserving descriptors."""
+    """Rewrite each srcset candidate URL while preserving descriptors.
+
+    An optimizer endpoint without a downloaded mapping would resolve against
+    the clone's origin and 404. Omit that candidate so the browser can use a
+    local ``src`` fallback instead of preferring a broken responsive variant.
+    """
     candidates = []
     for raw_candidate in re.split(r",\s+", v):
         candidate = raw_candidate.strip()
@@ -3023,6 +3069,13 @@ def rewrite_srcset(v):
             continue
         parts = candidate.split()
         rewritten = rewrite_asset_url(parts[0])
+        path = urlparse(parts[0]).path
+        if (
+            parts[0].split("#", 1)[0] not in _DOWNLOADED_ASSET_PATHS
+            and path == "/_next/image"
+            and urlparse(rewritten).path == "/_next/image"
+        ):
+            continue
         descriptor = " ".join(parts[1:])
         candidates.append(" ".join(part for part in (rewritten, descriptor) if part))
     return ", ".join(candidates)
@@ -3935,7 +3988,7 @@ def _is_centering_transform(tv, styles):
     _is_scroll_state_translation never fires on captured styles and the marker-
     less heuristic strips legitimate centering as a parallax state — displacing
     the element by half its own size (specific regression: the 1282x810 hero glow shifted
-    +641/+405 and bled into the sections below; post-implement failed 10x).
+    +641/+405 and bled into the sections below; final QA failed repeatedly).
     A pure translate that pulls the element back by exactly half its captured
     width/height (either axis; small tolerance) is centering — preserve it."""
     if not tv or "matrix" not in tv:
@@ -4653,7 +4706,21 @@ def render(
         # A zero-scale collapse (matrix(0,0,0,0)/scale(0)) is a captured entrance
         # initial state that has no CSS marker — strip it like a parallax reveal
         # so the element renders at its visible rest state (empty-pyramid fix).
-        _collapsed = _is_collapsed_reveal_transform(tv) and _pos not in ("fixed", "sticky")
+        # A collapsed pointer-transparent scale target inside an interactive
+        # control is its resting hover decoration, not a load/scroll reveal.
+        # Preserve its zero-scale/zero-opacity initial state; the interaction
+        # still needs explicit behavior wiring after scaffold generation.
+        _classes = set((node.get("class") or "").split())
+        _hover_scale_target = (
+            bool(node.get("data-scale"))
+            and "pointer-events-none" in _classes
+            and "will-change-transform" in _classes
+        )
+        _collapsed = (
+            _is_collapsed_reveal_transform(tv)
+            and _pos not in ("fixed", "sticky")
+            and not _hover_scale_target
+        )
         # A frozen sub-unity uniform scale (e.g. matrix(0.9) on a scroll-zoom
         # background) is a scrub/entrance initial frame — reset transform to rest
         # (scale 1); only the transform, not opacity (it is not hidden).
@@ -4737,7 +4804,11 @@ def render(
             # Responsive media: keep the intrinsic width as the natural size but
             # cap at the container so images/videos scale down on narrow screens;
             # auto height preserves aspect ratio while scaling.
-            styles.setdefault("max-width", "100%")
+            # An authored `max-w-none` explicitly opts out of that cap. Wide
+            # decorative SVG grids depend on their overflow and centering;
+            # clamping them to the viewport destroys the visible pattern.
+            if "max-w-none" not in (node.get("class") or "").split():
+                styles.setdefault("max-width", "100%")
             if (
                 isinstance(styles.get("height"), str)
                 and styles["height"].endswith("px")
@@ -4945,6 +5016,9 @@ def render(
         "sizes": "sizes",
         "media": "media",
         "type": "type",
+        "placeholder": "placeholder",
+        "autocomplete": "autoComplete",
+        "inputmode": "inputMode",
         "target": "target",
         "rel": "rel",
         "aria-label": "aria-label",
@@ -4979,7 +5053,8 @@ def render(
             v = rewrite_asset_url(v)
         elif src_key == "srcset":
             v = rewrite_srcset(v)
-        attr_emit[jsx_key] = v
+        if v:
+            attr_emit[jsx_key] = v
 
     # F-family (one observed site's broken_system_image): older captures missed img
     # width/height attributes. Recover from computed ratio only when the capture
@@ -5992,7 +6067,7 @@ def _header_scroll_candidate(name, subtree):
     """Return (idle_height, compact_height) for fixed/sticky page headers.
 
     Ref sites commonly shrink a fixed header on scroll (100px -> ~64px). A
-    static HTML scaffold captures only scroll=0, so post-implement later fails
+    static HTML scaffold captures only scroll=0, so final QA later fails
     header-state-runtime as "frozen geometry". This opt-in heuristic is limited
     to real header roots with large captured height so content sections and
     ordinary nav fragments are not animated by accident.
@@ -8672,7 +8747,7 @@ _struct_sha = _hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest()
 # semantics (== structure.json when that is what was transpiled, so existing
 # tests are unchanged). baseFile names which base was actually consumed
 # (structure.merged.json when present, else structure.json) and baseFileSha256
-# mirrors its sha so the post-implement gate can pin provenance to the merged
+# mirrors its sha so final QA can pin provenance to the merged
 # base. The transpiler also consumes the Step 4-C2 sweep, recorded here too.
 _base_file = Path(sys.argv[1]).name
 _sizing_p = _ref_dir / "responsive" / "sizing-expressions.json"

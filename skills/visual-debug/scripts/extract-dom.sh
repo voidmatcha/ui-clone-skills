@@ -14,7 +14,7 @@ fi
 # Across V5–V10 the prose guide was repeatedly ignored — agents wrote their
 # own variant of the eval that lost the per-node `text` field (Fix 6 v1)
 # and the per-node `styles` field (Fix 13). With this as a script, the
-# eval is invoked verbatim; downstream gates (pre-generate) check the
+# eval is invoked verbatim; downstream extraction checks inspect the
 # resulting structure.json schema.
 #
 # Usage:
@@ -139,14 +139,17 @@ for _settle_attempt in 1 2 3 4 5 6 7 8; do
   fi
 done
 
-# Inject the selector — must be a JS string literal. Escape single-quotes,
-# then substitute into a temporary script. Keeping the large IIFE in a helper
-# avoids command-substitution size limits while preserving the existing eval.
-SELECTOR_LITERAL=$(printf '%s' "$TARGET" | sed "s/'/\\\\'/g")
+# Inject the selector as a JSON string literal (a valid JS string). The value
+# travels through argv, never through sed/shell quoting, so selectors such as
+# `md\:flex`, `w-1\/2`, `[href*="?a=1&b=2"]`, and `[lang|=en]` survive intact.
 EVAL_JS=$(mktemp)
 TMP_OUT=$(mktemp)
 trap 'rm -f "$EVAL_JS" "$TMP_OUT"' EXIT
-sed "s|SELECTOR_PLACEHOLDER|'${SELECTOR_LITERAL}'|" "$EXTRACT_JS_SOURCE" > "$EVAL_JS"
+python3 -c '
+import json, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+sys.stdout.write(src.replace("SELECTOR_PLACEHOLDER", json.dumps(sys.argv[2]), 1))
+' "$EXTRACT_JS_SOURCE" "$TARGET" > "$EVAL_JS"
 
 CAPTURED_IDLE="$(ab_idle_reset "$SESSION")"
 
@@ -164,7 +167,7 @@ agent-browser --session "$SESSION" eval --stdin < "$EVAL_JS" > "$TMP_OUT" 2>&1 |
 # Unwrap once if the top-level is a string, then re-write the canonical form.
 if ! UI_CLONE_CAPTURED_IDLE="$CAPTURED_IDLE" python3 -c "
 import json, os, sys
-d = json.load(open('$TMP_OUT'))
+d = json.load(open(sys.argv[1]))
 if isinstance(d, str):
     d = json.loads(d)
 if not isinstance(d, dict): raise ValueError('top-level must be object')
@@ -176,33 +179,33 @@ if ci:
         d['capturedIdle'] = json.loads(ci)
     except Exception:
         d['capturedIdle'] = {'reset': False, 'idle': None, 'note': 'provenance-parse-failed'}
-json.dump(d, open('$OUT_PATH', 'w'), indent=2)
-" 2>&1; then
+json.dump(d, open(sys.argv[2], 'w'), indent=2)
+" "$TMP_OUT" "$OUT_PATH" 2>&1; then
   echo "extract-dom: output failed schema validation" >&2
   head -c 500 "$TMP_OUT" >&2
   rm -f "$TMP_OUT"
   exit 5
 fi
 rm -f "$TMP_OUT"
-NODE_COUNT=$(python3 -c "
+NODE_COUNT=$(python3 -c "import sys; 
 import json
-d = json.load(open('$OUT_PATH'))
+d = json.load(open(sys.argv[1]))
 def cnt(n, c=0):
   if isinstance(n, dict):
     c += 1
     for k in n.get('children', []): c = cnt(k, c)
   return c
 print(cnt(d))
-")
-STYLE_COUNT=$(python3 -c "
+" "$OUT_PATH")
+STYLE_COUNT=$(python3 -c "import sys; 
 import json
-d = json.load(open('$OUT_PATH'))
+d = json.load(open(sys.argv[1]))
 def cnt(n, c=0):
   if isinstance(n, dict):
     if n.get('styles'): c += 1
     for k in n.get('children', []): c = cnt(k, c)
   return c
 print(cnt(d))
-")
+" "$OUT_PATH")
 echo "extract-dom: wrote $OUT_PATH"
 echo "  nodes: $NODE_COUNT, with styles: $STYLE_COUNT"

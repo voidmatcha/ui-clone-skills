@@ -123,8 +123,8 @@ echo "$SECTIONS_JSON" | python3 -c "
 import json, sys, subprocess
 
 sections = json.load(sys.stdin)
-session = '$SESSION'
-section_dir = '$SECTION_DIR'
+session = sys.argv[1]
+section_dir = sys.argv[2]
 
 for i, sec in enumerate(sections):
     name = sec['name']
@@ -132,7 +132,7 @@ for i, sec in enumerate(sections):
     h = min(sec['height'], 3000)  # Cap at 3000px to avoid huge screenshots
 
     # Set viewport to section height
-    subprocess.run(['agent-browser', '--session', session, 'set', 'viewport', '$VIEW_W', str(h)],
+    subprocess.run(['agent-browser', '--session', session, 'set', 'viewport', sys.argv[3], str(h)],
                    capture_output=True, timeout=10)
 
     # Scroll to section
@@ -155,9 +155,9 @@ for i, sec in enumerate(sections):
         print(f'  ❌ {i:02d}-{name}.png FAILED')
 
 # Restore viewport
-subprocess.run(['agent-browser', '--session', session, 'set', 'viewport', '$VIEW_W', '$VIEW_H'],
+subprocess.run(['agent-browser', '--session', session, 'set', 'viewport', sys.argv[4], sys.argv[5]],
                capture_output=True, timeout=10)
-" 2>/dev/null
+" "$SESSION" "$SECTION_DIR" "$VIEW_W" "$VIEW_W" "$VIEW_H" 2>/dev/null
 
 # ── Step 3: Detect and capture key elements ──
 echo ""
@@ -228,8 +228,8 @@ echo "$ELEMENTS_JSON" | python3 -c "
 import json, sys, subprocess
 
 elements = json.load(sys.stdin)
-session = '$SESSION'
-element_dir = '$ELEMENT_DIR'
+session = sys.argv[1]
+element_dir = sys.argv[2]
 
 for i, elem in enumerate(elements):
     name = elem['name']
@@ -259,7 +259,7 @@ for i, elem in enumerate(elements):
             print(f'  ⚠️  {i:02d}-{name}.png (full viewport fallback)')
         else:
             print(f'  ❌ {i:02d}-{name}.png FAILED')
-" 2>/dev/null
+" "$SESSION" "$ELEMENT_DIR" 2>/dev/null
 
 echo "" >&2
 echo "═══ Done: $SECTION_COUNT sections, $ELEM_COUNT elements ═══" >&2

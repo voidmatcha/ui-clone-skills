@@ -167,12 +167,31 @@ if [ "${SECTION_COMPARE_QUIET:-0}" = "1" ] && [ "${_SECTION_COMPARE_QUIET_CHILD:
   mkdir -p "$DIR/sections"
   _quiet_log="$DIR/sections/section-compare.log"
   _quiet_result="$DIR/sections/result.txt"
+  _quiet_inode() {
+    if [ "$(uname -s)" = "Darwin" ]; then
+      stat -f '%i' "$1"
+    else
+      stat -c '%i' "$1"
+    fi
+  }
+  _quiet_prior_inode=""
+  if [ -f "$_quiet_result" ]; then
+    _quiet_prior_inode="$(_quiet_inode "$_quiet_result")"
+  fi
   _quiet_stamp="$(mktemp "$DIR/sections/.quiet-stamp.XXXXXX")"
   set +e
   _SECTION_COMPARE_QUIET_CHILD=1 bash "$0" "$@" > "$_quiet_log" 2>&1
   _quiet_code=$?
   set -e
-  if [ -f "$_quiet_result" ] && [ "$_quiet_result" -nt "$_quiet_stamp" ]; then
+  _quiet_current_inode=""
+  if [ -f "$_quiet_result" ]; then
+    _quiet_current_inode="$(_quiet_inode "$_quiet_result")"
+  fi
+  # macOS bash can compare mtimes only at whole-second resolution; the
+  # aggregate result is atomically replaced and has a new inode even then.
+  if [ -f "$_quiet_result" ] && { [ -z "$_quiet_prior_inode" ] \
+    || [ "$_quiet_current_inode" != "$_quiet_prior_inode" ] \
+    || [ "$_quiet_result" -nt "$_quiet_stamp" ]; }; then
     cat "$_quiet_result"
   else
     echo "section-compare: result.txt not rewritten by this run (reused or failed early); last log lines:"
@@ -587,15 +606,15 @@ if [ "$EXCLUDE_DYNAMIC" = "1" ]; then
     TSPEC_FILE="${REF_ROOT_DIR}/transition-spec.json"
   fi
   if [ -f "$TSPEC_FILE" ]; then
-    EXTRA_TARGETS=$(python3 -c "
+    EXTRA_TARGETS=$(python3 -c "import sys; 
 import json
 try:
-    d = json.loads(open('$TSPEC_FILE').read())
+    d = json.loads(open(sys.argv[1]).read())
     targets = [t.get('target','') for t in d.get('transitions', []) if t.get('dynamic') is True]
     print(', '.join(t for t in targets if t and '\"' not in t))
 except Exception:
     print('')
-" 2>/dev/null || echo "")
+" "$TSPEC_FILE" 2>/dev/null || echo "")
     if [ -n "$EXTRA_TARGETS" ]; then
       DYNAMIC_SELECTORS="$DYNAMIC_SELECTORS, $EXTRA_TARGETS"
     fi
@@ -803,10 +822,10 @@ if [ -f "$SUBSTITUTION_FILE" ]; then
   # section, AE explodes to 1M+, gate never clears. Forgiving fallback: when
   # fonts/images/videos are non-empty but structuralOnlySections is missing,
   # auto-default to ["*"] and log a hint so the agent can promote it next run.
-  PARSED=$(python3 -c "
+  PARSED=$(python3 -c "import sys; 
 import json
 try:
-    d = json.loads(open('$SUBSTITUTION_FILE').read())
+    d = json.loads(open(sys.argv[1]).read())
     pats = d.get('structuralOnlySections', [])
     if not isinstance(pats, list): pats = []
     has_subs = any(
@@ -822,7 +841,7 @@ try:
 except Exception:
     print('')
     print('0')
-" 2>/dev/null)
+" "$SUBSTITUTION_FILE" 2>/dev/null)
   SUBSTITUTION_PATTERNS="$(echo "$PARSED" | sed -n '1p')"
   SUBSTITUTION_AUTO="$(echo "$PARSED" | sed -n '2p')"
   case " $SUBSTITUTION_PATTERNS " in
@@ -850,14 +869,14 @@ if [ "$SUBSTITUTION_ALL" = "1" ]; then
   has_paid=$(python3 -c "
 import json, sys
 try:
-    d = json.loads(open('$PAID_FEATURES_FILE').read())
+    d = json.loads(open(sys.argv[1]).read())
     fonts = d.get('paidFonts', []) or []
     sdks = d.get('paidSdks', []) or []
     assets = d.get('paidAssets', []) or []
     print(1 if (fonts or sdks or assets) else 0)
 except Exception:
     print(0)
-" 2>/dev/null)
+" "$PAID_FEATURES_FILE" 2>/dev/null)
   if [ "$has_paid" != "1" ]; then
     echo "  ⛔ Wildcard substitution [\"*\"] REJECTED — paid-features.json shows no paid font / SDK / asset."
     echo "    Wholesale substitution requires evidence (a paid foundry or commercial CDN). Without it,"
@@ -1984,12 +2003,12 @@ _parse_section_count() {
   python3 -c "
 import json, sys
 try:
-    d = json.loads(open('$f').read())
+    d = json.loads(open(sys.argv[1]).read())
     print(len(d) if isinstance(d, list) else 0)
 except Exception as e:
     print(0, file=sys.stderr)
     print(0)
-" 2>/dev/null || echo "0"
+" "$f" 2>/dev/null || echo "0"
 }
 REF_COUNT=$(_parse_section_count "$DIR/sections/ref-sections.json")
 IMPL_COUNT=$(_parse_section_count "$DIR/sections/impl-sections.json")
@@ -2025,7 +2044,7 @@ PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
 # ── Step 3: Crop element screenshots per matched section ──
 echo "▸ Capturing section screenshots..."
 
-MATCH_COUNT=$(python3 -c "import json; m=json.load(open('$DIR/sections/matches.json')); print(len([x for x in m if x.get('ref') and x.get('impl')]))" 2>/dev/null || echo "0")
+MATCH_COUNT=$(python3 -c "import sys; import json; m=json.load(open(sys.argv[1])); print(len([x for x in m if x.get('ref') and x.get('impl')]))" "$DIR/sections/matches.json" 2>/dev/null || echo "0")
 
 # EC-SC-3: Zero matches means fingerprint extraction failed on one side (wrong URL, JS error,
 # CSP-blocked eval). Continuing would compare stale screenshots from a previous run —
@@ -2210,7 +2229,7 @@ if [ "$SECTION_PERCEPTUAL_DENSE" = "1" ]; then
   # disabled wholesale when ref-screenshot-asset.json reports a violation.
   # This never relaxes the existing global enforcement — only adds a guard.
   if [ -f "$DIR/ref-screenshot-asset.json" ]; then
-    _shot_status=$(python3 -c "import json;print(json.load(open('$DIR/ref-screenshot-asset.json')).get('status',''))" 2>/dev/null || echo "")
+    _shot_status=$(python3 -c "import sys; import json;print(json.load(open(sys.argv[1])).get('status',''))" "$DIR/ref-screenshot-asset.json" 2>/dev/null || echo "")
     if [ "$_shot_status" = "fail" ]; then
       PERCEPTUAL_REFSHOT_CLEAN=0
       echo "  ⛔ ref-screenshot-asset.json status=fail — perceptual pass disabled (screenshot cheat detected)."
@@ -2348,11 +2367,11 @@ NON_STRUCTURAL_PASS_COUNT=0
 
 # Build a lookup of wrapper-only sections so the AE loop can skip them.
 # These have no ref content of their own (sticky-image holders, spacer wrappers).
-WRAPPER_NAMES=$(python3 -c "
+WRAPPER_NAMES=$(python3 -c "import sys; 
 import json
-m = json.loads(open('$DIR/sections/matches.json').read())
+m = json.loads(open(sys.argv[1]).read())
 print(' '.join(x['name'] for x in m if x.get('wrapper')))
-" 2>/dev/null || echo "")
+" "$DIR/sections/matches.json" 2>/dev/null || echo "")
 
 # Guard: nullglob — if no ref PNGs were captured, the glob expands to a literal string
 PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
@@ -3231,11 +3250,11 @@ PY
 echo ""
 echo "▸ Structure comparison..."
 
-PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -c "
+PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -c "import sys; 
 import json
 from ui_clone.section_compare_sections import has_grid_layout_mismatch
 
-matches = json.loads(open('$DIR/sections/matches.json').read())
+matches = json.loads(open(sys.argv[1]).read())
 diffs = []
 
 for m in matches:
@@ -3301,7 +3320,7 @@ for m in matches:
     if issues:
         diffs.append({'section': m['name'], 'issues': issues, 'severity': sev, 'score': score})
 
-json.dump(diffs, open('$DIR/sections/structure-diff.json', 'w'), indent=2)
+json.dump(diffs, open(sys.argv[2], 'w'), indent=2)
 
 if diffs:
     # Sort by severity: critical first, then major, then minor
@@ -3322,7 +3341,7 @@ if diffs:
         print(f'  ⛔ Fix {crit} CRITICAL issue(s) first — these indicate missing/broken sections')
 else:
     print('  ✅ No structural mismatches detected')
-" 2>&1
+" "$DIR/sections/matches.json" "$DIR/sections/structure-diff.json" 2>&1
 
 # ── Summary ──
 echo ""
@@ -3380,10 +3399,8 @@ if [ "$FAIL_COUNT" -gt 0 ]; then
 fi
 
 # ── All sections passed ──
-# The Stop hook (section_gate.py) owns WIP marker cleanup — it removes .ui-re-active
-# after calling mark_passed("section-compare") and recording "done" in pipeline-state.json.
-# section-compare.sh intentionally does NOT remove the marker here, so the Stop hook
-# can still fire once more to record the completed state.
+# This checker reports only its measured section result. Final-scope Fast QA and
+# its caller own any broader completion decision.
 # An unmeasured section is absence of evidence, not evidence of absence. The
 # crop-evidence guard deliberately refuses to FAIL the impl for a blank REFERENCE
 # crop — but the run must not exit 0 either, or the pipeline records a pass over
@@ -3422,10 +3439,10 @@ if [ "$SUBSTITUTION_ALL" = "1" ]; then
   if [ ! -f "$SECTION_MAP" ] && [ -n "${REF_ROOT_DIR:-}" ] && [ -f "${REF_ROOT_DIR}/section-map.json" ]; then
     SECTION_MAP="${REF_ROOT_DIR}/section-map.json"
   fi
-  EXPECTED_SECTIONS=$(python3 -c "
+  EXPECTED_SECTIONS=$(python3 -c "import sys; 
 import json
 try:
-    d = json.loads(open('$SECTION_MAP').read())
+    d = json.loads(open(sys.argv[1]).read())
     if isinstance(d, dict):
         sections = d.get('sections', [])
     elif isinstance(d, list):
@@ -3435,7 +3452,7 @@ try:
     print(len(sections))
 except Exception:
     print(0)
-" 2>/dev/null)
+" "$SECTION_MAP" 2>/dev/null)
   REQUIRED_COVERAGE=$(( (EXPECTED_SECTIONS + 1) / 2 ))
   TOTAL_TEMPLATE=$((PASS_COUNT + FAIL_COUNT + SKIP_COUNT))
   if [ "$EXPECTED_SECTIONS" -ge 4 ] && [ "$TOTAL_TEMPLATE" -lt "$REQUIRED_COVERAGE" ]; then

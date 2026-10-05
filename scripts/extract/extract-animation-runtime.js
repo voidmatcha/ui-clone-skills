@@ -107,8 +107,8 @@
   // style itself changing as the page scrolls. Snapshot every element carrying
   // an inline transform/opacity/size at each scroll fraction, key by a stable
   // DOM index, and downstream keep only the ones whose value VARIES across
-  // scroll — that residue IS the scroll-progress-to-value curve (e.g. the eBay
-  // grid svg opacity 0->1 and its 3 g-layer scale 0.425->1).
+  // scroll — that residue IS the scroll-progress-to-value curve, such as SVG
+  // opacity or a layer scale changing with scroll progress.
   // Stable per-node identity across scroll ticks. Keying by document order
   // (querySelectorAll index) is WRONG: framer/React sites mount and unmount
   // nodes during the scroll walk, so one element lands at a different index
@@ -120,7 +120,28 @@
   const nodeIds = new WeakMap();
   const observedMotionNodes = new Set();
   let nodeCounter = 0;
-  const STYLE_FILTER = ["transform", "opacity", "width", "height", "borderRadius", "filter"];
+  const STYLE_FILTER = [
+    "transform", "opacity", "width", "height", "borderRadius", "filter",
+    "maskImage", "clipPath", "className",
+  ];
+  const classNameOf = el => typeof el.className === "string"
+    ? el.className
+    : (el.className?.baseVal || null);
+  // Class-driven motion has no inline-style registry. Observe only nodes whose
+  // class/style changes during the scroll walk, then sample those nodes with
+  // the same stable identity used for inline motion.
+  const motionMutationObserver = typeof MutationObserver === "function"
+    ? new MutationObserver(records => {
+      for (const record of records) {
+        if (record?.target?.nodeType === 1) observedMotionNodes.add(record.target);
+      }
+    })
+    : null;
+  safe(() => motionMutationObserver?.observe(document.documentElement, {
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["class", "style"],
+  }));
   const sampleInlineMotion = () => {
     const candidates = new Set();
     for (const el of document.querySelectorAll("[style]")) candidates.add(el);
@@ -135,7 +156,14 @@
       const h = s.height || null;
       const br = s.borderRadius || null;
       const f = s.filter || null;
-      const activeMotion = (t != null && t !== "none") || o != null || w != null || h != null || br != null || f != null;
+      const computed = safe(() => getComputedStyle(el)) || {};
+      const mask = computed.maskImage && computed.maskImage !== "none"
+        ? computed.maskImage
+        : (computed.webkitMaskImage && computed.webkitMaskImage !== "none" ? computed.webkitMaskImage : null);
+      const clip = computed.clipPath && computed.clipPath !== "none" ? computed.clipPath : null;
+      const className = classNameOf(el);
+      const activeMotion = (t != null && t !== "none") || o != null || w != null || h != null
+        || br != null || f != null || mask != null || clip != null;
       if (activeMotion) observedMotionNodes.add(el);
       if (!activeMotion && !observedMotionNodes.has(el)) continue;
       let id = nodeIds.get(el);
@@ -149,13 +177,16 @@
         height: h,
         borderRadius: br,
         filter: f,
+        maskImage: mask,
+        clipPath: clip,
+        className,
       };
     }
     return out;
   };
 
   // ── Scroll walk: visit N fractions, accumulate uniques ──
-  // Denser near the top: pinned scroll-scrub sections (eBay grid) complete
+  // Denser near the top: pinned scroll-scrub sections can complete
   // within the first ~10-20% of page scroll, so [0,.25,.5,.75,1] alone would
   // sample only the settled endpoints and miss the intra-section curve.
   let positions = [0, 0.05, 0.1, 0.2, 0.35, 0.55, 0.75, 1];
@@ -180,6 +211,7 @@
   const frameSignature = frame => JSON.stringify(
     Object.entries(frame || {}).map(([id, rec]) => [
       id, rec.sel, rec.transform, rec.opacity, rec.width, rec.height, rec.borderRadius, rec.filter,
+      rec.maskImage, rec.clipPath, rec.className,
     ]),
   );
 
@@ -329,6 +361,7 @@
   } catch (_e) {
     window.scrollTo({ top: origScroll, behavior: "instant" });
   }
+  safe(() => motionMutationObserver?.disconnect());
 
   const scrollTrigger = stEverPresent ? [...stMap.values()].slice(0, 50) : null;
   const webAnimations = waEverPresent ? [...waMap.values()].slice(0, 50) : null;
@@ -345,10 +378,18 @@
     const rows = [];
     for (const k of keys) {
       const byScroll = {};
-      const seen = { transform: new Set(), opacity: new Set(), width: new Set(), height: new Set(), borderRadius: new Set(), filter: new Set() };
+      const seen = {
+        transform: new Set(), opacity: new Set(), width: new Set(), height: new Set(),
+        borderRadius: new Set(), filter: new Set(), maskImage: new Set(),
+        clipPath: new Set(), className: new Set(),
+      };
       let sel = null;
       for (const pos of positions) {
-        const rec = framerFrames[pos] ? framerFrames[pos][k] : null;
+        // A class-only target may first be discovered during the down sweep.
+        // Reversible effects are sampled again on the return sweep, which can
+        // supply its earlier offsets without inventing values.
+        const rec = (framerFrames[pos] ? framerFrames[pos][k] : null)
+          || (returnFrames[pos] ? returnFrames[pos][k] : null);
         if (!rec) continue;
         if (!sel) sel = rec.sel;
         byScroll[pos] = {
@@ -358,6 +399,9 @@
           height: rec.height,
           borderRadius: rec.borderRadius,
           filter: rec.filter,
+          maskImage: rec.maskImage,
+          clipPath: rec.clipPath,
+          className: rec.className,
         };
         for (const p of STYLE_FILTER) {
           seen[p].add(rec[p] == null ? "__ui_clone_reset__" : String(rec[p]));

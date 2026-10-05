@@ -297,7 +297,7 @@ if [ -n "$OUTPUT" ]; then
   echo "$SELECTORS" | python3 -c "
 import json, sys
 sels = [l.strip() for l in sys.stdin if l.strip()]
-json.dump({'source': '$DIFF_IMG', 'elements': sels, 'count': len(sels)}, open('$OUTPUT', 'w'), indent=2)
-print(f'  Saved to $OUTPUT')
-"
+json.dump({'source': sys.argv[1], 'elements': sels, 'count': len(sels)}, open(sys.argv[2], 'w'), indent=2)
+print(f'  Saved to {sys.argv[2]}')
+" "$DIFF_IMG" "$OUTPUT"
 fi

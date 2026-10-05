@@ -64,7 +64,7 @@ if [[ "$MODE" == "after" ]]; then
   # Scoped close cannot catch a Chrome tree whose session registration already
   # disappeared. The explicit exclusive boundary makes the global fallback
   # safe and prevents that detached tree from poisoning the next run.
-  ab_reap
+  UI_CLONE_AB_REAP=1 ab_reap
   if ! bash "$CLEANUP_SESSIONS" "$PREFIX"; then
     echo "benchmark browser guard: post-reap session verification failed" >&2
     exit 1
@@ -79,7 +79,7 @@ fi
 # Start each run from a known-empty daemon state. If this or the smoke probe
 # fails, the caller must stop the benchmark rather than spending a replicate on
 # an invalid environment or switching browser platforms.
-ab_reap
+UI_CLONE_AB_REAP=1 ab_reap
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ui-clone-browser-health.XXXXXX")"
 SHOT="$TMP_DIR/health.png"

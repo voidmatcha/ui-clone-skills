@@ -61,11 +61,27 @@ LIVE_JS = r"""
         props[name] = rule.style.getPropertyValue(name);
       }
     }
+    // Sampling hint only: absent/hidden nodes remain in the artifact for
+    // later overlay states, but visible activations should precede dormant
+    // library rules when the verifier has a bounded speculative sample.
+    const activationVisible = selectorText.split(",").some(part => {
+      const activation = part.split(":hover", 1)[0].trim();
+      if (!activation) return false;
+      try {
+        return Array.from(document.querySelectorAll(activation)).some(element => {
+          const rect = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          return rect.width > 0 && rect.height > 0 &&
+            style.display !== "none" && style.visibility !== "hidden";
+        });
+      } catch (_) { return false; }
+    });
     out.push({
       selector: selectorText.slice(0, 500),
       css: String(rule.cssText || "").replace(/\s+/g, " ").slice(0, 1000),
       declarations: Object.entries(props).map(([k, v]) => `${k}: ${v}`).join("; "),
       cssProperties: props,
+      activationVisible,
       source: "live-cssom",
       context
     });
@@ -74,12 +90,13 @@ LIVE_JS = r"""
     if (!rules) return;
     for (const rule of rules) {
       try {
-        if (rule.cssRules) {
+        // Chrome exposes cssRules: [] on ordinary CSSStyleRule nodes. Record
+        // the current selector before walking nested rules, even when empty.
+        pushRule(rule, context);
+        if (rule.cssRules && rule.cssRules.length) {
           const label = rule.conditionText || rule.name || rule.type || "";
           visit(rule.cssRules, label ? context.concat(String(label)) : context);
-          continue;
         }
-        pushRule(rule, context);
       } catch (_) {}
     }
   };
@@ -269,6 +286,7 @@ def main() -> int:
     live, live_diagnostics = _live_rules()
     fallback, css_sources = _scan_downloaded_css()
     rules = _dedupe([*live, *fallback])
+    rules.sort(key=lambda rule: 0 if rule.get("activationVisible") is True else 1)
     has_evidence = bool(
         live_diagnostics.get("eval", {}).get("status") == "pass" or css_sources
     )

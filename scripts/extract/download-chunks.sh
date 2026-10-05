@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # download-chunks.sh — Download ALL JS chunks and produce initial analysis
 # Usage: bash scripts/extract/download-chunks.sh <component-dir> <url-list-file>
-#   url-list-file: one URL per line (output from agent-browser eval)
+#   url-list-file: newline URLs, a JSON array, or a browser-encoded JSON array
 # Or pipe URLs:
 #   echo '["https://...js","https://...js"]' | bash scripts/extract/download-chunks.sh <component-dir> -
 #
@@ -54,46 +54,58 @@ PY
 # ─────────────────────────────────────────────
 # 1. Parse URL list (JSON array or newline-separated)
 # ─────────────────────────────────────────────
-URLS=()
-if [ "$INPUT" = "-" ]; then
-  RAW=$(cat)
-else
-  RAW=$(cat "$INPUT")
+NORMALIZED_URLS="$(mktemp)"
+FILTERED_URLS="$(mktemp)"
+FAILED_URLS="$(mktemp)"
+trap 'rm -f -- "$NORMALIZED_URLS" "$FILTERED_URLS" "$FAILED_URLS"' EXIT
+if ! "${PYTHON_BIN:-python3}" "$SCRIPT_DIR/parse_chunk_urls.py" "$INPUT" > "$NORMALIZED_URLS"; then
+  jq -n '{status:"error",phase:"bundle",data:{files:[],libraries:[]},defects:[],errors:["invalid-url-list"]}'
+  exit 2
 fi
-
-# Try JSON array first, fall back to newline-separated
-if echo "$RAW" | jq -e '.[0]' > /dev/null 2>&1; then
-  while IFS= read -r url; do
-    URLS+=("$url")
-  done < <(echo "$RAW" | jq -r '.[]')
-else
-  while IFS= read -r url; do
-    [ -n "$url" ] && URLS+=("$url")
-  done <<< "$RAW"
+URL_COUNT=$(wc -l < "$NORMALIZED_URLS" | tr -d ' ')
+if [ "$URL_COUNT" -eq 0 ]; then
+  jq -n '{status:"error",phase:"bundle",data:{files:[],libraries:[]},defects:[],errors:["empty-url-list"]}'
+  exit 2
 fi
 
 # Filter out analytics/tracking
-FILTERED=()
-for url in "${URLS[@]}"; do
+FILTERED_COUNT=0
+while IFS= read -r url; do
   if [[ "$url" =~ (cloudflare|iubenda|analytics|gtag|gtm|hotjar|facebook|sentry) ]]; then
     continue
   fi
-  if [[ "$url" =~ ^https?:// ]]; then
-    FILTERED+=("$url")
-  fi
-done
+  printf '%s\n' "$url" >> "$FILTERED_URLS"
+  FILTERED_COUNT=$((FILTERED_COUNT + 1))
+done < "$NORMALIZED_URLS"
 
-echo -e "${GREEN}Found ${#FILTERED[@]} JS chunks to download${NC}"
+echo -e "${GREEN}Found $FILTERED_COUNT JS chunks to download${NC}"
+if [ "$FILTERED_COUNT" -eq 0 ]; then
+  jq -n '{status:"error",phase:"bundle",data:{files:[],libraries:[]},defects:[],errors:["all-urls-filtered"]}'
+  exit 2
+fi
+
+# Keep each attempt's input and derived evidence together. Existing bundles may
+# belong to another capture, so they cannot contribute to this run's verdict.
+mkdir -p "$DIR/bundle-attempts"
+ATTEMPT_DIR="$(mktemp -d "$DIR/bundle-attempts/attempt-XXXXXX")"
+mkdir -p "$ATTEMPT_DIR/bundles"
 
 # ─────────────────────────────────────────────
 # 2. Download all chunks
 # ─────────────────────────────────────────────
 DOWNLOADED=0
 FAILED=0
-for url in "${FILTERED[@]}"; do
+while IFS= read -r url; do
   FILENAME=$(basename "$url" | sed 's/?.*//')
-  if ui_clone_download_url "$url" "$DIR/bundles/$FILENAME"; then
-    SIZE=$(wc -c < "$DIR/bundles/$FILENAME" | tr -d ' ')
+  # Two different URLs can share a basename (/a/main.js vs /b/main.js). Keep the
+  # plain name for the first one; later collisions get a URL-hash prefix so no
+  # bundle is silently overwritten.
+  if [ -e "$ATTEMPT_DIR/bundles/$FILENAME" ]; then
+    _url_hash=$(printf '%s' "${url%%[?#]*}" | shasum 2>/dev/null | cut -c1-8)
+    FILENAME="${_url_hash:-dup}-$FILENAME"
+  fi
+  if ui_clone_download_url "$url" "$ATTEMPT_DIR/bundles/$FILENAME"; then
+    SIZE=$(wc -c < "$ATTEMPT_DIR/bundles/$FILENAME" | tr -d ' ')
     if [ "$SIZE" -lt 100 ]; then
       echo -e "${YELLOW}⚠️  $FILENAME — ${SIZE}B (suspiciously small)${NC}"
     else
@@ -101,14 +113,23 @@ for url in "${FILTERED[@]}"; do
     fi
     DOWNLOADED=$((DOWNLOADED + 1))
   else
-    rm -f "$DIR/bundles/$FILENAME"
     echo -e "${RED}❌${NC} Failed: $FILENAME"
+    printf '%s\n' "$url" >> "$FAILED_URLS"
     FAILED=$((FAILED + 1))
   fi
-done
+done < "$FILTERED_URLS"
 
 echo ""
 echo -e "Downloaded: $DOWNLOADED | Failed: $FAILED"
+
+if [ "$DOWNLOADED" -eq 0 ]; then
+  END_TIME=$(ui_clone_now_ms)
+  jq -n --arg attempt "$ATTEMPT_DIR" --argjson requested "$FILTERED_COUNT" \
+    --argjson failed "$FAILED" --rawfile failed_urls "$FAILED_URLS" \
+    --argjson duration "$(( END_TIME - START_TIME ))" \
+    '{status:"error",phase:"bundle",data:{files:[],libraries:[],attemptDir:$attempt,requested:$requested,succeeded:0,failed:$failed,failedUrls:($failed_urls | split("\n") | map(select(length > 0))),unavailableArtifacts:["bundle-analysis.json","bundle-map.json","signature-effects-candidates.json","bundle-extraction.json"]},defects:[],errors:["download-failed"],duration_ms:$duration}'
+  exit 2
+fi
 
 # ─────────────────────────────────────────────
 # 3. Analyze each chunk for animation libraries + transition selectors
@@ -122,7 +143,7 @@ LIBS="gsap|ScrollTrigger|ScrollSmoother|Lenis|locomotive|Flip|SplitText|motion\.
 TRANS="clipPath|xPercent|yPercent|autoAlpha|stagger|fromTo|scrollTrigger|\.to\(|\.from\("
 ANALYSIS="[]"
 
-for f in "$DIR"/bundles/*.js; do
+for f in "$ATTEMPT_DIR"/bundles/*.js; do
   [ -f "$f" ] || continue
   FNAME=$(basename "$f")
   SIZE=$(wc -c < "$f" | tr -d ' ')
@@ -163,7 +184,7 @@ for f in "$DIR"/bundles/*.js; do
   ANALYSIS=$(echo "$ANALYSIS" | jq --argjson entry "$ENTRY" '. + [$entry]')
 done
 
-echo "$ANALYSIS" | jq '.' > "$DIR/bundle-analysis.json"
+echo "$ANALYSIS" | jq '.' > "$ATTEMPT_DIR/bundle-analysis.json"
 echo ""
 echo -e "${GREEN}✅ Saved bundle-analysis.json${NC}"
 
@@ -172,37 +193,85 @@ echo -e "${GREEN}✅ Saved bundle-analysis.json${NC}"
 # ─────────────────────────────────────────────
 CHUNKS=$(echo "$ANALYSIS" | jq '[.[] | select((.libraries | type == "array" and length > 0) or (.transitions | type == "array" and length > 0)) | {file, contains: (.libraries + .transitions), key_selectors: .selectors}]')
 
-jq -n --argjson chunks "$CHUNKS" '{chunks: $chunks}' > "$DIR/bundle-map.json"
+jq -n --argjson chunks "$CHUNKS" '{chunks: $chunks}' > "$ATTEMPT_DIR/bundle-map.json"
 echo -e "${GREEN}✅ Saved bundle-map.json (skeleton — review and enrich manually)${NC}"
 
 # Deterministic signature-effect candidates (e.g. per-character scroll-scrub).
 # Elevates high-signal scroll effects into a structured artifact that
 # generation-plan.sh populates signatureEffects[] from. Best-effort.
-python3 "$(dirname "$0")/_signature_effects.py" "$DIR" "$DIR/signature-effects-candidates.json" 2>/dev/null \
-  && echo -e "${GREEN}✅ Saved signature-effects-candidates.json${NC}" || true
+SIGNATURE_READY=0
+if "${PYTHON_BIN:-python3}" "$(dirname "$0")/_signature_effects.py" "$ATTEMPT_DIR" "$ATTEMPT_DIR/signature-effects-candidates.json" 2>/dev/null \
+  && [ -f "$ATTEMPT_DIR/signature-effects-candidates.json" ] \
+  && jq -e 'type == "object"' "$ATTEMPT_DIR/signature-effects-candidates.json" >/dev/null 2>&1; then
+  SIGNATURE_READY=1
+  echo -e "${GREEN}✅ Saved signature-effects-candidates.json${NC}"
+fi
 
 # Deterministic bundle-parameter extraction (Lenis/GSAP/Framer scroll-scrub
 # tables, etc.). generation-plan.sh reads bundle-extraction.json to surface the
 # scrollScrub contract (the scroll-driven background scale/zoom). Produced here
 # unconditionally so the artifact always exists when bundles are present — the
 # Phase-5d bundle-analyzer subagent (conditional) only enriches on top. Best-effort.
-python3 "$(dirname "$0")/_bundle_extraction.py" "$DIR" "$DIR/bundle-extraction.json" 2>/dev/null \
-  && echo -e "${GREEN}✅ Saved bundle-extraction.json${NC}" || true
+EXTRACTION_READY=0
+if "${PYTHON_BIN:-python3}" "$(dirname "$0")/_bundle_extraction.py" "$ATTEMPT_DIR" "$ATTEMPT_DIR/bundle-extraction.json" 2>/dev/null \
+  && [ -f "$ATTEMPT_DIR/bundle-extraction.json" ] \
+  && jq -e 'type == "object"' "$ATTEMPT_DIR/bundle-extraction.json" >/dev/null 2>&1; then
+  EXTRACTION_READY=1
+  echo -e "${GREEN}✅ Saved bundle-extraction.json${NC}"
+fi
 
 echo "" >&2
 echo "Next: Review bundle-map.json and create transition-spec.json" >&2
 
 # ── JSON output ──
+if [ "$FAILED" -eq 0 ]; then
+  # Archive the old canonical set before publishing. Downstream scanners read
+  # bundles/ directly, so a successful rerun must not leave stale files there.
+  PREVIOUS_DIR="$(mktemp -d "$DIR/bundle-attempts/previous-XXXXXX")"
+  NEW_BUNDLES="$(mktemp -d "$DIR/bundles-next-XXXXXX")"
+  cp -R "$ATTEMPT_DIR/bundles/." "$NEW_BUNDLES/"
+  mv "$DIR/bundles" "$PREVIOUS_DIR/bundles"
+  if ! mv "$NEW_BUNDLES" "$DIR/bundles"; then
+    mv "$PREVIOUS_DIR/bundles" "$DIR/bundles"
+    exit 2
+  fi
+  for name in bundle-analysis.json bundle-map.json signature-effects-candidates.json bundle-extraction.json; do
+    [ -f "$DIR/$name" ] && mv "$DIR/$name" "$PREVIOUS_DIR/$name"
+    if [ "$name" = signature-effects-candidates.json ] && [ "$SIGNATURE_READY" -ne 1 ]; then
+      continue
+    fi
+    if [ "$name" = bundle-extraction.json ] && [ "$EXTRACTION_READY" -ne 1 ]; then
+      continue
+    fi
+    [ -f "$ATTEMPT_DIR/$name" ] && cp "$ATTEMPT_DIR/$name" "$DIR/$name"
+  done
+fi
+
 END_TIME=$(ui_clone_now_ms)
-DOWNLOADED=$(find "$DIR/bundles" -name "*.js" 2>/dev/null | python3 -c "import sys,json; print(json.dumps([l.strip() for l in sys.stdin]))" 2>/dev/null || echo "[]")
-LIBS=$(python3 -c "import json; d=json.load(open('$DIR/bundle-analysis.json')); libs=set(); [libs.update(e.get('libraries',[])) for e in d]; print(json.dumps(list(libs)))" 2>/dev/null || echo "[]")
-cat <<ENDJSON
-{
-  "status": "pass",
-  "phase": "bundle",
-  "data": { "files": $DOWNLOADED, "libraries": $LIBS },
-  "defects": [],
-  "errors": [],
-  "duration_ms": $(( END_TIME - START_TIME ))
-}
-ENDJSON
+OUTPUT_BUNDLES_DIR="$ATTEMPT_DIR/bundles"
+[ "$FAILED" -eq 0 ] && OUTPUT_BUNDLES_DIR="$DIR/bundles"
+FILES_JSON=$(find "$OUTPUT_BUNDLES_DIR" -type f -name "*.js" | sort | "${PYTHON_BIN:-python3}" -c 'import json,sys; print(json.dumps([line.strip() for line in sys.stdin]))')
+LIBS_JSON=$(jq '[.[].libraries[]] | unique' "$ATTEMPT_DIR/bundle-analysis.json")
+UNAVAILABLE_JSON='[]'
+for name in signature-effects-candidates.json bundle-extraction.json; do
+  if { [ "$name" = signature-effects-candidates.json ] && [ "$SIGNATURE_READY" -ne 1 ]; } \
+    || { [ "$name" = bundle-extraction.json ] && [ "$EXTRACTION_READY" -ne 1 ]; }; then
+    UNAVAILABLE_JSON=$(jq -n --argjson prior "$UNAVAILABLE_JSON" --arg name "$name" '$prior + [$name]')
+  fi
+done
+STATUS="pass"
+ERRORS_JSON='[]'
+EXIT_CODE=0
+if [ "$FAILED" -gt 0 ]; then
+  STATUS="error"
+  ERRORS_JSON='["download-failed"]'
+  EXIT_CODE=2
+fi
+jq -n --arg status "$STATUS" --arg attempt "$ATTEMPT_DIR" \
+  --argjson files "$FILES_JSON" --argjson libraries "$LIBS_JSON" \
+  --argjson unavailable "$UNAVAILABLE_JSON" \
+  --argjson requested "$FILTERED_COUNT" --argjson succeeded "$DOWNLOADED" \
+  --argjson failed "$FAILED" --rawfile failed_urls "$FAILED_URLS" \
+  --argjson errors "$ERRORS_JSON" --argjson duration "$(( END_TIME - START_TIME ))" \
+  '{status:$status,phase:"bundle",data:{files:$files,libraries:$libraries,attemptDir:$attempt,requested:$requested,succeeded:$succeeded,failed:$failed,failedUrls:($failed_urls | split("\n") | map(select(length > 0))),unavailableArtifacts:$unavailable},defects:[],errors:$errors,duration_ms:$duration}'
+exit "$EXIT_CODE"

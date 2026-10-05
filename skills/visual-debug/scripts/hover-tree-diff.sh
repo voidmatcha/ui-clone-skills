@@ -299,12 +299,12 @@ if [ ! -s "$TMP_IMPL" ]; then
   echo "ERROR: impl walk returned empty"; exit 2
 fi
 
-CANDIDATE_COUNT=$(python3 -c "
+CANDIDATE_COUNT=$(python3 -c "import sys; 
 import json
-with open('$TMP_IMPL') as f: raw = f.read().strip()
+with open(sys.argv[1]) as f: raw = f.read().strip()
 if raw.startswith('\"'): raw = json.loads(raw)
 print(len(json.loads(raw)))
-" 2>/dev/null || echo "0")
+" "$TMP_IMPL" 2>/dev/null || echo "0")
 echo "  ▸ Hover candidates: $CANDIDATE_COUNT"
 
 if [ "$CANDIDATE_COUNT" = "0" ]; then
@@ -318,12 +318,12 @@ if [ "$CANDIDATE_COUNT" = "0" ]; then
   if [ ! -s "$TMP_REF_WALK" ]; then
     echo "ERROR: ref walk returned empty"; rm -f "$TMP_REF_WALK"; exit 2
   fi
-  REF_CANDIDATE_COUNT=$(python3 -c "
+  REF_CANDIDATE_COUNT=$(python3 -c "import sys; 
 import json
-with open('$TMP_REF_WALK') as f: raw = f.read().strip()
+with open(sys.argv[1]) as f: raw = f.read().strip()
 if raw.startswith('\"'): raw = json.loads(raw)
 print(len(json.loads(raw)))
-" 2>/dev/null || echo "unknown")
+" "$TMP_REF_WALK" 2>/dev/null || echo "unknown")
   rm -f "$TMP_REF_WALK"
   if [ "$REF_CANDIDATE_COUNT" = "unknown" ]; then
     echo "ERROR: ref walk output was not parseable"; exit 2

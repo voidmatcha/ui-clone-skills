@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
 # transition-trajectory-compare.sh — sample N scroll positions, AE-diff per point.
 #
-# Role in the motion-check pipeline (after the staged-check redesign):
-#   This script is the CHEAP pre-filter in front of `video-motion-compare.sh`'s
-#   60fps SSIM pass. It runs first; if its 5-point trajectory diverges, the
-#   gross motion already mismatches and the expensive video step is skipped.
-#   When trajectory passes, the verdict is INCONCLUSIVE on its own (same end-
-#   state + same midpoints with a different easing curve looks identical at
-#   0/25/50/75/100) — `video-motion-compare.sh` then runs to give the
-#   authoritative SSIM verdict. See the "Staged motion check" comment in
-#   `video-motion-compare.sh` for the full rationale.
+# Role in the motion-check pipeline:
+#   This is the cheap settled-position pre-filter. It samples document
+#   quartiles plus discovered pin/sticky and target-local intervals. It catches
+#   missing, reversed, or phase-shifted scroll effects before the denser
+#   settled-position comparison; it does not measure elapsed-time velocity.
 #
 # Standalone use is still supported for ad-hoc debugging (signal triage,
 # regression bisecting); `video-motion-compare` also invokes this internally.
@@ -28,7 +24,7 @@
 #   <ref-dir>/transitions/trajectory/ref/<pct>.png
 #   <ref-dir>/transitions/trajectory/impl/<pct>.png
 #   <ref-dir>/transitions/trajectory/diff/<pct>.png
-#   <ref-dir>/transitions/trajectory-result.txt   ← scanned by post-implement gate
+#   <ref-dir>/transitions/trajectory-result.txt   ← consumed by final motion QA
 #
 # Sample points (default): 0 25 50 75 100 (percent of document scrollHeight).
 # Override: TRAJECTORY_POINTS="0 20 40 60 80 100"
@@ -39,13 +35,15 @@
 
 set -euo pipefail
 
+_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # shellcheck source=../../../scripts/lib/viewport.sh
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/lib/viewport.sh"
+source "$(cd "$_SCRIPT_DIR/../../.." && pwd)/scripts/lib/viewport.sh"
 # AE unit normalization (ImageMagick Q16 returns AE as count*65535). Without
 # this the trajectory AE/Mpx ceiling saw 65535x-inflated values and rejected
 # every point. See skills/visual-debug/scripts/lib/ae-quantum.sh.
 # shellcheck source=lib/ae-quantum.sh
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/ae-quantum.sh"
+source "$_SCRIPT_DIR/lib/ae-quantum.sh"
 
 VIEW_W="${VIEW_W:-1440}"
 VIEW_H="${VIEW_H:-900}"
@@ -193,17 +191,27 @@ MASK_JS="(() => { const protectedTargets = '${PROTECTED_TRAJ_TARGETS}'.split(','
 agent-browser --session "$SESSION_REF" eval "$MASK_JS" >/dev/null 2>&1 || true
 agent-browser --session "$SESSION_IMPL" eval "$MASK_JS" >/dev/null 2>&1 || true
 
+read_scroll_range() {
+  local session="$1"
+  agent-browser --session "$session" eval \
+    "(() => { const lenis = window.lenis; if (lenis && Number.isFinite(Number(lenis.limit)) && Number(lenis.limit) > 0) return Math.max(0, Number(lenis.limit)); return Math.max(document.documentElement.scrollHeight - window.innerHeight, 0); })()" \
+    2>/dev/null | tr -d '\n\r ' || echo "0"
+}
+
+set_scroll_position() {
+  local session="$1" y="$2"
+  agent-browser --session "$session" eval \
+    "(() => { const y = $y; const lenis = window.lenis; if (lenis && typeof lenis.scrollTo === 'function' && Number(lenis.limit) > 0) { lenis.scrollTo(y, {immediate: true, force: true}); return Math.round(Number(lenis.scroll) || y); } window.scrollTo({top: y, behavior: 'instant'}); return Math.round(window.scrollY); })()" \
+    >/dev/null
+}
+
 # Scroll height may differ between ref and impl when the impl viewport's
 # content is shorter (lazy images, missing sections). Use ref's scrollHeight
 # as the trajectory ruler; impl scrolls to the same FRACTION, not the same
 # pixel — that's the only way a 0.8x-height impl can be compared trajectory-
 # wise against the ref without phase-shifting every sample point.
-REF_HEIGHT=$(agent-browser --session "$SESSION_REF" eval \
-  "(() => Math.max(document.documentElement.scrollHeight - window.innerHeight, 0))()" 2>/dev/null \
-  | tr -d '\n\r ' || echo "0")
-IMPL_HEIGHT=$(agent-browser --session "$SESSION_IMPL" eval \
-  "(() => Math.max(document.documentElement.scrollHeight - window.innerHeight, 0))()" 2>/dev/null \
-  | tr -d '\n\r ' || echo "0")
+REF_HEIGHT=$(read_scroll_range "$SESSION_REF")
+IMPL_HEIGHT=$(read_scroll_range "$SESSION_IMPL")
 
 echo "ref scroll-range: ${REF_HEIGHT}px  impl scroll-range: ${IMPL_HEIGHT}px"
 
@@ -216,6 +224,23 @@ if [ "$REF_HEIGHT" -le 0 ] && [ "$IMPL_HEIGHT" -le 0 ]; then
   exit 0
 fi
 
+# Coarse document fractions can jump over a short pin/sticky interval. Sample
+# three interior points for every substantial reference interval. Preserve two
+# decimal places: rounding a 100,000px page to a whole percent can move a probe
+# 500px and miss the interval it was meant to cover.
+POINTS_JS="$_SCRIPT_DIR/lib/discover-trajectory-points.js"
+INTERVAL_POINTS=""
+if [ -f "$POINTS_JS" ]; then
+  INTERVAL_POINTS=$(sed "s/globalThis.__UI_CLONE_SCROLL_LIMIT__/$REF_HEIGHT/g" "$POINTS_JS" \
+    | agent-browser --session "$SESSION_REF" eval --stdin \
+    2>/dev/null | tr -d '"\n\r' || true)
+fi
+if [ -n "$INTERVAL_POINTS" ]; then
+  TRAJECTORY_POINTS=$(printf '%s\n' "$TRAJECTORY_POINTS $INTERVAL_POINTS" \
+    | tr ' ' '\n' | awk '/^[0-9]+([.][0-9]+)?$/' | sort -n | uniq | paste -sd ' ' -)
+  echo "pin/sticky interval samples: $INTERVAL_POINTS"
+fi
+
 settle_scroll_fraction() {
   local pct="$1"
   local ref_range="$REF_HEIGHT"
@@ -225,28 +250,22 @@ settle_scroll_fraction() {
   # The first jump can activate content-visibility/lazy layout and change the
   # live scroll range. Browser scroll anchoring may then move one side while
   # leaving the other at the requested offset. Re-read both ranges and apply
-  # the same fraction a second time before capture so the compared frames are
-  # actually phase-aligned.
-  for _pass in 1 2; do
-    if [ "$_pass" -eq 2 ]; then
-      ref_range=$(agent-browser --session "$SESSION_REF" eval \
-        "(() => Math.max(document.documentElement.scrollHeight - window.innerHeight, 0))()" \
-        2>/dev/null | tr -d '\n\r ' || echo "$REF_HEIGHT")
-      impl_range=$(agent-browser --session "$SESSION_IMPL" eval \
-        "(() => Math.max(document.documentElement.scrollHeight - window.innerHeight, 0))()" \
-        2>/dev/null | tr -d '\n\r ' || echo "$IMPL_HEIGHT")
+  # the same fraction until the post-activation range has been observed and
+  # applied. Three passes are intentional: some pin runtimes publish their new
+  # range only after the second jump's paint, so a two-pass probe can still
+  # capture one side at the old fraction.
+  for _pass in 1 2 3; do
+    if [ "$_pass" -ge 2 ]; then
+      ref_range=$(read_scroll_range "$SESSION_REF")
+      impl_range=$(read_scroll_range "$SESSION_IMPL")
     fi
     [[ "$ref_range" =~ ^[0-9]+([.][0-9]+)?$ ]] || ref_range="$REF_HEIGHT"
     [[ "$impl_range" =~ ^[0-9]+([.][0-9]+)?$ ]] || impl_range="$IMPL_HEIGHT"
 
     REF_Y=$(awk -v h="$ref_range" -v p="$pct" 'BEGIN { printf "%d", h * p / 100 }')
     IMPL_Y=$(awk -v h="$impl_range" -v p="$pct" 'BEGIN { printf "%d", h * p / 100 }')
-    agent-browser --session "$SESSION_REF" eval \
-      "(() => { window.scrollTo({top: $REF_Y, behavior: 'instant'}); return window.scrollY; })()" \
-      >/dev/null
-    agent-browser --session "$SESSION_IMPL" eval \
-      "(() => { window.scrollTo({top: $IMPL_Y, behavior: 'instant'}); return window.scrollY; })()" \
-      >/dev/null
+    set_scroll_position "$SESSION_REF" "$REF_Y"
+    set_scroll_position "$SESSION_IMPL" "$IMPL_Y"
     sleep "$(awk -v ms="$WAIT_SCROLL_SETTLE_MS" 'BEGIN { printf "%.3f", ms/1000 }')"
   done
 }
@@ -269,15 +288,9 @@ STRUCTURAL_ONLY_MODE="${STRUCTURAL_TRAJECTORY_MODE:-$(structural_only_mode)}"
 if [ "$STRUCTURAL_ONLY_MODE" = "true" ]; then
   SIG_DIR="$OUT_DIR/structural"
   mkdir -p "$SIG_DIR"
-  # F8: the structural-motion target selector must come from config, not be
-  # hardcoded to one site's DOM. Structural mode is a GENERAL mechanism (any site
-  # whose asset-substitution.json declares structuralOnlySections triggers it), so
-  # a hardcoded `.patch[parallax="patch"]` (ebpb only) meant every OTHER site that
-  # opted in sampled zero targets -> vacuous exit 1 -> video-motion-compare early-
-  # exits and the authoritative 60fps SSIM pass never runs. Resolve: explicit env
-  # override, else `structuralMotionSelector` in asset-substitution.json, else the
-  # historical ebpb default (back-compat). Injected via base64/atob so any quotes
-  # in the selector cannot break the JS string.
+  # Structural comparison needs a selector that identifies the moving surface.
+  # Accept an explicit override or asset-substitution declaration; an implicit
+  # site-specific default would make an empty target set look authoritative.
   STRUCT_SELECTOR="${STRUCTURAL_TRAJECTORY_SELECTOR:-}"
   if [ -z "$STRUCT_SELECTOR" ]; then
     STRUCT_SELECTOR=$(python3 - "$DIR/asset-substitution.json" <<'PY' 2>/dev/null || true
@@ -292,7 +305,15 @@ if isinstance(sel, str) and sel.strip():
 PY
 )
   fi
-  [ -n "$STRUCT_SELECTOR" ] || STRUCT_SELECTOR='.patch[parallax="patch"]'
+  if [ -z "$STRUCT_SELECTOR" ]; then
+    {
+      echo "# transition-trajectory-compare"
+      echo "# mode: structural-motion"
+      echo "❌ structural motion selector missing"
+      echo "Set STRUCTURAL_TRAJECTORY_SELECTOR or asset-substitution.json structuralMotionSelector."
+    } > "$REPORT"
+    exit 2
+  fi
   STRUCT_SEL_B64=$(printf '%s' "$STRUCT_SELECTOR" | base64 | tr -d '\n')
   SIGNATURE_JS='(() => JSON.stringify([...document.querySelectorAll(atob("'"$STRUCT_SEL_B64"'"))].map((el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el); const key = [...el.classList].filter((c) => c !== "patch").sort().join(".") || el.className; const matrix = st.transform && st.transform !== "none" ? st.transform.match(/matrix.*\(([^)]+)\)/) : null; const parts = matrix ? matrix[1].split(",").map((v) => Number.parseFloat(v.trim())) : []; const ty = parts.length >= 6 ? parts[5] : 0; return { key, className: el.className, top: r.top, left: r.left, width: r.width, height: r.height, bottom: r.bottom, right: r.right, transform: st.transform, ty, visible: r.width > 1 && r.height > 1 && r.bottom >= -200 && r.top <= window.innerHeight + 200 }; }), null, 2))()'
   {
@@ -605,7 +626,18 @@ for pct in $TRAJECTORY_POINTS; do
   IMPL_PNG="$OUT_DIR/impl/${pct}.png"
   DIFF_PNG="$OUT_DIR/diff/${pct}.png"
 
-  agent-browser --session "$SESSION_REF"  screenshot "$REF_PNG"  >/dev/null
+  # Chromium can defer rasterizing a newly exposed native-scroll subtree until
+  # the first screenshot request. Capture and discard one warm-up frame on both
+  # sides; otherwise the impl's first bottom-of-page frame can contain only a
+  # few footer descendants while the DOM and computed styles are already final.
+  # Keep each session's warm-up and authoritative frame consecutive. On the
+  # shared browser daemon, interleaving ref/impl captures can evict the first
+  # session's freshly rasterized native-scroll tiles before its final frame.
+  agent-browser --session "$SESSION_REF" screenshot "$OUT_DIR/ref/.warmup.png" >/dev/null
+  sleep 0.1
+  agent-browser --session "$SESSION_REF" screenshot "$REF_PNG" >/dev/null
+  agent-browser --session "$SESSION_IMPL" screenshot "$OUT_DIR/impl/.warmup.png" >/dev/null
+  sleep 0.1
   agent-browser --session "$SESSION_IMPL" screenshot "$IMPL_PNG" >/dev/null
 
   if [ ! -s "$REF_PNG" ] || [ ! -s "$IMPL_PNG" ]; then

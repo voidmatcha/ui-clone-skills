@@ -10,7 +10,7 @@
 
 ui_clone_exclusive_lock_acquire() {
   local lock_dir="$1" token="$2" label="$3" session="$4"
-  local attempt owner_pid owner_session
+  local attempt owner_pid owner_session owner_alive
 
   # `attempt` only bounds the retry loop; its value is intentionally unused.
   # shellcheck disable=SC2034
@@ -29,7 +29,17 @@ ui_clone_exclusive_lock_acquire() {
       owner_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
     fi
     owner_session=$(cat "$lock_dir/session" 2>/dev/null || echo unknown)
-    if [[ "$owner_pid" =~ ^[0-9]+$ ]] && kill -0 "$owner_pid" 2>/dev/null; then
+    # kill -0 fails with EPERM when the owner is alive under another uid; treat
+    # that as alive (only ESRCH / "No such process" means the owner is gone).
+    owner_alive=0
+    if [[ "$owner_pid" =~ ^[0-9]+$ ]]; then
+      if kill -0 "$owner_pid" 2>/dev/null; then
+        owner_alive=1
+      elif kill -0 "$owner_pid" 2>&1 | grep -qiE 'not permitted|EPERM'; then
+        owner_alive=1
+      fi
+    fi
+    if [ "$owner_alive" = "1" ]; then
       echo "exclusive-lock: ERROR — already running for $label (pid=$owner_pid session=$owner_session)" >&2
       return 1
     fi

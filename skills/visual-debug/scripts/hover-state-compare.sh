@@ -124,6 +124,15 @@ fi
 VIDEO_COMPARE_DYNAMIC_SELECTORS="$(dynamic_selectors_from_spec "$REF_DIR/transition-spec.json")"
 export VIDEO_COMPARE_DYNAMIC_SELECTORS
 
+# Recorder contexts reload the page; pass the measured intro settle through
+# so gated intros finish before targets are probed (recon.json introSettleMs).
+# shellcheck source=lib/intro-settle.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/intro-settle.sh"
+if [ -z "${UI_CLONE_INTRO_SETTLE_MS:-}" ]; then
+  UI_CLONE_INTRO_SETTLE_MS="$(intro_settle_wait_ms "$REF_DIR" 0)"
+  export UI_CLONE_INTRO_SETTLE_MS
+fi
+
 # Start recording only after the reference has actually settled.
 #
 # video-transition-compare.sh waits PRE_ACTION_WAIT (default 3s) before the
@@ -1606,7 +1615,7 @@ spec_claims_activation = False
 for item in spec.get("transitions") or []:
     if not isinstance(item, dict):
         continue
-    if activation not in selectors(item.get("target")):
+    if activation not in selectors(item.get("target") or item.get("selector")):
         continue
     spec_claims_activation = True
     if str(item.get("affectedTargetAbsent") or "").strip():
@@ -1672,13 +1681,66 @@ NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 if [ ! -f "$REGIONS" ] && [ ! -f "$HOVER_CSS" ] && [ ! -f "$HOVER_CAND" ] \
   && [ ! -f "$HOVER_MANIFEST" ]; then
   EXTRACT_HOVER_CSS="$PROJECT_ROOT/scripts/extract/extract-hover-css-rules.sh"
+  DISCOVERY_LOG="$OUT_DIR/hover-discovery.log"
   if [ -f "$EXTRACT_HOVER_CSS" ]; then
+    DISCOVERY_RC=0
     bash "$EXTRACT_HOVER_CSS" "$SESSION-hover-bootstrap" "$REF_DIR" "$ORIG_URL" \
-      >/dev/null 2>&1 || true
+      >"$DISCOVERY_LOG" 2>&1 || DISCOVERY_RC=$?
     # The extractor leaves its session open; a leaked Chrome per run slowed a
     # CI run into timeouts.
     agent-browser --session "$SESSION-hover-bootstrap" close >/dev/null 2>&1 || true
+    if [ "$DISCOVERY_RC" -ne 0 ] || [ ! -f "$HOVER_CSS" ]; then
+      echo "⚠️ UNMEASURABLE: hover discovery failed or produced no artifact (exit $DISCOVERY_RC); diagnostic log: $DISCOVERY_LOG" >> "$RESULT"
+      echo "Wrote $RESULT"
+      exit 2
+    fi
+  else
+    echo "⚠️ UNMEASURABLE: hover discovery extractor is unavailable: $EXTRACT_HOVER_CSS" >> "$RESULT"
+    echo "Wrote $RESULT"
+    exit 2
   fi
+fi
+
+# Existing artifacts suppress live discovery. Reject malformed or failed
+# artifacts before treating an empty target list as evidence of no hover.
+if ! python3 - "$REGIONS" "$HOVER_CSS" "$HOVER_CAND" "$HOVER_MANIFEST" <<'PY'
+import json
+import sys
+
+from pathlib import Path
+
+for kind, name in zip(("regions", "css", "candidates", "manifest"), sys.argv[1:]):
+    path = Path(name)
+    if not path.is_file():
+        continue
+    try:
+        with path.open(encoding="utf-8") as handle:
+            artifact = json.load(handle)
+    except (OSError, ValueError):
+        print(path)
+        raise SystemExit(1)
+    if isinstance(artifact, dict) and artifact.get("status", "pass") != "pass":
+        print(path)
+        raise SystemExit(1)
+    if kind == "regions":
+        valid = isinstance(artifact, (dict, list))
+    elif kind == "manifest":
+        valid = isinstance(artifact, dict) and isinstance(artifact.get("entries"), list)
+    else:
+        field = "rules" if kind == "css" else "candidates"
+        valid = isinstance(artifact, list) or (
+            isinstance(artifact, dict)
+            and isinstance(artifact.get(field), list)
+            and artifact.get("status", "pass") == "pass"
+        )
+    if not valid:
+        print(path)
+        raise SystemExit(1)
+PY
+then
+  echo "⚠️ UNMEASURABLE: hover discovery artifact is invalid or failed; check regions/hover CSS/candidates/manifest in $REF_DIR" >> "$RESULT"
+  echo "Wrote $RESULT"
+  exit 2
 fi
 
 # Extract (name, triggerType, selector) tuples where triggerType matches the
@@ -1691,7 +1753,7 @@ track_temp_file "$TARGETS_FILE"
 if command -v jq >/dev/null 2>&1; then
   if [ -f "$HOVER_CSS" ]; then
     jq -r '(if type=="array" then . else (.rules // []) end)
-      | map((.activation // (.selector | split(",")[0] | split(":")[0] | gsub("^\\s+|\\s+$";""))) as $activation
+      | map((.activation // (.selector | split(",")[0] | split(":hover")[0] | gsub("^\\s+|\\s+$";""))) as $activation
         | select($activation | type == "string" and length > 0)
         | {name:$activation, triggerType:"synth-hover-css", selector:$activation})
       | .[]
@@ -1766,11 +1828,14 @@ RESOLVED_POOL_EMPTY=0
 # carry no obligation and stay in the speculative pool.
 CAPPED_TARGETS="$(mktemp)"
 track_temp_file "$CAPPED_TARGETS"
-python3 - "$TARGETS_FILE" "$MAX_HOVER_TARGETS" "$REF_DIR/transition-spec.json" "$RESULT" > "$CAPPED_TARGETS" <<'PY'
+DECLARED_HOVER_FILE="$(mktemp)"
+track_temp_file "$DECLARED_HOVER_FILE"
+python3 - "$TARGETS_FILE" "$MAX_HOVER_TARGETS" "$REF_DIR/transition-spec.json" "$RESULT" "$DECLARED_HOVER_FILE" > "$CAPPED_TARGETS" <<'PY'
 import json
 import sys
 
 targets_path, limit_raw, spec_path, result_path = sys.argv[1:5]
+declared_path = sys.argv[5] if len(sys.argv) > 5 else None
 try:
     limit = int(limit_raw)
 except Exception:
@@ -1809,12 +1874,16 @@ if spec_is_obligation:
     for item in spec.get("transitions") or []:
         if not isinstance(item, dict) or not hover_trigger(item.get("trigger")):
             continue
-        for sel in selectors(item.get("target")):
+        for sel in selectors(item.get("target") or item.get("selector")):
             if sel in protected_seen:
                 continue
             protected_seen.add(sel)
             name = str(item.get("id") or sel).replace("\t", " ").replace("\n", " ")
             protected.append((name, "spec-hover", sel))
+
+if declared_path:
+    with open(declared_path, "w", encoding="utf-8") as handle:
+        json.dump(protected, handle)
 
 candidates = []
 seen = set()
@@ -1874,6 +1943,38 @@ if [ ! -s "$TARGETS_FILE" ] || [ "$RESOLVED_POOL_EMPTY" = 1 ]; then
     echo "Wrote $RESULT"
     exit 1
   fi
+  if ! python3 - "$REF_DIR/states/hover/summary.json" "$HOVER_MANIFEST" "$HOVER_CSS" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+summary_path, manifest_path, css_path = map(Path, sys.argv[1:])
+try:
+    css = json.loads(css_path.read_text(encoding="utf-8")) if css_path.is_file() else None
+    capture_produced = isinstance(css, dict) and css.get("source") == "scripts/extract/capture-hover.sh"
+    if not manifest_path.is_file() and not capture_produced:
+        sys.exit(0)
+    if not manifest_path.is_file():
+        sys.exit(2)
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    counts = [summary[key] for key in (
+        "candidatesFound", "candidatesProcessed", "candidatesWithAnySignal"
+    )]
+    complete = (
+        summary.get("checked") is True
+        and all(type(value) is int and value >= 0 for value in counts)
+        and counts[0] == counts[1]
+        and counts[2] == 0
+    )
+except (OSError, ValueError, KeyError, TypeError):
+    complete = False
+sys.exit(0 if complete else 2)
+PY
+  then
+    echo "⚠️ UNMEASURABLE: hover discovery was incomplete or its companion artifacts are missing/invalid; no-hover is unverified" >> "$RESULT"
+    echo "Wrote $RESULT"
+    exit 2
+  fi
   echo "✅ no hover regions found and no hasHover signal — nothing to compare" >> "$RESULT"
   echo "Wrote $RESULT"
   exit 0
@@ -1912,7 +2013,7 @@ for item in sub.get("skips") or []:
 for t in spec.get("transitions") or []:
     if not isinstance(t, dict) or str(t.get("id", "")) not in skip_ids:
         continue
-    for sel in str(t.get("target") or "").split(","):
+    for sel in str(t.get("target") or t.get("selector") or "").split(","):
         sel = sel.strip()
         if sel and "*" not in sel:
             print(sel)
@@ -1948,7 +2049,26 @@ if [ -s "$SKIP_SELECTORS_FILE" ] && [ -s "$TARGETS_FILE" ]; then
       exit 2
     fi
     if [ "$_known_skip_fallback_status" -eq 0 ]; then
-      echo "✅ fallback probe covered all hoverable entries (hover-fallback.json)" >> "$RESULT"
+      _known_skip_verified=$(python3 - "$REF_DIR/hover-fallback.json" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        report = json.load(handle)
+    entries = report.get("entries", []) if report.get("runtimeScanned") is True else []
+    print(sum(entry.get("status") in {"verified", "static-verified"}
+              for entry in entries if isinstance(entry, dict)))
+except (OSError, ValueError, AttributeError):
+    print(0)
+PY
+)
+      if [ "$_known_skip_verified" -eq 0 ]; then
+        echo "INCOMPLETE: no selected hover target was measured and fallback verified none; all selected targets were known-skips" >> "$RESULT"
+        echo "Wrote $RESULT"
+        exit 2
+      fi
+      echo "✅ fallback probe verified $_known_skip_verified hoverable entry(s) (hover-fallback.json)" >> "$RESULT"
       echo "Wrote $RESULT"
       exit 0
     elif [ "$_known_skip_fallback_status" -eq 1 ]; then
@@ -2279,7 +2399,15 @@ PY
 }
 
 FALLBACK_FAILED=0
+FALLBACK_RAN=0
 if hover_fallback_has_unmeasured_entries; then
+  FALLBACK_RAN=1
+  if [ -z "${PLAN_FILE:-}" ]; then
+    PLAN_FILE="$(mktemp)"
+    track_temp_file "$PLAN_FILE"
+    PYTHONPATH="$SCRIPT_PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
+      python3 -m ui_clone.hover_probe plan "$REF_DIR" > "$PLAN_FILE" 2>/dev/null || true
+  fi
   echo "▸ per-entry fallback probe (measured runs: $RUN_COUNT)"
   _fallback_status=0
   register_hover_session "${SESSION}-hfb"
@@ -2298,13 +2426,86 @@ if hover_fallback_has_unmeasured_entries; then
     UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
   fi
 else
-  echo "▸ per-entry fallback probe skipped — all planned hover entries covered by measured runs" >> "$RESULT"
+  echo "▸ per-entry fallback probe skipped — planner has no unmeasured entries; declared coverage reconciled below" >> "$RESULT"
+fi
+
+# Reconcile declared selectors independently of the fallback planner: a
+# dropped obligation cannot be made complete by an empty or reduced plan.
+DECLARED_COVERAGE_STATUS=0
+python3 - "$DECLARED_HOVER_FILE" "$MEASURED_SEL_FILE" "$RESULT" \
+    "${PLAN_FILE:-}" "$REF_DIR/hover-fallback.json" "$FALLBACK_RAN" <<'PY' || DECLARED_COVERAGE_STATUS=$?
+import json
+import sys
+
+declared_path, measured_path, result_path, plan_path, fallback_path, fallback_ran = sys.argv[1:]
+
+def load(path, default):
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+declared = load(declared_path, None)
+if not isinstance(declared, list):
+    with open(result_path, "a", encoding="utf-8") as handle:
+        handle.write("INCOMPLETE: declared hover coverage snapshot is unavailable\n")
+    raise SystemExit(2)
+measured = set(open(measured_path, encoding="utf-8").read().splitlines())
+report = open(result_path, encoding="utf-8").read().splitlines()
+covered = set(measured)
+for _, _, selector in declared:
+    if any(line.startswith(f"## {selector} (") and " — known-skip: " in line for line in report):
+        covered.add(selector)
+
+fallback = load(fallback_path, {}) if fallback_ran == "1" else {}
+if isinstance(fallback, dict) and fallback.get("runtimeScanned") is True:
+    verdicts = {
+        str(entry.get("id")): entry.get("status")
+        for entry in fallback.get("entries", []) if isinstance(entry, dict)
+    }
+    for entry in load(plan_path, []):
+        if isinstance(entry, dict) and verdicts.get(str(entry.get("id"))) in {"verified", "static-verified", "skip", "fail"}:
+            covered.update(entry.get("selectors") or [])
+
+missing = [selector for _, _, selector in declared if selector not in covered]
+with open(result_path, "a", encoding="utf-8") as handle:
+    handle.write(f"# declared coverage: {len(declared) - len(missing)}/{len(declared)} protected selector(s) accounted for\n")
+    for selector in missing:
+        handle.write(f"INCOMPLETE: declared hover selector has no measured run, known-skip, or fallback verdict: {selector}\n")
+raise SystemExit(2 if missing else 0)
+PY
+
+# A capped speculative sample can contain only absent nodes while a visible
+# hover candidate remains later in the list. A fallback made solely of skips
+# does not turn zero actual measurements into a verified hover result.
+ZERO_MEASURED_COVERAGE=0
+if [ "$RUN_COUNT" -eq 0 ]; then
+  VERIFIED_FALLBACK=0
+  if [ "$FALLBACK_RAN" -eq 1 ] && [ -f "$REF_DIR/hover-fallback.json" ]; then
+    VERIFIED_FALLBACK=$(python3 - "$REF_DIR/hover-fallback.json" <<'PY'
+import json
+import sys
+try:
+    report = json.load(open(sys.argv[1], encoding="utf-8"))
+    entries = report.get("entries", []) if report.get("runtimeScanned") is True else []
+    print(sum(entry.get("status") in {"verified", "static-verified"} for entry in entries if isinstance(entry, dict)))
+except (OSError, ValueError, AttributeError):
+    print(0)
+PY
+)
+  fi
+  if [ "$VERIFIED_FALLBACK" -eq 0 ]; then
+    ZERO_MEASURED_COVERAGE=1
+    echo "INCOMPLETE: no selected hover target was measured and fallback verified none; capped or absent candidates remain unproven" >> "$RESULT"
+  fi
 fi
 
 {
   echo
   echo "# coverage: measured=$RUN_COUNT failed=$FAIL_COUNT unmeasurable=$UNMEASURABLE_COUNT fallbackFailed=$FALLBACK_FAILED"
-  if [ "$FALLBACK_FAILED" -eq 1 ]; then
+  if [ "$DECLARED_COVERAGE_STATUS" -ne 0 ] || [ "$ZERO_MEASURED_COVERAGE" -eq 1 ]; then
+    echo "INCOMPLETE: declared hover coverage is unresolved"
+  elif [ "$FALLBACK_FAILED" -eq 1 ]; then
     echo "❌ fallback probe FAILED for at least one unmeasured hoverable entry (hover-fallback.json)"
   elif [ "$FAIL_COUNT" -gt 0 ]; then
     echo "❌ $FAIL_COUNT/$RUN_COUNT hover target-run(s) diverged"
@@ -2320,7 +2521,11 @@ echo "Wrote $RESULT"
 # diverging MEASURED run must fail the gate too, not just a fallback-probe
 # failure. Exiting 0 on FAIL_COUNT>0 left every exit-code consumer (the
 # dispatcher) reporting clean while ❌ rows sat in the result text.
-if [ "$FALLBACK_FAILED" -eq 1 ] || [ "$FAIL_COUNT" -gt 0 ]; then
+if [ "$DECLARED_COVERAGE_STATUS" -ne 0 ]; then
+  exit 2
+elif [ "$ZERO_MEASURED_COVERAGE" -eq 1 ]; then
+  exit 2
+elif [ "$FALLBACK_FAILED" -eq 1 ] || [ "$FAIL_COUNT" -gt 0 ]; then
   exit 1
 elif [ "$UNMEASURABLE_COUNT" -gt 0 ]; then
   exit 2

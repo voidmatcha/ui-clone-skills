@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # idle-reset.sh — shared idle-state reset preamble for ground-truth extraction.
 #
 # SOURCE this file (do not exec it). It is the SINGLE definition of the

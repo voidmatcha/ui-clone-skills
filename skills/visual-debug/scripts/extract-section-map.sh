@@ -128,6 +128,21 @@ cat <<'JSEOF' > "$EVAL_JS_FILE"
         collectSections(el, depth, allowPassThrough);
       } else if ((semanticTags.has(tag) || semanticRoles.has(role)) && h > 50) {
         if (h > VIEWPORT_H * 2) {
+          // A pinned scene with one in-flow sticky child uses this semantic
+          // ancestor for its scroll range. Selecting the sticky child alone
+          // makes the scaffold reparent decorative absolute siblings into a
+          // second full-height section and doubles the document height.
+          const inFlow = elementChildren(el).filter(child => {
+            const pos = getComputedStyle(child).position;
+            return pos !== 'absolute' && pos !== 'fixed';
+          });
+          const pinnedScene = inFlow.length === 1
+            && getComputedStyle(inFlow[0]).position === 'sticky'
+            && inFlow[0].getBoundingClientRect().height >= VIEWPORT_H * 0.5;
+          if (pinnedScene) {
+            containers.push(el);
+            return;
+          }
           // D1 (loop-nvti-0): decompose-then-keep. A semantic container
           // taller than 2x viewport is decomposed — but when the recursion
           // collects NOTHING inside it (children are runtime-built or
@@ -365,7 +380,7 @@ agent-browser --session "$SESSION" eval "$EVAL_JS" > "$TMP_OUT" 2>&1 || {
 # string on disk. Same unwrap-and-validate pattern as extract-dom.sh.
 if ! UI_CLONE_CAPTURED_IDLE="$CAPTURED_IDLE" python3 -c "
 import json, os, sys
-d = json.load(open('$TMP_OUT'))
+d = json.load(open(sys.argv[1]))
 if isinstance(d, str):
     d = json.loads(d)
 if not isinstance(d, dict):
@@ -381,8 +396,8 @@ if ci:
         d['capturedIdle'] = json.loads(ci)
     except Exception:
         d['capturedIdle'] = {'reset': False, 'idle': None, 'note': 'provenance-parse-failed'}
-json.dump(d, open('$OUT_PATH', 'w'), indent=2, ensure_ascii=False)
-" 2>&1; then
+json.dump(d, open(sys.argv[2], 'w'), indent=2, ensure_ascii=False)
+" "$TMP_OUT" "$OUT_PATH" 2>&1; then
   echo "extract-section-map: output failed schema validation" >&2
   head -c 500 "$TMP_OUT" >&2
   rm -f "$TMP_OUT"
@@ -390,10 +405,10 @@ json.dump(d, open('$OUT_PATH', 'w'), indent=2, ensure_ascii=False)
 fi
 rm -f "$TMP_OUT"
 
-SECTION_COUNT=$(python3 -c "
+SECTION_COUNT=$(python3 -c "import sys; 
 import json
-d = json.load(open('$OUT_PATH'))
+d = json.load(open(sys.argv[1]))
 print(len(d.get('sections', [])))
-")
+" "$OUT_PATH")
 echo "extract-section-map: wrote $OUT_PATH"
 echo "  sections: $SECTION_COUNT"

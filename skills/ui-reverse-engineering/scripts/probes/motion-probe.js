@@ -154,7 +154,17 @@ function motionProbe() {
       out.waapi = D.getAnimations({ subtree: true }).slice(0, 400).map((animation) => {
         const effect = animation.effect;
         const timing = effect && effect.getTiming ? effect.getTiming() : {};
-        return { target: effect && effect.target ? elementSelector(effect.target) : null, playState: animation.playState, playbackRate: animation.playbackRate, currentTime: animation.currentTime, timing: serializable(timing), keyframes: effect && effect.getKeyframes ? serializable(effect.getKeyframes()) : [] };
+        return {
+          target: effect && effect.target ? elementSelector(effect.target) : null,
+          sourceType: animation.constructor && animation.constructor.name || 'Animation',
+          animationName: animation.animationName || null,
+          transitionProperty: animation.transitionProperty || null,
+          playState: animation.playState,
+          playbackRate: animation.playbackRate,
+          currentTime: animation.currentTime,
+          timing: serializable(timing),
+          keyframes: effect && effect.getKeyframes ? serializable(effect.getKeyframes()) : [],
+        };
       });
     }
   } catch (error) { out.notes.push('WAAPI scan failed: ' + error.message); }
@@ -185,8 +195,16 @@ function motionProbe() {
   } catch (_) {}
   try {
     const lenis = W.lenis || W.__lenis;
+    const root = D.documentElement;
+    const lenisClass = !!(root && root.classList && root.classList.contains('lenis'));
     if (lenis) out.lenis = { options: serializable(lenis.options || {}), isScrolling: lenis.isScrolling, isSmooth: lenis.isSmooth, velocity: lenis.velocity };
     else if (W.Lenis) out.lenis = { constructorPresent: true };
+    else if (W.lenisVersion || lenisClass) {
+      // Bundled Lenis exposes no instance, but sets globalThis.lenisVersion and html.lenis.
+      out.lenis = { bundled: true, version: W.lenisVersion || null, htmlClass: lenisClass };
+      out.libraries.Lenis = (W.lenisVersion || 'unknown') + ' (bundled)';
+      out.notes.push('Lenis is bundled without a public instance; recover options from bundle evidence.');
+    }
   } catch (_) {}
   try {
     out.sliders = Array.from(D.querySelectorAll('.swiper,.splide,.flickity-enabled,[data-embla]')).slice(0, 50).map((element) => ({ target: elementSelector(element), kind: element.matches('.swiper') ? 'swiper' : element.matches('.splide') ? 'splide' : element.matches('.flickity-enabled') ? 'flickity' : 'embla' }));

@@ -258,11 +258,25 @@ _detect_scroller_js='(() => {
 ORIG_SCROLLER=$(agent-browser --session "$SESSION_REF" eval "$_detect_scroller_js" 2>&1)
 IMPL_SCROLLER=$(agent-browser --session "$SESSION_IMPL" eval "$_detect_scroller_js" 2>&1)
 
+# Allow-list for the detected scroller selector (tag[#id][.class]). Anything
+# else (ids/classes with `:`, quotes, brackets, ...) falls back to the document
+# scroller instead of flowing into a JS string.
+_validate_scroller() {
+  local sel="$1"
+  if [ "$sel" = "__document__" ] || [[ "$sel" =~ ^[a-z][a-z0-9]*(#[a-zA-Z][a-zA-Z0-9_-]*)?(\.[a-zA-Z][a-zA-Z0-9_-]*)?$ ]]; then
+    echo "$sel"
+  else
+    echo "  WARN: scroller selector '$sel' rejected by allow-list; using document scroll" >&2
+    echo "__document__"
+  fi
+}
 _extract_height() {
   python3 -c "import sys, json; v=sys.argv[1]; d=json.loads(v) if v.startswith('{') or v.startswith('\"') else None; print(d['sh'] if isinstance(d, dict) else (json.loads(v) if v.startswith('\"') else int(v)))" "$1" 2>/dev/null || echo ""
 }
 _extract_sel() {
-  python3 -c "import sys, json; v=sys.argv[1]; d=json.loads(v) if v.startswith('{') else None; print(d['sel'] if isinstance(d, dict) and 'sel' in d else '__document__')" "$1" 2>/dev/null || echo "__document__"
+  local _sel
+  _sel=$(python3 -c "import sys, json; v=sys.argv[1]; d=json.loads(v) if v.startswith('{') else None; print(d['sel'] if isinstance(d, dict) and 'sel' in d else '__document__')" "$1" 2>/dev/null || echo "__document__")
+  _validate_scroller "$_sel"
 }
 
 ORIG_HEIGHT=$(_extract_height "$ORIG_SCROLLER")
@@ -302,12 +316,28 @@ echo ""
 
 _scroll_js() {
   local sel="$1"; local y="$2"
+  local sel_json
+  sel_json=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$sel")
   if [ "$sel" = "__document__" ]; then
     echo "(() => { window.scrollTo(0, $y); window.dispatchEvent(new Event('scroll')); return $y; })()"
   else
     # Use the detected selector; dispatch a 'scroll' event so libraries that listen
     # for scroll events (Lenis, IntersectionObserver poll) re-evaluate.
-    echo "(() => { const w = document.querySelector('$sel'); if (!w) { window.scrollTo(0, $y); window.dispatchEvent(new Event('scroll')); return $y; } w.scrollTop = $y; w.dispatchEvent(new Event('scroll')); return w.scrollTop; })()"
+    echo "(() => { const w = document.querySelector($sel_json); if (!w) { window.scrollTo(0, $y); window.dispatchEvent(new Event('scroll')); return $y; } w.scrollTop = $y; w.dispatchEvent(new Event('scroll')); return w.scrollTop; })()"
+  fi
+}
+
+# Run a scroll eval and fail explicitly when agent-browser reports an error
+# (silently continuing would screenshot an unscrolled page and diff garbage).
+_scroll_eval() {
+  local session="$1" sel="$2" y="$3" out
+  if ! out=$(agent-browser --session "$session" eval "$(_scroll_js "$sel" "$y")" 2>&1); then
+    echo "ERROR: scroll eval failed in session $session (selector=$sel, y=$y): $out" >&2
+    exit 1
+  fi
+  if printf '%s' "$out" | grep -qiE '^(error|✗)|"error"|Uncaught|SyntaxError'; then
+    echo "ERROR: scroll eval reported an error in session $session (selector=$sel, y=$y): $out" >&2
+    exit 1
   fi
 }
 
@@ -393,7 +423,7 @@ if [ "$SCROLL_CAPTURE_MODE" != "percent" ]; then
       --max-anchors "$SCROLL_ANCHOR_MAX" \
       --sticky "$DIR/sticky-elements.json" \
       --transition-spec "$DIR/transition-spec.json" 2>&1; then
-    ANCHOR_COUNT=$(python3 -c "import json; print(len(json.load(open('$ANCHOR_PLAN'))))" 2>/dev/null || echo "0")
+    ANCHOR_COUNT=$(python3 -c "import sys; import json; print(len(json.load(open(sys.argv[1]))))" "$ANCHOR_PLAN" 2>/dev/null || echo "0")
     if [ "${ANCHOR_COUNT:-0}" -ge "${SCROLL_ANCHOR_MIN_COUNT:-4}" ]; then
       USE_ANCHOR_PLAN=1
       EXPECTED_CAPTURE_COUNT="$ANCHOR_COUNT"
@@ -411,10 +441,8 @@ echo "▸ Capturing (interleaved)..."
 if [ "$USE_ANCHOR_PLAN" = "1" ]; then
   while IFS=$'\t' read -r NAME Y_REF Y_IMPL REASON; do
     [ -n "$NAME" ] || continue
-    # shellcheck disable=SC2069
-    agent-browser --session "$SESSION_REF" eval "$(_scroll_js "$ORIG_SEL" "$Y_REF")" 2>&1 > /dev/null
-    # shellcheck disable=SC2069
-    agent-browser --session "$SESSION_IMPL" eval "$(_scroll_js "$IMPL_SEL" "$Y_IMPL")" 2>&1 > /dev/null
+    _scroll_eval "$SESSION_REF" "$ORIG_SEL" "$Y_REF"
+    _scroll_eval "$SESSION_IMPL" "$IMPL_SEL" "$Y_IMPL"
 
     sleep "$(awk "BEGIN { printf \"%.3f\", $WAIT_SCROLL / 1000 }")"
 
@@ -435,10 +463,8 @@ else
     Y_REF=$(awk "BEGIN { printf \"%d\", $ORIG_HEIGHT * $PCT / 100 }")
     Y_IMPL=$(awk "BEGIN { printf \"%d\", $IMPL_HEIGHT * $PCT / 100 }")
 
-    # shellcheck disable=SC2069
-    agent-browser --session "$SESSION_REF" eval "$(_scroll_js "$ORIG_SEL" "$Y_REF")" 2>&1 > /dev/null
-    # shellcheck disable=SC2069
-    agent-browser --session "$SESSION_IMPL" eval "$(_scroll_js "$IMPL_SEL" "$Y_IMPL")" 2>&1 > /dev/null
+    _scroll_eval "$SESSION_REF" "$ORIG_SEL" "$Y_REF"
+    _scroll_eval "$SESSION_IMPL" "$IMPL_SEL" "$Y_IMPL"
 
     sleep "$(awk "BEGIN { printf \"%.3f\", $WAIT_SCROLL / 1000 }")"
 

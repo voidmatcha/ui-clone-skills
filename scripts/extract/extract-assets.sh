@@ -349,12 +349,12 @@ END_TIME=$(ui_clone_now_ms)
 ASSETS=$(python3 -c "
 import json, os, sys
 assets = []
-for d, t in [('$PUBLIC/videos', 'video'), ('$PUBLIC/fonts', 'font')]:
+for d, t in [(sys.argv[1] + '/videos', 'video'), (sys.argv[1] + '/fonts', 'font')]:
     if os.path.isdir(d):
         for f in os.listdir(d):
             assets.append({'type': t, 'path': os.path.join(d, f)})
 print(json.dumps(assets))
-" 2>/dev/null || echo "[]")
+" "$PUBLIC" 2>/dev/null || echo "[]")
 cat <<ENDJSON
 {
   "status": "pass",

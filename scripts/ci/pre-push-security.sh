@@ -113,6 +113,7 @@ for p in "${secret_patterns[@]}"; do
   # would silently drop it exactly like bin/ui-clone did).
   hits=$(_scan_tracked "$p" \
     '*.sh' '*.md' '*.json' '*.yaml' '*.yml' '*.py' '*.toml' '*.lock' \
+    '*.js' '*.mjs' '*.ts' '*.html' \
     '.npmrc' '*/.npmrc' '.env*' '*/.env*' 'bin/ui-clone' | \
     grep -vE 'evals\.json' | \
     _drop_placeholder_token_lines "$p" || true)
@@ -184,7 +185,7 @@ fi
 syntax_fail=0
 while IFS= read -r f; do
   "$SYNTAX_BASH" -n "$f" 2>/dev/null || { err "syntax error: $f"; syntax_fail=$((syntax_fail + 1)); }
-done < <(find scripts hooks -name '*.sh' -type f 2>/dev/null; [ -f install.sh ] && printf '%s\n' install.sh)
+done < <(find scripts skills hooks -name '*.sh' -type f 2>/dev/null; [ -f install.sh ] && printf '%s\n' install.sh)
 [ "$syntax_fail" -eq 0 ] && ok "all shell scripts parse"
 
 if command -v shellcheck >/dev/null 2>&1; then
@@ -193,7 +194,7 @@ if command -v shellcheck >/dev/null 2>&1; then
   while IFS= read -r f; do
     e=$(shellcheck -S error "$f" 2>&1 | grep -c '^In ' || true)
     sc_errors=$((sc_errors + e))
-  done < <(find scripts hooks -name '*.sh' -type f 2>/dev/null; [ -f install.sh ] && printf '%s\n' install.sh)
+  done < <(find scripts skills hooks -name '*.sh' -type f 2>/dev/null; [ -f install.sh ] && printf '%s\n' install.sh)
   [ "$sc_errors" -eq 0 ] && ok "shellcheck error-level clean" || err "shellcheck errors: $sc_errors"
 fi
 

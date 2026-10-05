@@ -31,11 +31,11 @@
 #   sessions (the marker is a per-Chrome uuid, not the --session name), so it
 #   tears down EVERY agent-browser session on the machine — including a sibling
 #   capture batch running concurrently, and any unrelated browser work. Call it
-#   ONLY at a serial boundary (loop-iteration start, before this batch opens its
+#   ONLY (with UI_CLONE_AB_REAP=1) at a serial boundary (loop-iteration start, before this batch opens its
 #   own sessions) — never from inside a capture that may run alongside another.
 #
 # Env:
-#   UI_CLONE_AB_REAP           — "0" disables ab_reap (no-op); default enabled.
+#   UI_CLONE_AB_REAP           — "1" opts in to the global reap; unset/"0" = no-op.
 #   UI_CLONE_AB_REAP_TIMEOUT   — bound (s) on the `close --all` step (def 8).
 #   AGENT_BROWSER_HOME         — session-registration dir (def ~/.agent-browser).
 
@@ -56,10 +56,11 @@ _ab_prune_engines() {
   printf '%s' "$_n"
 }
 
-# ab_reap — see header. Honors UI_CLONE_AB_REAP=0 as a no-op so a caller can be
-# wired unconditionally yet disabled by env in a concurrent context.
+# ab_reap — see header. Global reaping is OPT-IN: it is a no-op unless the
+# caller sets UI_CLONE_AB_REAP=1, so it can never kill another run's sessions by
+# accident. Callers that own an exclusive boundary set the variable explicitly.
 ab_reap() {
-  if [ "${UI_CLONE_AB_REAP:-1}" = "0" ]; then
+  if [ "${UI_CLONE_AB_REAP:-0}" != "1" ]; then
     return 0
   fi
   local timeout="${UI_CLONE_AB_REAP_TIMEOUT:-8}"

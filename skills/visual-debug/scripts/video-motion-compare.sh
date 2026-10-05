@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# video-motion-compare.sh — 60fps motion comparison entry point.
+# video-motion-compare.sh — motion comparison entry point.
 #
 # Why this wrapper:
 #   scripts/verify/video-transition-compare.sh is signature
@@ -9,19 +9,18 @@
 #   site's signals demand (splash / scroll). Aggregates results into a single
 #   text artifact gate_post_implement can scan for ❌.
 #
-# Staged motion check — trajectory pre-filter then 60fps SSIM:
-#   `transition-trajectory-compare.sh` runs a CHEAP 5-point AE check (0/25/50/
-#   75/100% scroll). Its strength: gross failure detection (no motion, wrong
-#   end state, reversed direction). Its weakness: same-end-same-midpoints-
-#   different-velocity passes (easeOutCubic vs easeOutQuint look identical at
-#   0/25/50/75/100). So trajectory PASS is INCONCLUSIVE, but trajectory FAIL
-#   is RELIABLE — if 5 samples diverge, 60fps will too. We use it as a
-#   fail-fast pre-filter to avoid burning expensive video recording when the
-#   gross check already fails.
+# Staged motion check:
+#   `transition-trajectory-compare.sh` runs a cheap settled-position AE check
+#   at document quartiles plus discovered pin/sticky and target-local points.
+#   It catches missing, reversed, or phase-shifted scroll effects. The scroll
+#   mode that follows compares 25 settled positions; it does not claim elapsed-
+#   time easing or velocity parity. Splash mode remains a time-based video
+#   comparison.
 #
 #   Order:
-#     1. trajectory-compare (cheap) → if FAIL: emit result + exit, skip video.
-#     2. video-transition-compare (60fps SSIM) → authoritative verdict.
+#     1. trajectory-compare (cheap) → if FAIL: skip dense scroll comparison.
+#     2. video-transition-compare → settled scroll positions or splash video;
+#        requested splash comparison still runs after a scroll pre-filter fail.
 #
 #   Skip the pre-filter via PRE_FILTER=0 when you specifically want the full
 #   video pass (e.g., regression debugging the video pipeline itself).
@@ -36,11 +35,8 @@
 
 set -uo pipefail
 
-# W-4 (loop-ebpb-0): the reference follows prefers-color-scheme — a host
-# OS theme flip (macOS auto-dark in the evening) silently captured the ref
-# in dark mode and poisoned an entire compare cycle (footer dSSIM
-# 0.0000065 -> 0.687 reading as catastrophic regression). Pin light unless
-# the caller explicitly overrides.
+# Pin the color scheme so a host OS theme change cannot invalidate a paired
+# capture. Callers may override it explicitly.
 : "${AGENT_BROWSER_COLOR_SCHEME:=light}"
 export AGENT_BROWSER_COLOR_SCHEME
 
@@ -83,21 +79,27 @@ fi
 
 HAS_SCROLL="false"
 HAS_SPLASH="false"
-HAS_IO="false"
+HAS_IO_CANDIDATE="false"
+HAS_WAAPI_CANDIDATE="false"
+MOTION_EVIDENCE_STATUS="missing"
 if [ -f "$REF_DIR/motion.json" ]; then
   # motion.json is produced by `ui_clone.fast recon` and carries the raw
-  # instrumentation this check needs: non-empty intersectionObservers is a
-  # direct hasIOReveal signal, scrollTrigger/scrollTimelines/lenis are direct
-  # scroll-scrub signals, and a WAAPI animation is a splash/intro signal.
-  # Over-triggering here is safer than silently skipping a real motion class.
-  read -r HAS_SCROLL HAS_SPLASH HAS_IO < <(python3 - "$REF_DIR/motion.json" <<'PY'
+  # instrumentation. IO may only prefetch/play video; getAnimations() also
+  # returns CSS transitions and perpetual decorations. Neither alone proves
+  # a reveal or intro. Keep such signals unresolved until observed/classified.
+  read -r MOTION_EVIDENCE_STATUS HAS_SCROLL HAS_SPLASH HAS_IO_CANDIDATE HAS_WAAPI_CANDIDATE < <(python3 - "$REF_DIR/motion.json" <<'PY'
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
 except Exception:
-    d = {}
+    print("invalid false false false false")
+    raise SystemExit(0)
 if not isinstance(d, dict):
-    d = {}
+    print("invalid false false false false")
+    raise SystemExit(0)
+if isinstance(d.get("loadLifecycle"), dict) and d["loadLifecycle"].get("status") == "unknown":
+    print("invalid false false false false")
+    raise SystemExit(0)
 
 
 def truthy_list(key):
@@ -105,7 +107,7 @@ def truthy_list(key):
     return isinstance(v, list) and len(v) > 0
 
 
-has_io = truthy_list("intersectionObservers") or bool(
+has_io_candidate = truthy_list("intersectionObservers") or bool(
     (d.get("summary") or {}).get("ioCount") or 0
 ) if isinstance(d.get("summary"), dict) else truthy_list("intersectionObservers")
 has_scroll = (
@@ -113,15 +115,43 @@ has_scroll = (
     or truthy_list("scrollTimelines")
     or bool(d.get("lenis"))
 )
-has_splash = truthy_list("waapi")
+load_lifecycle = d.get("loadLifecycle")
+has_splash = (
+    isinstance(load_lifecycle, dict)
+    and load_lifecycle.get("hasTransientOverlay") is True
+)
 print(
+    "valid",
     "true" if has_scroll else "false",
     "true" if has_splash else "false",
-    "true" if has_io else "false",
+    "true" if has_io_candidate else "false",
+    "true" if truthy_list("waapi") else "false",
 )
 PY
 )
-  HAS_SCROLL="${HAS_SCROLL:-false}"; HAS_SPLASH="${HAS_SPLASH:-false}"; HAS_IO="${HAS_IO:-false}"
+  MOTION_EVIDENCE_STATUS="${MOTION_EVIDENCE_STATUS:-invalid}"
+  HAS_SCROLL="${HAS_SCROLL:-false}"; HAS_SPLASH="${HAS_SPLASH:-false}"
+  HAS_IO_CANDIDATE="${HAS_IO_CANDIDATE:-false}"
+  HAS_WAAPI_CANDIDATE="${HAS_WAAPI_CANDIDATE:-false}"
+fi
+
+# The interaction sweep can observe native/class/CSS-variable scroll motion
+# that registry-based recon cannot name. Keep that evidence on the existing
+# plan instead of silently converting "unregistered" into "no motion".
+if [ "${UI_CLONE_OBSERVED_SCROLL:-0}" = "1" ]; then
+  HAS_SCROLL="true"
+fi
+if [ "${UI_CLONE_OBSERVED_SPLASH:-0}" = "1" ]; then
+  HAS_SPLASH="true"
+fi
+UNRESOLVED_MOTION=false
+if [ "$HAS_IO_CANDIDATE" = "true" ] && [ "$HAS_SCROLL" != "true" ] && \
+   [ "${UI_CLONE_CLASSIFIED_IO:-}" != "non-reveal" ]; then
+  UNRESOLVED_MOTION=true
+fi
+if [ "$HAS_WAAPI_CANDIDATE" = "true" ] && [ "$HAS_SPLASH" != "true" ] && \
+   [ "${UI_CLONE_CLASSIFIED_WAAPI:-}" != "non-splash" ]; then
+  UNRESOLVED_MOTION=true
 fi
 
 OUT_DIR="$REF_DIR/transitions/video-motion"
@@ -147,6 +177,24 @@ trap release_motion_lock EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 RESULT="$REF_DIR/transitions/video-motion-result.txt"
+# Keep the preceding report alongside the retained mode evidence. The stable
+# result below is truncated before work starts, so an interrupted invocation
+# cannot inherit a preceding COMPLETE sentinel.
+if [ -f "$RESULT" ]; then
+  REPORT_HISTORY="$OUT_DIR/attempts"
+  mkdir -p "$REPORT_HISTORY"
+  PREVIOUS_REPORT="$(mktemp "$REPORT_HISTORY/prior-result.XXXXXX")" || exit 2
+  cp "$RESULT" "$PREVIOUS_REPORT" || exit 2
+fi
+if [ "$MOTION_EVIDENCE_STATUS" != "valid" ]; then
+  {
+    echo "# video-motion-compare"
+    echo "❌ motion evidence is $MOTION_EVIDENCE_STATUS: run fast recon again before motion QA"
+    echo "# video-motion-compare: INCOMPLETE"
+  } > "$RESULT"
+  echo "Wrote $RESULT (motion evidence $MOTION_EVIDENCE_STATUS)" >&2
+  exit 2
+fi
 
 structural_only_mode() {
   python3 - "$REF_DIR" <<'PY'
@@ -185,7 +233,7 @@ PY
 STRUCTURAL_ONLY_MODE="${STRUCTURAL_TRAJECTORY_MODE:-$(structural_only_mode)}"
 
 target_local_scroll_state_only_mode() {
-  python3 - "$REF_DIR" "$HAS_IO" <<'PY'
+  python3 - "$REF_DIR" "$HAS_IO_CANDIDATE" <<'PY'
 from __future__ import annotations
 
 import json
@@ -282,31 +330,57 @@ NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 {
   echo "# video-motion-compare"
   echo "# generated: $NOW"
-  echo "# signals: scrollScrub=$HAS_SCROLL splash=$HAS_SPLASH ioReveal=$HAS_IO"
+  echo "# signals: scrollScrub=$HAS_SCROLL splash=$HAS_SPLASH ioCandidate=$HAS_IO_CANDIDATE waapiCandidate=$HAS_WAAPI_CANDIDATE"
   echo
 } > "$RESULT"
 
-# ── Stage 1: cheap trajectory pre-filter (fail-fast) ──
+if [ "$UNRESOLVED_MOTION" = "true" ]; then
+  {
+    echo "⚠️ unclassified motion candidates: IO=$HAS_IO_CANDIDATE WAAPI=$HAS_WAAPI_CANDIDATE"
+    echo "   Inspect raw observer targets, animation type/timing, and visible behavior."
+    echo "   Record observed scroll/splash with UI_CLONE_OBSERVED_SCROLL=1 or UI_CLONE_OBSERVED_SPLASH=1;"
+    echo "   only evidence-backed non-reveal/non-splash classification may use"
+    echo "   UI_CLONE_CLASSIFIED_IO=non-reveal or UI_CLONE_CLASSIFIED_WAAPI=non-splash."
+    echo "# video-motion-compare: INCOMPLETE"
+  } >> "$RESULT"
+  echo "Wrote $RESULT (unclassified motion candidates)"
+  exit 2
+fi
+
+# ── Stage 1: cheap trajectory pre-filter ──
 # Only run when scroll-driven motion is on the verification plan — splash
 # intros are time-driven, not scroll-driven, and trajectory-compare doesn't
 # apply. Skippable via PRE_FILTER=0 for video-pipeline debugging.
 PRE_FILTER="${PRE_FILTER:-1}"
 TRAJ_SCRIPT="${UI_CLONE_VMC_TRAJECTORY_SCRIPT:-$_SCRIPT_DIR/transition-trajectory-compare.sh}"
 TRAJECTORY_PREFILTER_PASSED=0
+TRAJECTORY_PREFILTER_FAILED=0
+INCOMPLETE_COUNT=0
 if [ "$PRE_FILTER" = "1" ] \
-   && { [ "$HAS_SCROLL" = "true" ] || [ "$HAS_IO" = "true" ]; } \
+   && [ "$HAS_SCROLL" = "true" ] \
    && [ -f "$TRAJ_SCRIPT" ]; then
   {
-    echo "## pre-filter: 5-point trajectory probe"
+    echo "## pre-filter: settled-position trajectory probe"
     echo
   } >> "$RESULT"
-  if bash "$TRAJ_SCRIPT" "$ORIG_URL" "$IMPL_URL" "$SESSION-traj" "$REF_DIR" >> "$RESULT" 2>&1; then
-    TRAJECTORY_PREFILTER_PASSED=1
-    {
-      echo "✓ trajectory pre-filter passed"
-      echo
-    } >> "$RESULT"
-    if [ "$STRUCTURAL_ONLY_MODE" = "true" ]; then
+  bash "$TRAJ_SCRIPT" "$ORIG_URL" "$IMPL_URL" "$SESSION-traj" "$REF_DIR" >> "$RESULT" 2>&1
+  TRAJECTORY_EXIT=$?
+  if [ "$TRAJECTORY_EXIT" -eq 0 ]; then
+    if [ -f "$REF_DIR/transitions/trajectory-result.txt" ] \
+      && grep -q '^# trajectory-compare: no-scroll page$' "$REF_DIR/transitions/trajectory-result.txt"; then
+      {
+        echo "↷ trajectory pre-filter N/A — no physical scroll range sampled; virtual input and story states remain unverified"
+        echo
+      } >> "$RESULT"
+    else
+      TRAJECTORY_PREFILTER_PASSED=1
+      {
+        echo "✓ trajectory pre-filter passed"
+        echo
+      } >> "$RESULT"
+    fi
+    if [ "$STRUCTURAL_ONLY_MODE" = "true" ] && [ "$TRAJECTORY_PREFILTER_PASSED" = "1" ] \
+       && [ "$HAS_SPLASH" != "true" ]; then
       {
         echo "✅ structural motion trajectory passed — skipping full-frame SSIM because section-compare is STRUCTURAL_ONLY"
         echo
@@ -317,14 +391,24 @@ if [ "$PRE_FILTER" = "1" ] \
       exit 0
     fi
   else
+    if [ "$TRAJECTORY_EXIT" -eq 124 ] || [ "$TRAJECTORY_EXIT" -ge 128 ]; then
+      {
+        echo "❌ trajectory pre-filter interrupted (exit $TRAJECTORY_EXIT) — retained evidence is incomplete"
+        echo "# video-motion-compare: INCOMPLETE"
+      } >> "$RESULT"
+      exit "$TRAJECTORY_EXIT"
+    fi
+    TRAJECTORY_PREFILTER_FAILED=1
+    if [ "$TRAJECTORY_EXIT" -ne 1 ]; then
+      INCOMPLETE_COUNT=$((INCOMPLETE_COUNT + 1))
+      echo "❌ trajectory pre-filter UNMEASURABLE (exit $TRAJECTORY_EXIT) — scroll evidence is incomplete" >> "$RESULT"
+    fi
     {
       echo
-      echo "❌ trajectory pre-filter FAILED — gross motion mismatch, skipping expensive video step"
+      echo "❌ trajectory pre-filter FAILED — skipping dense scroll comparison; requested splash remains independent"
       echo "Re-run with \`PRE_FILTER=0 bash video-motion-compare.sh ...\` to bypass."
-      echo "# video-motion-compare: COMPLETE"
+      echo
     } >> "$RESULT"
-    echo "Wrote $RESULT (early-exit on trajectory fail)"
-    exit 1
   fi
 fi
 
@@ -351,9 +435,10 @@ run_mode() {
   # most one chunk. The default (full-sweep chunk) completes in one pass, so
   # this loop runs exactly once and the verdict is identical to the monolithic
   # run.
-  local code attempt=0 max_resume="${UI_CLONE_VMC_MAX_RESUME:-500}"
+  local code invocation_id attempt=0 max_resume="${UI_CLONE_VMC_MAX_RESUME:-500}"
   while :; do
-    bash "$COMPARE" "$SESSION-vm-$mode" "$ORIG_URL" "$IMPL_URL" "$mode_dir" "$mode" > "$mode_log" 2>&1
+    invocation_id="$$-${mode}-${attempt}-$(date +%s%N)"
+    UI_CLONE_VMC_INVOCATION_ID="$invocation_id" bash "$COMPARE" "$SESSION-vm-$mode" "$ORIG_URL" "$IMPL_URL" "$mode_dir" "$mode" > "$mode_log" 2>&1
     code=$?
     if [ "$code" -eq 0 ] && [ -f "$mode_dir/scroll-resume.json" ]; then
       attempt=$((attempt + 1))
@@ -370,9 +455,15 @@ run_mode() {
     break
   done
   cat "$mode_log" >> "$RESULT"
+  if [ "$code" -eq 124 ] || [ "$code" -ge 128 ]; then
+    echo "❌ $label interrupted — retained evidence is incomplete" >> "$RESULT"
+    echo "# video-motion-compare: INCOMPLETE" >> "$RESULT"
+    rm -f "$mode_log"
+    exit "$code"
+  fi
   if [ "$code" -eq 0 ]; then
-    # Loop-10 fix (c): exit 0 must come with measurement evidence — a
-    # truncated/empty run that still exits clean is the empty-success class.
+    # Exit 0 must include measurement evidence; a truncated or empty run is not
+    # a successful comparison.
     if ! grep -qE "^(Pass|Total frames compared):" "$mode_log"; then
       echo "❌ $label produced no measurement rows despite a clean exit — treating as hard failure (truncation/empty-success class)" >> "$RESULT"
       FAIL_COUNT=$((FAIL_COUNT + 1))
@@ -380,6 +471,26 @@ run_mode() {
       echo "✅ $label clean" >> "$RESULT"
     fi
   elif [ "$code" -eq 2 ]; then
+    if [ -f "$mode_dir/resource-status.json" ] && python3 - "$mode_dir/resource-status.json" "$invocation_id" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        receipt = json.load(handle)
+    blocked = (receipt.get("status") == "INCOMPLETE_RESOURCE_BLOCKED"
+               and receipt.get("invocationId") == sys.argv[2])
+except (OSError, ValueError, AttributeError):
+    blocked = False
+raise SystemExit(0 if blocked else 1)
+PY
+    then
+      echo "⚠ $label INCOMPLETE_RESOURCE_BLOCKED — retained recording needs more free disk" >> "$RESULT"
+      cat "$mode_dir/resource-status.json" >> "$RESULT"
+      echo "# video-motion-compare: INCOMPLETE" >> "$RESULT"
+      rm -f "$mode_log"
+      exit 2
+    fi
     echo "❌ $label UNMEASURABLE (setup/extraction/window error, exit 2) — the recording must be re-run; this is never a pass" >> "$RESULT"
     FAIL_COUNT=$((FAIL_COUNT + 1))
   else
@@ -394,8 +505,30 @@ if [ "$HAS_SPLASH" = "true" ]; then
   run_mode splash "Splash / intro"
 fi
 
-if [ "$HAS_SCROLL" = "true" ] || [ "$HAS_IO" = "true" ]; then
-  if [ "$TARGET_LOCAL_SCROLL_STATE_ONLY" = "true" ] && [ "$TRAJECTORY_PREFILTER_PASSED" = "1" ]; then
+if [ "$HAS_SCROLL" = "true" ]; then
+  if [ "$TRAJECTORY_PREFILTER_FAILED" = "1" ]; then
+    RUN_COUNT=$((RUN_COUNT + 1))
+    FAIL_COUNT=$((FAIL_COUNT + 1))
+    {
+      echo "## Scroll-driven motion (scroll)"
+      echo
+      if [ "$TRAJECTORY_EXIT" -eq 1 ]; then
+        echo "❌ Scroll-driven motion failed trajectory pre-filter — dense scroll comparison skipped"
+      else
+        echo "❌ Scroll-driven motion UNMEASURABLE — dense scroll comparison skipped"
+      fi
+      echo "   evidence: $REF_DIR/transitions/trajectory-result.txt"
+      echo
+    } >> "$RESULT"
+  elif [ "$STRUCTURAL_ONLY_MODE" = "true" ] && [ "$TRAJECTORY_PREFILTER_PASSED" = "1" ]; then
+    RUN_COUNT=$((RUN_COUNT + 1))
+    {
+      echo "## Scroll-driven motion (scroll)"
+      echo
+      echo "✅ structural motion trajectory passed — skipping full-frame SSIM because section-compare is STRUCTURAL_ONLY"
+      echo
+    } >> "$RESULT"
+  elif [ "$TARGET_LOCAL_SCROLL_STATE_ONLY" = "true" ] && [ "$TRAJECTORY_PREFILTER_PASSED" = "1" ]; then
     RUN_COUNT=$((RUN_COUNT + 1))
     {
       echo "## Scroll-driven motion (scroll)"
@@ -410,13 +543,16 @@ if [ "$HAS_SCROLL" = "true" ] || [ "$HAS_IO" = "true" ]; then
 fi
 
 if [ "$RUN_COUNT" -eq 0 ]; then
-  # No motion signals: pass cleanly without running a no-op comparison.
-  echo "✅ no motion signals — video compare skipped" >> "$RESULT"
+  if [ "$UNRESOLVED_MOTION" = "false" ]; then
+    echo "✅ valid recon and interaction sweep report no confirmed motion signals — compare skipped" >> "$RESULT"
+  fi
 fi
 
 {
   echo
-  if [ "$FAIL_COUNT" -eq 0 ]; then
+  if [ "$INCOMPLETE_COUNT" -gt 0 ]; then
+    echo "❌ $INCOMPLETE_COUNT/$RUN_COUNT mode(s) unmeasurable — motion evidence is incomplete"
+  elif [ "$FAIL_COUNT" -eq 0 ]; then
     echo "✅ all $RUN_COUNT mode(s) within SSIM threshold"
   else
     echo "❌ $FAIL_COUNT/$RUN_COUNT mode(s) diverged — tighten easing / threshold params"
@@ -424,11 +560,18 @@ fi
   # Completion sentinel: a result file WITHOUT this line was truncated by a
   # dispatcher timeout/kill — consumers must treat its absence as
   # "check did not finish", never as a clean run.
-  echo "# video-motion-compare: COMPLETE"
+  if [ "$INCOMPLETE_COUNT" -gt 0 ]; then
+    echo "# video-motion-compare: INCOMPLETE"
+  else
+    echo "# video-motion-compare: COMPLETE"
+  fi
 } >> "$RESULT"
 
 echo "Wrote $RESULT"
 # Exit-code tooling must see divergence as failure.
+if [ "$INCOMPLETE_COUNT" -gt 0 ]; then
+  exit 2
+fi
 if [ "$FAIL_COUNT" -gt 0 ]; then
   exit 1
 fi

@@ -234,8 +234,8 @@ agent-browser --session "$SESSION_IMPL" eval "$DETECT_TRANSITIONS_IMPL" \
   > "$DIR/transitions/impl-elements.json" \
   2> "$DIR/transitions/impl-elements.stderr.log"
 
-REF_TRANS=$(python3 -c "import json; print(len(json.loads(open('$DIR/transitions/ref-elements.json').read())))" 2>/dev/null || echo "0")
-IMPL_TRANS=$(python3 -c "import json; print(len(json.loads(open('$DIR/transitions/impl-elements.json').read())))" 2>/dev/null || echo "0")
+REF_TRANS=$(python3 -c "import sys; import json; print(len(json.loads(open(sys.argv[1]).read())))" "$DIR/transitions/ref-elements.json" 2>/dev/null || echo "0")
+IMPL_TRANS=$(python3 -c "import sys; import json; print(len(json.loads(open(sys.argv[1]).read())))" "$DIR/transitions/impl-elements.json" 2>/dev/null || echo "0")
 
 echo "  Ref:  $REF_TRANS transition elements"
 echo "  Impl: $IMPL_TRANS transition elements"

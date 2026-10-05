@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Helpers for loading project-local dynamic selector masks for section-compare.sh.
 # The format is intentionally data-only: one selector per line or comma-separated
 # selectors; blank lines and full-line comments are ignored. Do not source

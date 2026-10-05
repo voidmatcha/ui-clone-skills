@@ -15,12 +15,11 @@ PUBLIC_SKILLS = ("ui-capture", "ui-reverse-engineering", "visual-debug")
 PUBLIC_SKILL_WORD_ADVISORY = 5_000
 INTERNAL_SKILLS: set[str] = set()
 # Mandatory-path word budgets per scenario, measured by scripts/ci/skill_read_graph.py.
-# Set slightly above the measured numbers so the default read path cannot silently
-# regrow; raise a budget only together with a documented reason. The default clone
-# (recon, DOM track, composite, final QA) measured 4_145 words / 7 docs when it
-# replaced the gated pipeline as the default.
+# Keep conditional GPU and stateful guidance off the ordinary read path. Raise
+# a budget only with a documented reason; the default clone currently loads six
+# docs and about 3,900 words after separating those branches.
 SKILL_READ_BUDGETS = {
-    "reverse-engineering-default-clone": 4_500,
+    "reverse-engineering-default-clone": 4_000,
     "capture-baseline-only": 1_400,
     "visual-debug-single-mismatch": 1_100,
 }

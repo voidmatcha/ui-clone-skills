@@ -108,7 +108,7 @@ agent-browser --session "$SESSION" eval "$EVAL_JS" > "$TMP_OUT" 2>&1 || {
 # double-encoding then validate, same pattern as extract-section-map.sh.
 if ! python3 -c "
 import json, sys
-d = json.load(open('$TMP_OUT'))
+d = json.load(open(sys.argv[1]))
 if isinstance(d, str):
     d = json.loads(d)
 if not isinstance(d, dict):
@@ -118,8 +118,8 @@ for k in ('totalContainers', 'groups'):
         raise ValueError('missing ' + k)
 if not isinstance(d['groups'], list):
     raise ValueError('groups must be list')
-json.dump(d, open('$OUT_PATH', 'w'), indent=2, ensure_ascii=False)
-" 2>&1; then
+json.dump(d, open(sys.argv[2], 'w'), indent=2, ensure_ascii=False)
+" "$TMP_OUT" "$OUT_PATH" 2>&1; then
   echo "extract-container-context: output failed schema validation" >&2
   head -c 500 "$TMP_OUT" >&2
   rm -f "$TMP_OUT"
@@ -127,6 +127,6 @@ json.dump(d, open('$OUT_PATH', 'w'), indent=2, ensure_ascii=False)
 fi
 rm -f "$TMP_OUT"
 
-TOTAL=$(python3 -c "import json; print(json.load(open('$OUT_PATH'))['totalContainers'])")
+TOTAL=$(python3 -c "import sys; import json; print(json.load(open(sys.argv[1]))['totalContainers'])" "$OUT_PATH")
 echo "extract-container-context: wrote $OUT_PATH"
 echo "  container-type elements: $TOTAL"

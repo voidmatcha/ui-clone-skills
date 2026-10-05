@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import urldefrag, urlparse
@@ -281,26 +283,123 @@ def _navigation_type_for_skip(reason: str) -> str:
     return "unknown"
 
 
+def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+class _CaptureProgress:
+    def __init__(self, outdir: Path) -> None:
+        self.outdir = outdir
+        self.sessions: set[str] = set()
+        self.phase = "discovery-open"
+        self.selector: str | None = None
+        self.entries: list[dict[str, Any]] = []
+        self.records: list[dict[str, Any]] = []
+        self.discovery: dict[str, Any] = {}
+        self.sampling: dict[str, Any] = {"stoppedEarly": False}
+        self.error: dict[str, Any] | None = None
+
+    def run(self, session: str, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        self.phase = args[0]
+        if args[0] == "open":
+            # Register before opening: even a timed-out open may create the session.
+            self.sessions.add(session)
+        result = _run_agent(session, *args, check=check)
+        if args[0] == "close" and result.returncode == 0:
+            self.sessions.discard(session)
+        return result
+
+    def evaluate(self, session: str, js: str, phase: str) -> dict[str, Any]:
+        self.phase = phase
+        return _eval_json(session, js)
+
+    def persist(self, *, complete: bool = False) -> None:
+        status = "complete" if complete else "incomplete"
+        manifest: dict[str, Any] = {
+            "entries": self.entries, "schemaVersion": 1, "status": status,
+            "sampling": self.sampling,
+        }
+        summary: dict[str, Any] = {
+            "checked": complete,
+            "status": status,
+            "candidatesFound": int(self.discovery.get("candidatesFound") or len(self.discovery.get("candidates") or [])),
+            "candidatesProcessed": len(self.records),
+            "candidatesCappedAt": int(self.discovery.get("candidatesCappedAt") or 25),
+            "externalNavigation": sum(record["navigationType"] == "external" for record in self.records),
+            "skippedNavigation": sum(bool(record.get("declaredOnly")) for record in self.records),
+            "samePageMutations": sum(bool(record["domMutation"]["changed"]) for record in self.records),
+            "sampling": self.sampling,
+            "schemaVersion": 1,
+        }
+        if self.error is not None:
+            manifest["error"] = self.error
+            summary["error"] = self.error
+        _atomic_json(self.outdir / "manifest.json", manifest)
+        _atomic_json(self.outdir / "summary.json", summary)
+
+    def fail(self, error: Exception) -> None:
+        # Do not serialize subprocess arguments/output (eval source or sensitive URLs).
+        self.error = {"phase": self.phase, "selector": self.selector, "type": type(error).__name__}
+        print(f"capture-click: incomplete {json.dumps(self.error, ensure_ascii=True)}", file=sys.stderr)
+
+
 def capture(url: str, base_session: str, ref_dir: Path) -> int:
     if shutil.which("agent-browser") is None:
         print("capture-click: agent-browser not found in PATH", file=sys.stderr)
         return 2
     outdir = ref_dir / "states" / "click"
     outdir.mkdir(parents=True, exist_ok=True)
+    progress = _CaptureProgress(outdir)
+    complete = False
+    try:
+        progress.persist()
+        _capture(url, base_session, ref_dir, progress)
+        complete = True
+    except Exception as error:
+        progress.fail(error)
+    finally:
+        for session in sorted(progress.sessions):
+            try:
+                progress.phase = "cleanup-close"
+                result = _run_agent(session, "close", check=False)
+                if result.returncode != 0:
+                    raise RuntimeError("agent-browser close failed")
+            except Exception as error:
+                complete = False
+                if progress.error is None:
+                    progress.fail(error)
+        progress.persist(complete=complete)
+    return 0 if complete else 2
+
+
+def _capture(url: str, base_session: str, ref_dir: Path, progress: _CaptureProgress) -> None:
+    outdir = progress.outdir
 
     discovery_session = f"{base_session}-click-discovery"
-    _run_agent(discovery_session, "open", url, "--wait", "1500")
-    discovery = _eval_json(discovery_session, DISCOVERY_JS)
+    progress.run(discovery_session, "open", url, "--wait", "1500")
+    discovery = progress.evaluate(discovery_session, DISCOVERY_JS, "discovery-eval")
+    progress.discovery = discovery
     candidates = discovery.get("candidates") or []
     if not isinstance(candidates, list):
         candidates = []
-    _run_agent(discovery_session, "close", check=False)
+    progress.run(discovery_session, "close", check=False)
+    progress.persist()
 
-    manifest_entries: list[dict[str, Any]] = []
-    records: list[dict[str, Any]] = []
+    manifest_entries = progress.entries
+    records = progress.records
+    mutation_budget = int(os.environ.get("UI_CLONE_CLICK_DISCOVERY_MUTATIONS", "0"))
+    if mutation_budget < 0:
+        raise ValueError("UI_CLONE_CLICK_DISCOVERY_MUTATIONS must be nonnegative")
     seen_selectors: set[str] = set()
     used_ids: set[str] = set()
-    for index, candidate in enumerate(candidates[: int(discovery.get("candidatesCappedAt") or 25)]):
+    candidate_sample = candidates[: int(discovery.get("candidatesCappedAt") or 25)]
+    for index, candidate in enumerate(candidate_sample):
         if not isinstance(candidate, dict):
             continue
         selector = str(candidate.get("selector") or "")
@@ -310,6 +409,7 @@ def capture(url: str, base_session: str, ref_dir: Path) -> int:
         if match_count is not None and match_count != 1:
             continue
         seen_selectors.add(selector)
+        progress.selector = selector
         candidate_id = _unique_id(candidate, index, used_ids)
         skip_reason = _skip_reason(candidate)
         if skip_reason is not None:
@@ -342,10 +442,7 @@ def capture(url: str, base_session: str, ref_dir: Path) -> int:
                 "schemaVersion": 1,
             }
             file_name = f"click-{candidate_id}.json"
-            (outdir / file_name).write_text(
-                json.dumps(record, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            _atomic_json(outdir / file_name, record)
             records.append(record)
             manifest_entries.append({
                 "id": candidate_id,
@@ -357,20 +454,19 @@ def capture(url: str, base_session: str, ref_dir: Path) -> int:
                 "changedCount": 0,
                 "schemaVersion": 1,
             })
+            progress.persist()
             continue
         session = f"{base_session}-click-{index}"
-        _run_agent(session, "open", url, "--wait", "1500")
-        before = _eval_json(session, SNAPSHOT_JS)
-        click_proc = _run_agent(session, "click", selector, check=False)
-        _run_agent(session, "wait", "500", check=False)
-        after_url = _run_agent(session, "get", "url", check=False).stdout.strip() or before.get("url") or url
+        progress.run(session, "open", url, "--wait", "1500")
+        before = progress.evaluate(session, SNAPSHOT_JS, "candidate-before-snapshot")
+        click_proc = progress.run(session, "click", selector, check=False)
+        progress.run(session, "wait", "500", check=False)
+        after_url = progress.run(session, "get", "url", check=False).stdout.strip() or before.get("url") or url
         navigation_type = _classify_navigation(url, after_url)
-        try:
-            after = _eval_json(session, SNAPSHOT_JS)
-        except Exception:
-            after = {"url": after_url}
+        after = progress.evaluate(session, SNAPSHOT_JS, "candidate-after-snapshot")
+        progress.phase = "candidate-restore"
         restored = _restore_if_needed(session, url, after_url)
-        _run_agent(session, "close", check=False)
+        progress.run(session, "close", check=False)
 
         navigation_only = navigation_type in {"external", "same-origin-navigation", "hash-navigation"}
         changed, signals = _dom_changed(before, after)
@@ -410,7 +506,7 @@ def capture(url: str, base_session: str, ref_dir: Path) -> int:
             "schemaVersion": 1,
         }
         file_name = f"click-{candidate_id}.json"
-        (outdir / file_name).write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_json(outdir / file_name, record)
         records.append(record)
         manifest_entries.append({
             "id": candidate_id,
@@ -422,27 +518,27 @@ def capture(url: str, base_session: str, ref_dir: Path) -> int:
             "changedCount": 1 if changed else 0,
             "schemaVersion": 1,
         })
-
-    manifest = {"entries": manifest_entries, "schemaVersion": 1}
-    summary = {
-        "checked": True,
-        "candidatesFound": int(discovery.get("candidatesFound") or len(candidates)),
-        "candidatesProcessed": len(records),
-        "candidatesCappedAt": int(discovery.get("candidatesCappedAt") or 25),
-        "externalNavigation": sum(1 for record in records if record["navigationType"] == "external"),
-        "skippedNavigation": sum(1 for record in records if record.get("declaredOnly")),
-        "samePageMutations": sum(1 for record in records if record["domMutation"]["changed"]),
-        "schemaVersion": 1,
-    }
-    (outdir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    (outdir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        progress.persist()
+        if mutation_budget and changed and not navigation_only:
+            mutations = sum(bool(record["domMutation"]["changed"]) for record in records)
+            if mutations >= mutation_budget and index + 1 < len(candidate_sample):
+                progress.sampling = {
+                    "stoppedEarly": True,
+                    "reason": "same-page-mutation-budget",
+                    "requestedMutations": mutation_budget,
+                    "observedMutations": mutations,
+                    "remainingCandidates": len(candidate_sample) - index - 1,
+                }
+                progress.persist()
+                break
 
     spec_py = Path(__file__).with_name("state-structure-spec.py")
     if spec_py.is_file():
+        progress.phase = "state-structure-spec"
+        progress.selector = None
         subprocess.run(["python3", str(spec_py), str(ref_dir)], check=True)
 
     print(f"capture-click: wrote {len(records)} click candidate(s) to {outdir}/", file=sys.stderr)
-    return 0
 
 
 def main(argv: list[str]) -> int:

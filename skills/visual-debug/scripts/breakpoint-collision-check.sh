@@ -33,8 +33,8 @@
 #
 # Env:
 #   REF_DIR — if set, writes `${REF_DIR}/responsive/boundary-collisions.json`
-#             (the artifact the `boundary` gate in ui_clone.gate checks).
-#             Without REF_DIR, runs in stdout-only mode.
+#             for diagnosis and repair-plan evidence. Without REF_DIR, runs in
+#             stdout-only mode.
 #
 # Exit: 0 = no collisions, 1 = collisions found, 2 = setup error
 #
@@ -96,14 +96,12 @@ if [ -z "$BPS" ]; then
   exit 2
 fi
 
-# REF_DIR is read later (env-only) to write the gate artifact. Surface the
-# decision now so the user knows whether the run will produce the artifact
-# the `boundary` gate expects. Silent skip is the failure mode this catches:
-# script exits 0, gate then fails with "MISSING" and the agent has no idea
-# the script was the missing link.
+# REF_DIR is read later (env-only) to write the reusable evidence artifact.
+# Surface the decision now so stdout-only runs are not mistaken for a saved
+# diagnosis.
 if [ -z "${REF_DIR:-}" ]; then
   echo "⚠️  REF_DIR not set — running in stdout-only mode."
-  echo "    The 'boundary' gate will FAIL with 'MISSING' until you re-run with:"
+  echo "    No boundary-collisions.json will be written; to save one, re-run with:"
   echo "    REF_DIR=\"\$(pwd)/tmp/ref/<component>\" $0 $*" >&2
 elif [ ! -d "$REF_DIR" ]; then
   echo "ERROR: REF_DIR does not exist: $REF_DIR" >&2

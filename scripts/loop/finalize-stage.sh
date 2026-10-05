@@ -57,11 +57,11 @@ if [[ "$stage" == "A" ]]; then
     section_count="$(python3 -c "
 import json, sys
 try:
-    d = json.load(open('$section_map'))
+    d = json.load(open(sys.argv[1]))
     print(len(d.get('sections', [])))
 except Exception:
     print(0)
-" 2>/dev/null || echo 0)"
+" "$section_map" 2>/dev/null || echo 0)"
     if [[ "$section_count" -ge 1 ]]; then
       check_out="converged(A): decode produced $section_count section(s) in section-map.json"
       converged=1

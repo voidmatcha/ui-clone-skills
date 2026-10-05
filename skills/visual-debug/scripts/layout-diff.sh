@@ -55,17 +55,17 @@ echo "Implementation: $IMPL"
 echo ""
 
 # Extract from original
-agent-browser open "$ORIG" --session "${SESSION}-layout-orig" 2>/dev/null
-agent-browser set viewport $VIEW_W $VIEW_H --session "${SESSION}-layout-orig" 2>/dev/null
-agent-browser wait 5000 --session "${SESSION}-layout-orig" 2>/dev/null
-ORIG_LAYOUT=$(agent-browser eval "$EXTRACT_SCRIPT" --session "${SESSION}-layout-orig" 2>/dev/null | tail -1)
+agent-browser --session "${SESSION}-layout-orig" open "$ORIG" 2>/dev/null
+agent-browser --session "${SESSION}-layout-orig" set viewport "$VIEW_W" "$VIEW_H" 2>/dev/null
+agent-browser --session "${SESSION}-layout-orig" wait 5000 2>/dev/null
+ORIG_LAYOUT=$(agent-browser --session "${SESSION}-layout-orig" eval "$EXTRACT_SCRIPT" 2>/dev/null | tail -1)
 agent-browser --session "${SESSION}-layout-orig" close 2>/dev/null
 
 # Extract from implementation
-agent-browser open "$IMPL" --session "${SESSION}-layout-impl" 2>/dev/null
-agent-browser set viewport $VIEW_W $VIEW_H --session "${SESSION}-layout-impl" 2>/dev/null
-agent-browser wait 5000 --session "${SESSION}-layout-impl" 2>/dev/null
-IMPL_LAYOUT=$(agent-browser eval "$EXTRACT_SCRIPT" --session "${SESSION}-layout-impl" 2>/dev/null | tail -1)
+agent-browser --session "${SESSION}-layout-impl" open "$IMPL" 2>/dev/null
+agent-browser --session "${SESSION}-layout-impl" set viewport "$VIEW_W" "$VIEW_H" 2>/dev/null
+agent-browser --session "${SESSION}-layout-impl" wait 5000 2>/dev/null
+IMPL_LAYOUT=$(agent-browser --session "${SESSION}-layout-impl" eval "$EXTRACT_SCRIPT" 2>/dev/null | tail -1)
 agent-browser --session "${SESSION}-layout-impl" close 2>/dev/null
 
 # Parse and compare — single jq call merges both arrays and produces TSV

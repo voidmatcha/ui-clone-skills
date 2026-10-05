@@ -144,10 +144,22 @@ fi
 if [ "${BASH_MAJOR:-0}" -lt 4 ]; then
   fail "shell syntax: bash 4+ required (found $($BASH_BIN --version | head -1)). On macOS: brew install bash"
 fi
-for f in install.sh scripts/ci/*.sh scripts/hooks/*.sh scripts/extract/*.sh scripts/verify/*.sh hooks/*.sh skills/visual-debug/scripts/*.sh; do
+_shell_files=$( { find scripts skills hooks -name '*.sh' -type f 2>/dev/null; [ -f install.sh ] && printf '%s\n' install.sh; } | sort)
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
   "$BASH_BIN" -n "$f" || fail "shell syntax: $f"
-done
+done <<< "$_shell_files"
 [ "$QUIET" = "1" ] || echo "  ✓ all shell scripts parse (bash $BASH_MAJOR.x at $BASH_BIN)"
+
+# Shellcheck (error severity) over every shipped shell script, mirroring
+# scripts/ci/pre-push-security.sh. Skipped when shellcheck is not installed.
+if command -v shellcheck >/dev/null 2>&1; then
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    shellcheck -S error "$f" >/dev/null 2>&1 || fail "shellcheck: $f"
+  done <<< "$_shell_files"
+  [ "$QUIET" = "1" ] || echo "  ✓ shellcheck error-level clean"
+fi
 
 # 5. Review checks
 # UI_CLONE_REVIEW_SKIP_TESTS=1 is exported globally at the top of this file,

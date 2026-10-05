@@ -6,7 +6,11 @@
 # flags, leaving motion probes at the default window size (1280x633) where
 # vw-sized references reflow but px-baked impls do not, so trajectory
 # compares failed on every vw-heavy site (specific regression finding). The supported
-# sequence is: open, then `set viewport <w> <h>`, then settle.
+# sequence is: set the session viewport while it is still on its blank page,
+# open the URL, set the viewport once more as a defensive assertion, then
+# settle. Setting it only after navigation lets responsive animation runtimes
+# cache the launcher default (commonly 1280x633) before their resize handlers
+# exist, even though window.innerWidth later reports the requested size.
 #
 # ab_open_at_viewport <session> <url> <width> <height> [settle_seconds]
 #   Opens the URL, applies the viewport, settles, then hard-fails (return 1)
@@ -38,6 +42,10 @@ except Exception:
 
 ab_open_at_viewport() {
   local session="$1" url="$2" w="$3" h="$4" settle="${5:-2}"
+  if ! agent-browser --session "$session" set viewport "$w" "$h" >/dev/null 2>&1; then
+    echo "viewport.sh: pre-navigation set viewport ${w}x${h} failed (session $session)" >&2
+    return 1
+  fi
   if ! agent-browser --session "$session" open "$url" >/dev/null 2>&1; then
     echo "viewport.sh: agent-browser open failed for $url (session $session)" >&2
     return 1

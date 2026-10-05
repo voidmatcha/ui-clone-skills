@@ -56,6 +56,16 @@ if [[ ! -f "$STRUCT" ]]; then
   echo "scaffold-to-jsx: structure.json missing — run Phase 2 first" >&2; exit 2
 fi
 
+# Resolve downloaded URL variants before JSX rewrites their exact source URLs.
+# The downloader writes download-log.json, which the transpiler consumes when
+# distinct optimizer query strings map to distinct local files.
+_REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." 2>/dev/null && pwd || true)"
+_ASSET_DL="${_REPO_ROOT:-}/scripts/extract/asset-download.sh"
+if [[ "${UI_CLONE_SKIP_ASSET_DOWNLOAD:-0}" != "1" &&
+      -f "$REF_DIR/visible-images.json" && -f "$_ASSET_DL" ]]; then
+  bash "$_ASSET_DL" "$REF_DIR" "$IMPL_DIR/public" >/dev/null 2>&1 || true
+fi
+
 python3 "$SCRIPT_DIR/lib/scaffold_to_jsx.py" "$STRUCT" "$SECMAP" "$OUT_DIR"
 
 # Emit deterministic scroll helpers. Runs unconditionally: the emitter also
@@ -72,11 +82,3 @@ bash "$SCRIPT_DIR/emit-scroll-helpers.sh" "$REF_DIR" "$IMPL_DIR"
 # ./lib/ScrollLatchDriver with nothing in the pipeline noticing. Fails the run
 # on any unresolved import that is not a known unwritten driver.
 python3 "$SCRIPT_DIR/lib/regate_unresolved_imports.py" "$IMPL_DIR"
-
-# Download referenced assets into impl/public when a manifest is available.
-_REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." 2>/dev/null && pwd || true)"
-_ASSET_DL="${_REPO_ROOT:-}/scripts/extract/asset-download.sh"
-if [[ "${UI_CLONE_SKIP_ASSET_DOWNLOAD:-0}" != "1" &&
-      -f "$REF_DIR/visible-images.json" && -f "$_ASSET_DL" ]]; then
-  bash "$_ASSET_DL" "$REF_DIR" "$IMPL_DIR/public" >/dev/null 2>&1 || true
-fi

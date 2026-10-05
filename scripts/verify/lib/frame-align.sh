@@ -291,8 +291,10 @@ arc_timing_verdict() {
 #   recording and exceeds the tolerance by far, so it still fails.
 #   Returns 0 (arc OK) / 1 (arc FAIL).
 arc_calibrated_verdict() {
+  ARC_CAL_REFERENCE_UNSTABLE=0
   local rfc="$1" rlc="$2" rtot="$3" ifc="$4" ilc="$5" itot="$6" \
-        cfc="$7" clc="$8" ctot="$9" defmax="${10:-18}" margin="${11:-20}"
+        cfc="$7" clc="$8" ctot="$9" defmax="${10:-18}" margin="${11:-20}" \
+        require_stable_reference="${12:-0}"
   local rrem=$((rtot - rfc)) irem=$((itot - ifc)) crem=$((ctot - cfc))
   local ref_impl_budget=$rrem
   [[ "$irem" -lt "$ref_impl_budget" ]] && ref_impl_budget=$irem
@@ -331,6 +333,11 @@ arc_calibrated_verdict() {
   [[ "$usable_noise" -gt "$tol" ]] && tol=$usable_noise
   tol=$((tol + margin))
   echo "  arc(cal): ref ${ra} impl ${ia} refcal ${ca} frames (ref/impl budget ${ref_impl_budget}, cal budget ${cal_budget}); impl-vs-nearer-ref delta ${impl_delta}, live ref-vs-ref noise ${noise}, refcal-nearer limit ${refcal_nearer_limit}, refcal eligible ${refcal_eligible}, usable noise ${usable_noise}, tol ${tol}"
+  if [[ "$require_stable_reference" -eq 1 && "$refcal_eligible" -eq 0 ]]; then
+    ARC_CAL_REFERENCE_UNSTABLE=1
+    echo "  ⚠ arc(cal): reference pair is not stable enough for implementation timing attribution"
+    return 2
+  fi
   if [[ "$impl_delta" -le "$tol" ]]; then
     return 0
   fi

@@ -370,7 +370,7 @@ restore "$file"
 # Case 2: version sync — make .codex-plugin/plugin.json diverge.
 file=".codex-plugin/plugin.json"
 backup "$file"
-current=$(python3 -c "import json; print(json.load(open('$file'))['version'])")
+current=$(python3 -c "import sys; import json; print(json.load(open(sys.argv[1]))['version'])" "$file")
 mutate "$file" "\"version\": \"$current\"" "\"version\": \"9.9.9\""
 assert_fails "Version sync — codex-plugin drift" "$SEC" "version mismatch"
 restore "$file"

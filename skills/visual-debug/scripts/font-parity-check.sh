@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# font-parity-check.sh — Compare the primary font family loaded by ref vs impl.
+# font-parity-check.sh — Compare corresponding text font family/size and load status.
 #
 # Why it matters:
 #   When a project substitutes a paid commercial font (Exat, Söhne, etc.) with a
@@ -9,10 +9,12 @@
 #   switches matching sections to structural-only diff.
 #
 #   This script extracts the primary `font-family` (computed style of <body>'s
-#   first text-bearing descendant) from both ref and impl, writes the result to
+#   first visible direct-text owner) from both ref and impl, writes the result to
 #   `<ref-dir>/font-parity.json`, and the `font-parity` gate enforces:
 #     - parity:"match"    → PASS
-#     - parity:"mismatch" → must have asset-substitution.json with fonts[] entry
+#     - parity:"mismatch" → corresponding text differs in family or size;
+#       fix unintended differences, or declare an intentional font substitution
+#     - parity:"inconclusive" → different/missing text samples; investigate targets
 #
 # Usage: bash font-parity-check.sh <session> <ref-url> <impl-url> <ref-dir>
 #   ref-dir: the tmp/ref/<component>/ path (gate's $REF_DIR)
@@ -38,6 +40,12 @@ if [ ! -d "$REF_DIR" ]; then
   exit 2
 fi
 
+# Font samples must be taken after the measured intro hand-off; otherwise the
+# reference may yield page copy while the clone still yields preloader text.
+# shellcheck source=skills/visual-debug/scripts/lib/intro-settle.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/intro-settle.sh"
+OPEN_WAIT_MS="$(intro_settle_wait_ms "$REF_DIR" 2500)"
+
 cleanup() {
   agent-browser --session "$SESSION-ref" close >/dev/null 2>&1
   agent-browser --session "$SESSION-impl" close >/dev/null 2>&1
@@ -53,12 +61,56 @@ trap cleanup EXIT
 # loaded — this catches the silent-fallback bug class for paid fonts that aren't
 # accessible from the impl deployment.
 EVAL_PRIMARY_FAMILY='(() => {
-  const text = Array.from(document.body.querySelectorAll("h1, h2, h3, p, span, a, div"))
-    .find(el => {
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && (el.textContent || "").trim().length > 0;
-    });
-  const target = text || document.body;
+  // Accessibility announcers can have positive boxes while painting no text.
+  // Reject only clipping shapes whose visible area is provably empty; small
+  // text and partially clipped text remain eligible samples.
+  const fullyClipped = s => {
+    const rect = (s.clip || "").match(/^rect\(([^)]+)\)$/);
+    if (rect && /^(absolute|fixed)$/.test(s.position || "")) {
+      const edges = rect[1].trim().split(/\s*,\s*|\s+/);
+      const value = edge => /^(?:-?\d*\.?\d+px|0)$/.test(edge) ? parseFloat(edge) : NaN;
+      if (edges.length === 4) {
+        const [top, right, bottom, left] = edges.map(value);
+        if (bottom <= top || right <= left) return true;
+      }
+    }
+    const inset = (s.clipPath || "").match(/^inset\(([^)]+)\)(?:\s+[a-z-]+)?$/);
+    if (!inset) return false;
+    const edges = inset[1].split(/\s+round\s+/)[0].trim().split(/\s+/);
+    if (edges.length < 1 || edges.length > 4) return false;
+    const percent = edge => /^(?:-?\d*\.?\d+%|0)$/.test(edge) ? parseFloat(edge) : NaN;
+    const top = percent(edges[0]);
+    const right = percent(edges[1] || edges[0]);
+    const bottom = percent(edges[2] || edges[0]);
+    const left = percent(edges[3] || edges[1] || edges[0]);
+    return top + bottom >= 100 || left + right >= 100;
+  };
+  // Containers inherit their own font even when all text is rendered by
+  // descendants with different fonts. Wrapping a clone must not change this
+  // sample. Walk actual text nodes and inspect the element that renders them.
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let target = null;
+  let sampleText = "";
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const sample = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+    const owner = node.parentElement;
+    if (!sample || !owner) continue;
+    const r = owner.getBoundingClientRect();
+    const style = getComputedStyle(owner);
+    if (r.width <= 0 || r.height <= 0 || style.visibility === "hidden" || style.visibility === "collapse") continue;
+    let hidden = false;
+    for (let el = owner; el; el = el.parentElement) {
+      const s = getComputedStyle(el);
+      if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName) || s.display === "none" ||
+          s.contentVisibility === "hidden" || Number(s.opacity) === 0 || fullyClipped(s)) { hidden = true; break; }
+    }
+    if (hidden) continue;
+    target = owner;
+    sampleText = sample;
+    break;
+  }
+  const sampled = target !== null;
+  target = target || document.body;
   const fam = getComputedStyle(target).fontFamily || "";
   // Strip surrounding quotes (CSS may quote multi-word families).
   const family = fam.split(",")[0].replace(/^[\s\u0022\u0027]+|[\s\u0022\u0027]+$/g, "").trim();
@@ -105,6 +157,13 @@ EVAL_PRIMARY_FAMILY='(() => {
     family,
     fullStack: fam,
     targetTag: target.tagName.toLowerCase(),
+    targetIdentity: {
+      tag: target.tagName.toLowerCase(),
+      id: target.id || null,
+      classes: Array.from(target.classList || []).sort(),
+    },
+    sampleText,
+    sampled,
     fontSize,
     loaded,
     families,
@@ -115,7 +174,7 @@ extract_family() {
   local session="$1" url="$2"
   agent-browser --session "$session" open "$url" >/dev/null 2>&1
   agent-browser --session "$session" set viewport "${VIEW_W:-1280}" "${VIEW_H:-800}" >/dev/null 2>&1
-  agent-browser --session "$session" wait 2500 >/dev/null 2>&1
+  agent-browser --session "$session" wait "$OPEN_WAIT_MS" >/dev/null 2>&1
   # Return the raw stdout as-is. agent-browser prints the JSON-stringified
   # eval result on its own line; downstream node call double-parses to recover
   # the inner object. Avoid sed-based unwrap — it breaks on family names that
@@ -152,8 +211,15 @@ function parse(label, raw) {
 const ref  = parse('ref',  process.argv[1]);
 const impl = parse('impl', process.argv[2]);
 const norm = s => (s || '').toLowerCase().trim();
-const parity = norm(ref.family) === norm(impl.family) ? 'match' : 'mismatch';
-const out = { ref, impl, parity, capturedAt: new Date().toISOString() };
+const corresponding = ref.sampled === true && impl.sampled === true &&
+  ref.sampleText === impl.sampleText &&
+  JSON.stringify(ref.targetIdentity) === JSON.stringify(impl.targetIdentity);
+const parity = !corresponding ? 'inconclusive' :
+  norm(ref.family) === norm(impl.family) && ref.fontSize === impl.fontSize ? 'match' : 'mismatch';
+const reason = !corresponding ? 'missing or different visible text samples/owners; font targets are not corresponding' :
+  parity === 'match' ? 'corresponding text samples use the same primary font family and size' :
+  'corresponding text samples use different primary font families or sizes';
+const out = { ref, impl, parity, reason, capturedAt: new Date().toISOString() };
 fs.writeFileSync('$OUT', JSON.stringify(out, null, 2));
 console.log('Wrote $OUT');
 console.log('  ref:  ' + ref.family);

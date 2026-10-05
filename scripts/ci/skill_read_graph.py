@@ -146,7 +146,6 @@ SCENARIOS: tuple[Scenario, ...] = (
         entry="skills/ui-capture/SKILL.md",
         description="Standalone reference capture via the deterministic driver.",
         mandatory_classes=frozenset({"always"}),
-        force_mandatory=("skills/ui-capture/references/standalone-driver.md",),
     ),
     Scenario(
         name="visual-debug-single-mismatch",

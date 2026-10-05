@@ -60,7 +60,7 @@ if [ -z "$SAMPLES_FILE" ]; then
     agent-browser --session "$SESSION" wait "$(intro_settle_wait_ms "$REF_DIR" 2500)" >/dev/null 2>&1
     RUNTIME_SCANNED=1
     for IDX in $(seq 0 $((ENTRY_COUNT - 1))); do
-      ENTRY="$(printf '%s' "$PLAN_JSON" | python3 -c "import json,sys;print(json.dumps(json.load(sys.stdin)[$IDX]))")"
+      ENTRY="$(printf '%s' "$PLAN_JSON" | python3 -c "import json,sys;print(json.dumps(json.load(sys.stdin)[int(sys.argv[1])]))" "$IDX")"
       EID="$(printf '%s' "$ENTRY" | python3 -c "import json,sys;print(json.load(sys.stdin)['id'])")"
       # entries covered by a measured hover-state-compare run skip sampling
       # (the verdict marks them "measured" from the same file)
@@ -68,9 +68,9 @@ if [ -z "$SAMPLES_FILE" ]; then
         IS_MEASURED="$(printf '%s' "$ENTRY" | python3 -c "
 import json, sys
 entry = json.load(sys.stdin)
-measured = {l.strip() for l in open('$UI_CLONE_HOVER_MEASURED_FILE', encoding='utf-8') if l.strip()}
+measured = {l.strip() for l in open(sys.argv[1], encoding='utf-8') if l.strip()}
 print('1' if any(s in measured for s in entry.get('selectors') or []) else '0')
-" 2>/dev/null || echo 0)"
+" "$UI_CLONE_HOVER_MEASURED_FILE" 2>/dev/null || echo 0)"
         if [ "$IS_MEASURED" = "1" ]; then
           echo "▸ $EID covered by measured run — skipping probe sampling"
           continue

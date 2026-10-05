@@ -51,6 +51,31 @@ JS=$(cat <<'JS'
     const key = url.replace(/#.*/, '');
     if (!map.has(key)) map.set(key, { ...entry, url: key });
   };
+  const srcsetUrls = (input) => {
+    const urls = [];
+    let pos = 0;
+    // srcset separators are ASCII whitespace only (HTML spec); JS \s would also
+    // split on U+202F/U+00A0 that CMS filenames ("6.55.55\u202fPM.jpg") contain.
+    while (pos < input.length) {
+      while (pos < input.length && /[ \t\n\f\r,]/.test(input[pos])) pos++;
+      if (pos >= input.length) break;
+      const start = pos;
+      // A comma inside a URL (including a query or data URL) is not a separator.
+      while (pos < input.length && !/[ \t\n\f\r]/.test(input[pos])) pos++;
+      const token = input.slice(start, pos);
+      const url = token.replace(/,+$/, '');
+      if (url) urls.push(url);
+      if (url.length !== token.length) continue;
+      let parentheses = 0;
+      while (pos < input.length) {
+        const char = input[pos++];
+        if (char === '(') parentheses++;
+        else if (char === ')' && parentheses) parentheses--;
+        else if (char === ',' && !parentheses) break;
+      }
+    }
+    return urls;
+  };
   const resources = new Map();
 
   performance.getEntriesByType('resource').forEach((entry) => {
@@ -77,7 +102,7 @@ JS=$(cat <<'JS'
     const current = el.currentSrc || el.src || el.getAttribute('src') || '';
     add(resources, { source: `dom-${tag}`, initiatorType: tag, url: current });
     const srcset = el.getAttribute('srcset') || '';
-    srcset.split(',').map((part) => part.trim().split(/\s+/)[0]).filter(Boolean).forEach((url) => {
+    srcsetUrls(srcset).forEach((url) => {
       add(resources, { source: `dom-${tag}-srcset`, initiatorType: tag, url });
     });
   });

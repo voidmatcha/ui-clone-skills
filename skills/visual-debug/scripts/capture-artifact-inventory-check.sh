@@ -162,7 +162,8 @@ def walk_regions(node: Any) -> list[dict[str, Any]]:
         for key, value in node.items():
             # Measured-negative auto candidates are provenance receipts for
             # retired candidates, not regions that still require captures.
-            # Keep this aligned with ui_clone.gates.reference._region_entries.
+            # Keep this aligned with the recursive region readers in the
+            # interaction comparison scripts.
             if key == "resolvedAutoCandidates":
                 continue
             out.extend(walk_regions(value))

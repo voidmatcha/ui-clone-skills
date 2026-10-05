@@ -7,7 +7,7 @@
 #   <ref-dir>/head.json
 #   <ref-dir>/fonts.json
 #   <ref-dir>/visible-images.json
-#   <ref-dir>/css/*.css                 (best-effort stylesheet downloads)
+#   <ref-dir>/css/*.css                 (linked and captured inline styles)
 #   <ref-dir>/css/variables.txt
 #
 # This script is intentionally metadata-focused. Asset file transfer to an
@@ -28,7 +28,9 @@ command -v agent-browser >/dev/null 2>&1 || {
 
 mkdir -p "$REF_DIR/css"
 
-JS=$(cat <<'JS'
+# Keep the JavaScript heredoc outside command substitution: Bash 3.2 can
+# misparse embedded template literals and quotes while parsing $(cat ...).
+IFS= read -r -d '' JS <<'JS' || true
 (() => {
   const absUrl = (value) => {
     if (!value || typeof value !== 'string') return '';
@@ -52,6 +54,15 @@ JS=$(cat <<'JS'
     .map((entry) => entry && entry.name)
     .filter((name) => typeof name === 'string' && name);
   const stylesheetUrls = new Set();
+  const cssSources = [];
+  document.head.querySelectorAll('link[rel~="stylesheet"], link[as="style"], style').forEach((node) => {
+    if (node.tagName === 'STYLE') {
+      cssSources.push({ type: 'inline', text: node.textContent || '' });
+    } else {
+      const href = absUrl(node.href || node.getAttribute('href'));
+      if (href) cssSources.push({ type: 'link', url: href });
+    }
+  });
   document.querySelectorAll('link[rel~="stylesheet"], link[as="style"]').forEach((link) => {
     const href = absUrl(link.href || link.getAttribute('href'));
     if (href) stylesheetUrls.add(href);
@@ -76,7 +87,8 @@ JS=$(cat <<'JS'
     lang: document.documentElement ? (document.documentElement.lang || '') : '',
     favicon,
     viewport,
-    stylesheets: [...stylesheetUrls]
+    stylesheets: [...stylesheetUrls],
+    cssSources
   };
 
   const imageMap = new Map();
@@ -282,7 +294,6 @@ JS=$(cat <<'JS'
   });
 })()
 JS
-)
 
 RAW_FILE="$(mktemp "${TMPDIR:-/tmp}/ui-clone-asset-metadata.XXXXXX")"
 trap 'rm -f "$RAW_FILE"' EXIT
@@ -426,6 +437,31 @@ if source_url and not head.get("sourceUrl"):
 stylesheets = [url for url in head.get("stylesheets", []) if isinstance(url, str)]
 css_downloads = _download_css(stylesheets)
 head["cssDownloads"] = css_downloads
+download_by_url = {
+    row["url"]: row for row in css_downloads if row.get("status") == "downloaded"
+}
+ordered_css = []
+for index, source in enumerate(head.pop("cssSources", []), start=1):
+    if not isinstance(source, dict):
+        continue
+    if source.get("type") == "inline":
+        css_text = source.get("text")
+        if not isinstance(css_text, str) or not css_text.strip():
+            continue
+        path = css_dir / f"inline-{index:04d}.css"
+        path.write_text(css_text, encoding="utf-8")
+        ordered_css.append({"type": "inline", "path": f"css/{path.name}"})
+    elif source.get("type") == "link":
+        url = source.get("url")
+        if isinstance(url, str):
+            record = download_by_url.get(url)
+            ordered_css.append({
+                "type": "link",
+                "url": url,
+                "path": record.get("path") if record else None,
+                "status": "downloaded" if record else "unavailable",
+            })
+head["cssSources"] = ordered_css
 _write_json(ref_dir / "head.json", head)
 
 fonts = payload.get("fonts") if isinstance(payload.get("fonts"), dict) else {}
@@ -449,7 +485,15 @@ if not images:
     visible_payload["note"] = "No DOM-bound image assets with layout boxes observed during Step 2.5 extraction."
 _write_json(ref_dir / "visible-images.json", visible_payload)
 
-variables = _extract_variables(sorted(css_dir.glob("*.css")))
+ordered_css_paths = [
+    ref_dir / row["path"]
+    for row in ordered_css
+    if isinstance(row.get("path"), str)
+]
+ordered_css_paths.extend(
+    path for path in sorted(css_dir.glob("*.css")) if path not in ordered_css_paths
+)
+variables = _extract_variables(ordered_css_paths)
 variables_txt = css_dir / "variables.txt"
 if variables:
     variables_txt.write_text(
@@ -469,7 +513,7 @@ _write_json(
         "observation": "css-custom-properties" if variables else "no-css-custom-properties",
         "count": len(variables),
         "variables": [{"name": name, "value": value} for name, value in variables],
-        "derivedFrom": [f"css/{path.name}" for path in sorted(css_dir.glob("*.css"))],
+        "derivedFrom": [f"css/{path.name}" for path in ordered_css_paths],
     },
 )
 

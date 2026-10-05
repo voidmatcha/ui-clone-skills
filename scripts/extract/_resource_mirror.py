@@ -23,7 +23,7 @@ import posixpath
 import re
 import socket
 import sys
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -111,6 +111,8 @@ _CONTENT_TYPE_EXTENSIONS: dict[str, str] = {
     "audio/mpeg": ".mp3",
     "audio/ogg": ".ogg",
     "audio/wav": ".wav",
+    "model/gltf-binary": ".glb",
+    "model/gltf+json": ".gltf",
 }
 
 _EXTENSION_KIND: dict[str, str] = {
@@ -141,9 +143,21 @@ _EXTENSION_KIND: dict[str, str] = {
     ".mp3": "media",
     ".ogg": "media",
     ".wav": "media",
+    # 3D/scene runtime assets are usually fetch()-initiated (GLTFLoader, Spline,
+    # Rive, KTX2/HDR loaders), so the initiator alone cannot classify them.
+    ".glb": "model",
+    ".gltf": "model",
+    ".splinecode": "model",
+    ".riv": "model",
+    ".ktx2": "model",
+    ".basis": "model",
+    ".drc": "model",
+    ".hdr": "model",
+    ".exr": "model",
+    ".usdz": "model",
 }
 
-_MIRRORABLE_KINDS = {"stylesheet", "script", "image", "font", "media", "data", "wasm"}
+_MIRRORABLE_KINDS = {"stylesheet", "script", "image", "font", "media", "data", "wasm", "model"}
 _SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _WINDOWS_RESERVED = {
     "CON",
@@ -156,7 +170,7 @@ _WINDOWS_RESERVED = {
 
 
 def _now_iso() -> str:
-    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")  # noqa: UP017 - shell Python may be 3.9
 
 
 def unwrap_agent_browser(raw: Any) -> Any:
@@ -536,6 +550,7 @@ def download_url_to_path(
     headers: dict[str, str] | None = None,
     timeout: float = 20.0,
     max_bytes: int = _DEFAULT_MAX_BYTES,
+    receipt: JsonObject | None = None,
 ) -> tuple[int, int]:
     """Download a URL to a path through the SSRF-guarded opener."""
     validate_resource_url(url)
@@ -554,6 +569,7 @@ def download_url_to_path(
         tmp_dest = dest.with_suffix(dest.suffix + ".tmp")
         dest.parent.mkdir(parents=True, exist_ok=True)
         total = 0
+        digest = hashlib.sha256()
         try:
             with tmp_dest.open("wb") as fh:
                 while True:
@@ -564,10 +580,19 @@ def download_url_to_path(
                     if total > max_bytes:
                         raise ValueError("body-over-limit")
                     fh.write(chunk)
+                    digest.update(chunk)
             tmp_dest.replace(dest)
         except Exception:
             tmp_dest.unlink(missing_ok=True)
             raise
+        if receipt is not None:
+            receipt.update(
+                {
+                    "contentType": response.headers.get("Content-Type", ""),
+                    "vary": response.headers.get("Vary", ""),
+                    "sha256": digest.hexdigest(),
+                }
+            )
         return status_code, total
 
 

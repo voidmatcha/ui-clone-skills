@@ -18,9 +18,12 @@
 #   bash click-state-compare.sh <orig-url> <impl-url> <session> <ref-dir>
 #
 # Env:
-#   MAX_CLICK_TARGETS=5    — cap on click targets evaluated (default 5)
+#   MAX_CLICK_TARGETS=5    — cap on speculative click comparisons (default 5).
+#                            Automatic discovery stops after this many observed
+#                            same-page mutations and reports sampled coverage.
 #   CLICK_TARGET_IDS=""    — comma-separated manifest ids/names to rerun.
-#                            Empty selects the normal first-N sample.
+#                            Empty selects the normal first-N sample; a filter
+#                            disables discovery early-stop so later ids remain reachable.
 #   VIEWPORTS=""           — comma-separated WxH list (e.g.
 #                            "375x812,1920x1080"). When set, the target loop
 #                            runs once per viewport; results land in
@@ -86,6 +89,15 @@ PROJECT_ROOT="${PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${UI_CLO
 if [ -z "$PROJECT_ROOT" ]; then
   PROJECT_ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 fi
+# Recorder contexts reload the page; pass the measured intro settle through
+# so gated intros finish before targets are probed (recon.json introSettleMs).
+# shellcheck source=lib/intro-settle.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/intro-settle.sh"
+if [ -z "${UI_CLONE_INTRO_SETTLE_MS:-}" ]; then
+  UI_CLONE_INTRO_SETTLE_MS="$(intro_settle_wait_ms "$REF_DIR" 0)"
+  export UI_CLONE_INTRO_SETTLE_MS
+fi
+
 COMPARE="$PROJECT_ROOT/scripts/verify/video-transition-compare.sh"
 
 if [ ! -f "$COMPARE" ]; then
@@ -95,6 +107,7 @@ fi
 
 REGIONS="$REF_DIR/regions.json"
 CLICK_MANIFEST="$REF_DIR/states/click/manifest.json"
+TRANSITION_SPEC="$REF_DIR/transition-spec.json"
 OUT_DIR="$REF_DIR/transitions/click-state"
 mkdir -p "$OUT_DIR"
 RESULT="$REF_DIR/transitions/click-state-result.txt"
@@ -107,6 +120,41 @@ NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
   echo "# target ids: ${CLICK_TARGET_IDS:-<sample>}"
   echo
 } > "$RESULT"
+DISCOVERY_INCOMPLETE=0
+
+# An explicitly scoped run with zero speculative targets needs no automatic
+# discovery. This also lets declared controls remain measurable when broad
+# discovery times out on an unrelated candidate. Validate the spec below;
+# malformed or empty declarations never turn missing evidence into a pass.
+DECLARED_ONLY=0
+if [ "$MAX_CLICK_TARGETS" = "0" ] && [ -f "$TRANSITION_SPEC" ] && command -v jq >/dev/null 2>&1 &&
+   jq -e '(.transitions | type == "array") and any(.transitions[]; (.trigger? | type) == "string" and (.trigger | test("^click($|[- :])")))' "$TRANSITION_SPEC" >/dev/null 2>&1; then
+  DECLARED_ONLY=1
+  echo "# discovery: skipped (declared click targets only)" >> "$RESULT"
+fi
+
+DISCOVERY_REFRESH=0
+if [ "$DECLARED_ONLY" -ne 1 ] && [ -f "$CLICK_MANIFEST" ] && command -v jq >/dev/null 2>&1 &&
+   jq -e '.sampling.stoppedEarly == true' "$CLICK_MANIFEST" >/dev/null 2>&1; then
+  if [ -n "$CLICK_TARGET_IDS" ]; then
+    DECLARED_IDS_JSON='[]'
+    if [ -f "$TRANSITION_SPEC" ]; then
+      DECLARED_IDS_JSON="$(jq -c '[.transitions[]? | select((.trigger? | type) == "string")
+        | select(.trigger | test("^click($|[- :])")) | (.id // .name // .selector)]' \
+        "$TRANSITION_SPEC" 2>/dev/null)" || DECLARED_IDS_JSON='[]'
+    fi
+    if ! jq -e --arg wanted "$CLICK_TARGET_IDS" --argjson declared "$DECLARED_IDS_JSON" '
+      ((.entries // [] | map(.id)) + $declared) as $known
+      | ($wanted | split(",") | map(select(length > 0))
+         | all(.[]; . as $id | $known | index($id) != null))
+    ' "$CLICK_MANIFEST" >/dev/null 2>&1; then
+      DISCOVERY_REFRESH=1
+    fi
+  elif [[ "$MAX_CLICK_TARGETS" =~ ^[1-9][0-9]*$ ]] &&
+       [ "$MAX_CLICK_TARGETS" -gt "$(jq -r '.sampling.observedMutations // 0' "$CLICK_MANIFEST")" ]; then
+    DISCOVERY_REFRESH=1
+  fi
+fi
 
 # Fast recon ref dirs do not produce regions.json; it is a legacy capture
 # artifact that may still exist in older evidence directories.
@@ -116,19 +164,69 @@ NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 # it walks button/[role=button]/[aria-expanded]/summary/etc. candidates,
 # clicks each in an isolated session, and records whether the DOM actually
 # changed — no legacy capture artifact required.
-if [ ! -f "$REGIONS" ] && [ ! -f "$CLICK_MANIFEST" ]; then
+if [ ! -f "$REGIONS" ] && { [ ! -f "$CLICK_MANIFEST" ] || [ "$DISCOVERY_REFRESH" -eq 1 ]; } &&
+   [ "$DECLARED_ONLY" -ne 1 ]; then
   CAPTURE_CLICK="$PROJECT_ROOT/scripts/extract/capture-click.sh"
   if [ -f "$CAPTURE_CLICK" ]; then
-    bash "$CAPTURE_CLICK" "$ORIG_URL" "$SESSION-click-bootstrap" "$REF_DIR" \
-      >/dev/null 2>&1 || true
+    DISCOVERY_RC=0
+    DISCOVERY_LOG="$OUT_DIR/click-discovery.log"
+    if [ "$DISCOVERY_REFRESH" -eq 1 ]; then
+      ARCHIVE_DIR="$REF_DIR/states/click-attempts/$(date -u +%Y%m%dT%H%M%S)-$$"
+      mkdir -p "$ARCHIVE_DIR"
+      cp -R "$REF_DIR/states/click/." "$ARCHIVE_DIR/" || {
+        echo "⚠️ UNMEASURABLE: could not archive sampled click evidence" >> "$RESULT"
+        echo "Wrote $RESULT"
+        exit 2
+      }
+      if [ -f "$DISCOVERY_LOG" ]; then
+        cp "$DISCOVERY_LOG" "$ARCHIVE_DIR/discovery.log" || {
+          echo "⚠️ UNMEASURABLE: could not archive click discovery log" >> "$RESULT"
+          echo "Wrote $RESULT"
+          exit 2
+        }
+      fi
+      echo "# discovery: prior sampled evidence archived at $ARCHIVE_DIR" >> "$RESULT"
+    fi
+    DISCOVERY_MUTATION_BUDGET=0
+    if [ -z "$CLICK_TARGET_IDS" ] && [[ "$MAX_CLICK_TARGETS" =~ ^[1-9][0-9]*$ ]]; then
+      DISCOVERY_MUTATION_BUDGET="$MAX_CLICK_TARGETS"
+    fi
+    UI_CLONE_CLICK_DISCOVERY_MUTATIONS="$DISCOVERY_MUTATION_BUDGET" \
+      bash "$CAPTURE_CLICK" "$ORIG_URL" "$SESSION-click-bootstrap" "$REF_DIR" \
+      >"$DISCOVERY_LOG" 2>&1 || DISCOVERY_RC=$?
     agent-browser --session "$SESSION-click-bootstrap" close >/dev/null 2>&1 || true
+    if [ "$DISCOVERY_RC" -ne 0 ]; then
+      echo "⚠️ UNMEASURABLE: click discovery failed (exit $DISCOVERY_RC); diagnostic log: $DISCOVERY_LOG" >> "$RESULT"
+      DISCOVERY_INCOMPLETE=1
+    fi
   fi
 fi
 
-if [ ! -f "$REGIONS" ] && [ ! -f "$CLICK_MANIFEST" ]; then
-  echo "✅ no regions.json and no click manifest — click-state compare skipped" >> "$RESULT"
-  echo "Wrote $RESULT"
-  exit 0
+if [ ! -f "$REGIONS" ] && [ ! -f "$CLICK_MANIFEST" ] && [ "$DECLARED_ONLY" -ne 1 ]; then
+  echo "⚠️ UNMEASURABLE: click discovery produced no evidence" >> "$RESULT"
+  DISCOVERY_INCOMPLETE=1
+  if [ ! -f "$TRANSITION_SPEC" ]; then
+    echo "Wrote $RESULT"
+    exit 2
+  fi
+fi
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "⚠️ UNMEASURABLE: jq is required to read click evidence" >> "$RESULT"
+  exit 2
+fi
+if { [ "$DECLARED_ONLY" -ne 1 ] && [ -f "$REGIONS" ] && ! jq -e 'type == "object" or type == "array"' "$REGIONS" >/dev/null 2>&1; } ||
+   { [ "$DECLARED_ONLY" -ne 1 ] && [ -f "$CLICK_MANIFEST" ] && ! jq -e 'type == "object" and (.entries | type == "array")' "$CLICK_MANIFEST" >/dev/null 2>&1; } ||
+   { [ -f "$TRANSITION_SPEC" ] && ! jq -e 'type == "object" and (.transitions | type == "array")' "$TRANSITION_SPEC" >/dev/null 2>&1; }; then
+  echo "⚠️ UNMEASURABLE: malformed click evidence" >> "$RESULT"
+  exit 2
+fi
+if [ "$DECLARED_ONLY" -ne 1 ] && [ -f "$CLICK_MANIFEST" ] && jq -e '.status == "incomplete"' "$CLICK_MANIFEST" >/dev/null; then
+  echo "⚠️ UNMEASURABLE: click discovery manifest is incomplete" >> "$RESULT"
+  DISCOVERY_INCOMPLETE=1
+fi
+if [ "$DECLARED_ONLY" -ne 1 ] && [ -f "$CLICK_MANIFEST" ] && jq -e '.sampling.stoppedEarly == true' "$CLICK_MANIFEST" >/dev/null; then
+  jq -r '"# discovery: sampled after \(.sampling.observedMutations) same-page mutations; \(.sampling.remainingCandidates) candidate(s) unprobed"' "$CLICK_MANIFEST" >> "$RESULT"
 fi
 
 # Extract (name, selector) pairs whose triggerType starts with "click-".
@@ -136,9 +234,33 @@ fi
 # uses typed buckets for hover/scroll/etc. but click captures may land under a
 # `click` key or under the merged set, so we use a tolerant jq path.
 TARGETS_FILE="$(mktemp)"
-trap 'rm -f "$TARGETS_FILE"' EXIT
+DECLARED_TARGETS_FILE="$(mktemp)"
+DISCOVERED_TARGETS_FILE="$(mktemp)"
+trap 'rm -f "$TARGETS_FILE" "$DECLARED_TARGETS_FILE" "$DISCOVERED_TARGETS_FILE"' EXIT
 
-if command -v jq >/dev/null 2>&1; then
+# An observed click control is an acceptance obligation, not part of the
+# first-N speculative discovery sample. The existing transition-spec format
+# carries these selectors, including non-semantic div and canvas controls that
+# button-only discovery cannot find. A missing selector remains UNMEASURABLE.
+if [ -f "$TRANSITION_SPEC" ]; then
+  jq -r --arg wanted "$CLICK_TARGET_IDS" '
+    ($wanted | split(",") | map(select(length > 0))) as $ids
+    | [.transitions[] | select((.trigger? | type) == "string")
+        | select(.trigger | test("^click($|[- :])"))]
+    | map(select(($ids | length) == 0 or ((.id // .name // .selector) as $id | $ids | index($id))))
+    | .[]
+    | "\(.id // .name // .selector)\t\(.name // .id // .selector)\t\(.trigger)\t\(.selector // "")"
+  ' "$TRANSITION_SPEC" > "$DECLARED_TARGETS_FILE" 2>/dev/null || {
+    echo "⚠️ UNMEASURABLE: cannot extract declared click targets" >> "$RESULT"
+    exit 2
+  }
+  if [ -s "$DECLARED_TARGETS_FILE" ] && awk -F '\t' 'NF < 4 || $4 == "" { bad = 1 } END { exit !bad }' "$DECLARED_TARGETS_FILE"; then
+    echo "⚠️ UNMEASURABLE: declared click target has no selector" >> "$RESULT"
+    exit 2
+  fi
+fi
+
+if [ "$DECLARED_ONLY" -ne 1 ]; then
   if [ -f "$REGIONS" ]; then
     jq -r --arg wanted "$CLICK_TARGET_IDS" '
       ($wanted | split(",") | map(select(length > 0))) as $ids
@@ -149,9 +271,12 @@ if command -v jq >/dev/null 2>&1; then
       | .[0:'"$MAX_CLICK_TARGETS"']
       | .[]
       | "\(.id // .name // .triggerType)\t\(.name // .triggerType)\t\(.triggerType)\t\(.selector)"
-    ' "$REGIONS" > "$TARGETS_FILE" 2>/dev/null || true
+    ' "$REGIONS" > "$DISCOVERED_TARGETS_FILE" 2>/dev/null || {
+      echo "⚠️ UNMEASURABLE: cannot extract click regions" >> "$RESULT"
+      exit 2
+    }
   fi
-  if [ ! -s "$TARGETS_FILE" ] && [ -f "$CLICK_MANIFEST" ]; then
+  if [ ! -s "$DISCOVERED_TARGETS_FILE" ] && [ -f "$CLICK_MANIFEST" ]; then
     # Live-discovered candidates carry no click-toggle/click-cycle/
     # click-content-swap classification — only whether clicking them changed
     # the DOM on the reference (changedCount>0) and whether the click merely
@@ -169,13 +294,26 @@ if command -v jq >/dev/null 2>&1; then
       | .[0:'"$MAX_CLICK_TARGETS"']
       | .[]
       | "\(.id // .triggerType)\t\(.id // .triggerType)\t\(.triggerType // "click-action")\t\(.selector)"
-    ' "$CLICK_MANIFEST" > "$TARGETS_FILE" 2>/dev/null || true
+    ' "$CLICK_MANIFEST" > "$DISCOVERED_TARGETS_FILE" 2>/dev/null || {
+      echo "⚠️ UNMEASURABLE: cannot extract click manifest targets" >> "$RESULT"
+      exit 2
+    }
   fi
 fi
+
+# Declared targets run first and bypass MAX_CLICK_TARGETS. Deduplicate by
+# selector so the same observed control is not rechecked via discovery.
+awk -F '\t' 'NF >= 4 && $4 != "" && !seen[$4]++' \
+  "$DECLARED_TARGETS_FILE" "$DISCOVERED_TARGETS_FILE" > "$TARGETS_FILE"
 
 if [ ! -s "$TARGETS_FILE" ]; then
   if [ -n "$CLICK_TARGET_IDS" ]; then
     echo "⚠️ requested click target ids were not found: $CLICK_TARGET_IDS" >> "$RESULT"
+    echo "Wrote $RESULT"
+    exit 2
+  fi
+  if [ "$DISCOVERY_INCOMPLETE" -gt 0 ]; then
+    echo "⚠️ UNMEASURABLE: no comparable click targets; discovery coverage is incomplete" >> "$RESULT"
     echo "Wrote $RESULT"
     exit 2
   fi
@@ -235,7 +373,7 @@ for VP in "${VP_LIST[@]}"; do
     } >> "$RESULT"
 
     bash "$COMPARE" "$SESSION-cs${VP_SESSION_SUFFIX}-$RUN_COUNT" "$ORIG_URL" "$IMPL_URL" \
-         "$TARGET_DIR" "click:$SELECTOR" >> "$RESULT" 2>&1
+         "$TARGET_DIR" "click:$SELECTOR" </dev/null >> "$RESULT" 2>&1
     COMPARE_STATUS=$?
     # video-transition-compare.sh's exit-code contract: 0=clean, 1=measured
     # SSIM divergence, 2=UNMEASURABLE (ROI/setup/recording failure — no
@@ -259,10 +397,10 @@ done
 
 {
   echo
-  if [ "$FAIL_COUNT" -eq 0 ] && [ "$UNMEASURABLE_COUNT" -eq 0 ]; then
+  if [ "$FAIL_COUNT" -eq 0 ] && [ "$UNMEASURABLE_COUNT" -eq 0 ] && [ "$DISCOVERY_INCOMPLETE" -eq 0 ]; then
     echo "✅ all $RUN_COUNT click target-run(s) within SSIM threshold"
   else
-    echo "❌ $FAIL_COUNT/$RUN_COUNT click target-run(s) diverged, $UNMEASURABLE_COUNT/$RUN_COUNT UNMEASURABLE"
+    echo "❌ $FAIL_COUNT/$RUN_COUNT click target-run(s) diverged, $UNMEASURABLE_COUNT/$RUN_COUNT UNMEASURABLE; discovery incomplete=$DISCOVERY_INCOMPLETE"
   fi
 } >> "$RESULT"
 
@@ -277,7 +415,7 @@ echo "Wrote $RESULT"
 if [ "$FAIL_COUNT" -gt 0 ]; then
   exit 1
 fi
-if [ "$UNMEASURABLE_COUNT" -gt 0 ]; then
+if [ "$UNMEASURABLE_COUNT" -gt 0 ] || [ "$DISCOVERY_INCOMPLETE" -gt 0 ]; then
   exit 2
 fi
 exit 0

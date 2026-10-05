@@ -369,13 +369,24 @@ EVAL_JS='(async () => {
   // 1. Parse CSSOM for :hover rules. Skip CORS-blocked sheets silently.
   const cssHoverRules = [];
   let unsupportedHoverSelectors = 0;
+  const flattenStyleRules = (rules) => {
+    const found = [];
+    const pending = Array.from(rules || []);
+    while (pending.length) {
+      const rule = pending.shift();
+      if (rule.selectorText && rule.style) found.push(rule);
+      let nested;
+      try { nested = rule.cssRules; } catch (e) { nested = null; }
+      if (nested) pending.unshift(...Array.from(nested));
+    }
+    return found;
+  };
   for (const sheet of document.styleSheets) {
     const sourceHref = typeof sheet.href === "string" ? sheet.href : "";
     let rules;
     try { rules = sheet.cssRules; } catch (e) { continue; }
     if (!rules) continue;
-    for (const rule of rules) {
-      if (!rule.selectorText || !rule.style) continue;
+    for (const rule of flattenStyleRules(rules)) {
       const sel = rule.selectorText;
       if (!hoverShape(sel).hasHover) continue;
       // Split only top-level commas. Regex lookaheads mis-split nested

@@ -37,6 +37,7 @@
     'box-sizing',
     'padding','margin','border-radius','border',
     'background-color','background-image','background-size','background-position',
+    'mask-image','-webkit-mask-image',
     'color','font-family','font-size','font-weight','line-height','letter-spacing',
     'text-align','text-decoration','text-transform','white-space','vertical-align',
     'transform','opacity','overflow',
@@ -388,6 +389,16 @@
       const keepZeroHeight = p === 'height' && v === '0px';
       if (v && (keepZeroHeight || !NOISE.has(v))) styles[p] = v.slice(0, 800);
     }
+    // SVG paint declared on the root is not inherited through the HTML
+    // layout-property list. Preserve authored paint without emitting fill and
+    // stroke on every ordinary HTML node.
+    if (elIsSvg && el.style) {
+      for (const p of ['fill', 'stroke']) {
+        if (!el.style.getPropertyValue(p)) continue;
+        const v = s.getPropertyValue(p);
+        if (v && !NOISE.has(v)) styles[p] = v.slice(0, 800);
+      }
+    }
     if (el.style && el.style.length) {
       for (let i = 0; i < el.style.length; i += 1) {
         const p = el.style[i] || (el.style.item && el.style.item(i));
@@ -511,7 +522,7 @@
     // A-family: allow/allowfullscreen must survive capture — without iframe
     // allow, the Chrome permissions policy blocks autoplay in cross-origin
     // embeds (ebpb observed regression: all 3 Vimeo players stuck on poster+Play).
-    const ATTR_KEYS = ['id','src','href','alt','poster','srcset','sizes','media','type','target','rel','aria-label','aria-haspopup','aria-expanded','title','role','allow','allowfullscreen','width','height','data-src','data-poster','data-srcset','data-lazy-src','data-original','data-lazy'];
+    const ATTR_KEYS = ['id','src','href','alt','poster','srcset','sizes','media','type','placeholder','autocomplete','inputmode','target','rel','aria-label','aria-haspopup','aria-expanded','title','role','allow','allowfullscreen','width','height','data-src','data-poster','data-srcset','data-lazy-src','data-original','data-lazy'];
     const keys = elIsSvg ? ATTR_KEYS.concat(SVG_ATTR_KEYS) : ATTR_KEYS;
     for (const k of keys) {
       const v = el.getAttribute ? el.getAttribute(k) : null;

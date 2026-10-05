@@ -549,6 +549,15 @@ else:
     nxt = {(base[0], base[1], base[2] + 1), (base[0], base[1] + 1, 0), (base[0] + 1, 0, 0)}
     print('ok' if cur in nxt else 'skip')
 " "$origin_version" "$current_version" 2>/dev/null)
+    if [ "$_next_step" != "ok" ] && [ "$_next_step" != "skip" ]; then
+      # unknown/empty/unparsable: fail closed rather than let an unverifiable
+      # version step through when content differs from the base.
+      echo "⚠️ Cannot verify the version step: current='$current_version' upstream='$origin_version' on $_version_bump_base ($_branch_label) (${_next_step:-no result})." >&2
+      echo "Both versions must be plain X.Y.Z; fix the 6 version files (see AGENTS.md 'Version sync')." >&2
+      echo "Bypass (emergency only): UI_RE_SKIP_RELEASE_CHECKS=1 git push" >&2
+      echo "decision: block" >&2
+      exit 2
+    fi
     if [ "$_next_step" = "skip" ]; then
       echo "⚠️ Version $current_version is not one release step above $origin_version on $_version_bump_base ($_branch_label)." >&2
       echo "Until it is pushed, a release stays at upstream + 1 (next patch, minor, or major): add to that" >&2

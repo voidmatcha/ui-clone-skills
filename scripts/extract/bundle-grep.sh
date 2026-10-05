@@ -10,9 +10,10 @@
 #   the ref instead of guessing.
 #
 # Usage:
-#   bundle-grep.sh <ref-dir> <pattern>
+#   bundle-grep.sh <ref-dir> <pattern> [--limit 20] [--context 120]
 #
-# Output: stdout lists each match as `file:line:snippet`. Empty stdout means
+# Output: stdout lists bounded literal matches as `file:line:column:snippet`.
+# Counts and truncation status go to stderr. Empty stdout means
 # the pattern is not present in the captured ref artifacts (which is itself
 # a signal — maybe the ref imports the pattern from a chunk we missed at
 # capture time, or the pattern is wrong).
@@ -22,23 +23,11 @@
 #   2 — usage error
 set -euo pipefail
 
-REF_DIR="${1:-}"
-PATTERN="${2:-}"
-
-if [[ -z "$REF_DIR" || -z "$PATTERN" ]]; then
-  echo "usage: bundle-grep.sh <ref-dir> <pattern>" >&2
-  exit 2
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ $# -ge 2 ]]; then
+  REF_DIR="$1"
+  PATTERN="$2"
+  shift 2
+  exec python3 "$SCRIPT_DIR/bundle_grep.py" "$@" -- "$REF_DIR" "$PATTERN"
 fi
-if [[ ! -d "$REF_DIR" ]]; then
-  echo "bundle-grep: ref-dir not found: $REF_DIR" >&2
-  exit 2
-fi
-
-for sub in bundles html css; do
-  d="$REF_DIR/$sub"
-  [[ -d "$d" ]] || continue
-  grep -nIr \
-    --include='*.js' --include='*.mjs' --include='*.cjs' \
-    --include='*.html' --include='*.css' --include='*.json' \
-    -F "$PATTERN" "$d" 2>/dev/null || true
-done
+exec python3 "$SCRIPT_DIR/bundle_grep.py" "$@"

@@ -49,7 +49,7 @@ def is_cross_scratch_impl(p: Path) -> bool:
 def has_ref_backlink(p: Path) -> bool:
     """Mutual-handshake check: the impl dir vouches for this ref dir.
 
-    A cross-scratch `.impl-root` / pipeline-state path is trusted when the
+    A cross-scratch `.impl-root` or legacy state path is trusted when the
     impl dir contains a `.ref-dir` file whose first line resolves to THIS
     ref dir. Stale markers (copied/renamed ref dirs) fail because the old
     impl has no backlink or one pointing at its own ref dir.
@@ -91,8 +91,7 @@ def backlink_mismatch(p: Path) -> bool:
         return False
 
 
-# Candidates exempt from the cross-scratch guard: explicit env override
-# (caller-knows-best, mirrors ui_clone/pipeline_phases/execute.py) and
+# Candidates exempt from the cross-scratch guard: an explicit env override and
 # marker/state paths confirmed by a `.ref-dir` backlink handshake.
 trusted_candidates: set = set()
 
@@ -101,20 +100,17 @@ trusted_candidates: set = set()
 # the resolver from depending on any directory-naming convention.
 #
 # Lookup order:
-#   1. $UI_CLONE_IMPL_ROOT env var (set by pipeline driver / harness
-#      / launch script — works in any directory layout)
+#   1. $UI_CLONE_IMPL_ROOT env var (set by a caller or harness; works in any
+#      directory layout)
 #   2. <ref-dir>/.impl-root marker file containing an absolute path
-#      (written once at extraction start by pipeline.execute_extract)
-#   3. pipeline-state.json `implRoot` field (read from existing
-#      extraction state)
+#   3. legacy pipeline-state.json `implRoot` field (older run compatibility)
 #   4. Convention-based candidates below (legacy / convenience)
 override = os.environ.get("UI_CLONE_IMPL_ROOT", "").strip()
 if override:
     p = Path(override).expanduser().resolve()
     if p.is_dir():
         # Env override is trusted unconditionally ("caller knows best"),
-        # matching the documented contract above and the Python resolver
-        # in ui_clone/pipeline_phases/execute.py.
+        # matching the documented contract above.
         candidates.append(p)
         trusted_candidates.add(p)
 

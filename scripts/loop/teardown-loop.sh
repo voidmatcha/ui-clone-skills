@@ -11,14 +11,24 @@
 #   <loop-dir-substring>  only kill dev servers whose cwd matches this
 #                         (default: scratch/loop-)
 #
-# Kills ONLY processes whose cwd is under the repo's scratch loop dirs.
+# Kills ONLY processes whose cwd is under the repo's scratch loop dirs, and
+# closes agent-browser sessions only by prefix unless UI_CLONE_AB_REAP=1.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 MATCH="${1:-scratch/loop-}"
 
 echo "▸ agent-browser sessions:"
-agent-browser close --all 2>&1 | sed 's/^/  /' || echo "  (agent-browser not available)"
+# Scoped by default: only sessions whose name starts with UI_CLONE_SESSION_PREFIX
+# (3+ chars) are closed. `close --all` would tear down other runs' sessions, so
+# it requires the explicit opt-in UI_CLONE_AB_REAP=1.
+if [ "${UI_CLONE_AB_REAP:-0}" = "1" ]; then
+  agent-browser close --all 2>&1 | sed 's/^/  /' || echo "  (agent-browser not available)"
+elif [ -n "${UI_CLONE_SESSION_PREFIX:-}" ]; then
+  bash "$REPO_ROOT/scripts/verify/cleanup-sessions.sh" "$UI_CLONE_SESSION_PREFIX" 2>&1 | sed 's/^/  /' || true
+else
+  echo "  skipped (set UI_CLONE_SESSION_PREFIX=<prefix> to close this run's sessions, or UI_CLONE_AB_REAP=1 for all)"
+fi
 
 echo "▸ loop dev servers (cwd match: ${MATCH}):"
 KILLED=0

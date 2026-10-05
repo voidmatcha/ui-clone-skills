@@ -34,14 +34,32 @@ function surfaceMap() {
   const quote = (value) => "'" + String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
   const selectorFor = (element) => {
     if (!element || !element.tagName) return null;
-    if (element.id) return '[id=' + quote(element.id) + ']';
+    const owner = element.ownerDocument || D;
+    const unique = (selector) => {
+      try {
+        const matches = owner.querySelectorAll(selector);
+        return matches.length === 1 && matches[0] === element;
+      } catch (_) { return false; }
+    };
+    if (element.id) {
+      const selector = '[id=' + quote(element.id) + ']';
+      if (unique(selector)) return selector;
+    }
     const tag = element.tagName.toLowerCase();
     const classes = typeof element.className === 'string' ? element.className.trim().split(/\s+/).filter(Boolean) : [];
-    if (classes.length) return tag + classes.slice(0, 3).map((name) => '[class~=' + quote(name) + ']').join('');
-    const parent = element.parentElement;
-    if (!parent) return tag;
-    const peers = Array.from(parent.children || []).filter((node) => node.tagName === element.tagName);
-    return peers.length > 1 ? tag + ':nth-of-type(' + (peers.indexOf(element) + 1) + ')' : tag;
+    if (classes.length) {
+      const selector = tag + classes.slice(0, 3).map((name) => '[class~=' + quote(name) + ']').join('');
+      if (unique(selector)) return selector;
+    }
+    if (unique(tag)) return tag;
+    // Sibling indices alone are not document-unique across separate sections.
+    const path = [];
+    for (let node = element; node && node.tagName; node = node.parentElement) {
+      const parent = node.parentElement;
+      const peers = parent ? Array.from(parent.children || []).filter((peer) => peer.tagName === node.tagName) : [];
+      path.unshift(node.tagName.toLowerCase() + (parent ? ':nth-of-type(' + (peers.indexOf(node) + 1) + ')' : ''));
+    }
+    return path.join(' > ');
   };
   const roundedRect = (rect) => ({ x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) });
   const coverage = (rect) => {
@@ -60,9 +78,8 @@ function surfaceMap() {
   };
   const classifyCanvas = (canvas) => {
     if (canvas[UI_CLONE_CONTEXT]) return normalizeContext(canvas[UI_CLONE_CONTEXT]);
-    for (const kind of ['webgl2', 'webgl', 'experimental-webgl', 'webgpu', '2d']) {
-      try { if (canvas.getContext(kind)) return normalizeContext(kind); } catch (_) {}
-    }
+    // Classification must be observational. getContext() can create a new
+    // context on an otherwise unused canvas and fabricate GPU liveness.
     return 'CANVAS_UNKNOWN';
   };
   const detectDriver = (canvas) => {

@@ -129,15 +129,6 @@ else
   err "wrong npm name @anthropic-ai/agent-browser in: $WRONG_NPM"
 fi
 
-# Removed consolidation-local script directory
-STALE_RE_SCRIPT_PREFIX=$(grep -rl 'skills/ui-reverse-engineering/scripts' README.md AGENTS.md skills/ scripts/ hooks/ ui_clone/ .claude-plugin/ .codex-plugin/ 2>/dev/null \
-  | grep -v CHANGELOG | grep -v review.sh || true)
-if [ -z "$STALE_RE_SCRIPT_PREFIX" ]; then
-  ok "no stale skills/ui-reverse-engineering/scripts prefix"
-else
-  err "stale skills/ui-reverse-engineering/scripts prefix found in: $STALE_RE_SCRIPT_PREFIX"
-fi
-
 # ── 4a. Public skill surface ──
 section "Public skill surface"
 
