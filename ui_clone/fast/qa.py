@@ -74,6 +74,17 @@ SELF_CAL_MIN_SSIM = 0.70
 # these margins; anything worse stays a FAIL.
 NOISE_BOUND_DIFF_MARGIN = SELF_CAL_DIFF_MARGIN
 NOISE_BOUND_SSIM_MARGIN = SELF_CAL_SSIM_MARGIN
+# Geometry-only image-state differences (same asset names, bounds off by a few
+# px) are graded against the reload's own geometry variation. Bounds are
+# rounded to integer px per frame, so the margin covers one rounding step on
+# each edge; the reload must itself move at least the minimum, otherwise the
+# site shows no per-load geometry noise and the difference stays a FAIL.
+NOISE_BOUND_GEOMETRY_MARGIN_PX = 2.0
+NOISE_BOUND_GEOMETRY_MIN_VARIATION_PX = 2.0
+# "Same transform" for geometry-only pairing: matrix a-d within this absolute
+# tolerance (about 3 degrees of tilt) and translation e/f within the px bound.
+GEOMETRY_TRANSFORM_LINEAR_TOL = 0.05
+GEOMETRY_TRANSFORM_TRANSLATE_TOL_PX = 4.0
 # pixelmatch-style per-pixel normalized-RGB-distance threshold (0-1 scale);
 # matches ui_clone.comparative_bench.scorer's DEFAULT_PIXEL_THRESHOLD (~10%
 # fuzz) so anti-aliasing/subpixel-font noise doesn't register as a diff.
@@ -1386,6 +1397,83 @@ def _image_pair_signatures(images: list[dict[str, Any]]) -> list[dict[str, Any]]
     return signatures
 
 
+_MATRIX_RE = re.compile(r"^matrix\(([^)]*)\)$")
+
+
+def _transform_close(a: Any, b: Any) -> bool:
+    if a == b:
+        return True
+    ma, mb = _MATRIX_RE.match(str(a).strip()), _MATRIX_RE.match(str(b).strip())
+    if not (ma and mb):
+        return False
+    try:
+        va = [float(v) for v in ma.group(1).split(",")]
+        vb = [float(v) for v in mb.group(1).split(",")]
+    except ValueError:
+        return False
+    if len(va) != 6 or len(vb) != 6:
+        return False
+    return all(
+        abs(x - y) <= (GEOMETRY_TRANSFORM_LINEAR_TOL if i < 4 else GEOMETRY_TRANSFORM_TRANSLATE_TOL_PX)
+        for i, (x, y) in enumerate(zip(va, vb, strict=True))
+    )
+
+
+def _geometry_only_pairs(
+    left: list[dict[str, Any]], right: list[dict[str, Any]],
+) -> list[tuple[dict[str, Any], dict[str, Any]]] | None:
+    """Pair images by asset name + occurrence order when only geometry differs.
+
+    None when pairing is ambiguous (different counts or asset order) or when
+    anything other than bounds and a near-equal transform differs (kind,
+    opacity, asset).
+    """
+    a, b = _image_pair_signatures(left), _image_pair_signatures(right)
+    if not a or [x["asset"] for x in a] != [x["asset"] for x in b]:
+        return None
+    for x, y in zip(a, b, strict=True):
+        if x.get("kind") != y.get("kind") or x.get("opacity") != y.get("opacity"):
+            return None
+        if not _transform_close(x.get("transform"), y.get("transform")):
+            return None
+        if not all(isinstance((x.get("bounds") or {}).get(k), int | float)
+                   and isinstance((y.get("bounds") or {}).get(k), int | float)
+                   for k in ("x", "y", "width", "height")):
+            return None
+    return list(zip(a, b, strict=True))
+
+
+def _geometry_delta(pairs: list[tuple[dict[str, Any], dict[str, Any]]]) -> float:
+    return float(max(
+        abs(x["bounds"][k] - y["bounds"][k]) for x, y in pairs for k in ("x", "y", "width", "height")
+    ))
+
+
+def geometry_only_delta(row: dict[str, Any]) -> float | None:
+    """Ref-vs-impl geometry delta for a row whose ONLY unverified cause is geometry.
+
+    None for any other image-phase state, so every other unverified reason
+    stays ineligible for independent calibration.
+    """
+    phase = row.get("imagePhase") or {}
+    if phase.get("status") != "attribution-unverified" or phase.get("reason") != "paired visible image state differs":
+        return None
+    try:
+        pairs = _geometry_only_pairs(phase["ref"]["before"]["images"], phase["impl"]["before"]["images"])
+    except (KeyError, TypeError):
+        return None
+    return _geometry_delta(pairs) if pairs else None
+
+
+def is_geometry_noise_candidate(row: dict[str, Any]) -> bool:
+    """A failing geometry-only row that no independent reload has judged worse."""
+    if geometry_only_delta(row) is None:
+        return False
+    calibration = row.get("independentCalibration")
+    return not (isinstance(calibration, dict) and calibration.get("measurable") is True
+                and row.get("status") != "noise-bound")
+
+
 def _image_phase_receipt(
     ref: dict[str, Any], refcal: dict[str, Any], impl: dict[str, Any],
 ) -> dict[str, Any]:
@@ -1692,7 +1780,8 @@ def needs_independent_calibration(row: dict[str, Any], slice_threshold: float, s
         return False
     if (row.get("mediaPhase") or {}).get("status") == "visible-video-phase-unverified":
         return False
-    if (row.get("imagePhase") or {}).get("status") == "attribution-unverified":
+    if (row.get("imagePhase") or {}).get("status") == "attribution-unverified" \
+            and geometry_only_delta(row) is None:
         return False
     if not (Path(str(row.get("refPath"))).is_file() and Path(str(row.get("implPath"))).is_file()):
         return False
@@ -1709,12 +1798,16 @@ def apply_independent_calibration(
     *,
     slice_threshold: float,
     ssim_threshold: float,
+    reload_images: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Grade a failing row against a frame from an independently reloaded ref.
 
     The row stays a fail unless the reload measurably varies from the first
     reference frame AND the clone is within the margins of that variation on
     both diff and SSIM, in which case ``status`` becomes ``noise-bound``.
+    A geometry-only unverified row additionally needs the reload's own image
+    geometry to vary from the first reference frame and the clone's geometry
+    delta to stay within it plus NOISE_BOUND_GEOMETRY_MARGIN_PX.
     ``pass`` is never set True here.
     """
     ref_path = Path(str(row["refPath"]))
@@ -1735,7 +1828,30 @@ def apply_independent_calibration(
     informative = cal_diff > slice_threshold or cal_ssim < ssim_threshold
     within_diff = impl_diff <= cal_diff + NOISE_BOUND_DIFF_MARGIN
     within_ssim = impl_ssim >= cal_ssim - NOISE_BOUND_SSIM_MARGIN
-    noise_bound = measurable and informative and within_diff and within_ssim
+    geometry: dict[str, Any] | None = None
+    geometry_ok = True
+    impl_delta = geometry_only_delta(row)
+    if impl_delta is not None:
+        geometry = {"implDelta": impl_delta, "reloadDelta": None, "margin": NOISE_BOUND_GEOMETRY_MARGIN_PX,
+                    "minVariation": NOISE_BOUND_GEOMETRY_MIN_VARIATION_PX, "measurable": False}
+        try:
+            before = (reload_images or {})["before"]
+            after = (reload_images or {})["after"]
+            usable = (before.get("status") == "captured" and after.get("status") == "captured"
+                      and not before.get("truncated") and before["images"] == after["images"])
+            pairs = _geometry_only_pairs(row["imagePhase"]["ref"]["before"]["images"],
+                                         before["images"]) if usable else None
+        except (KeyError, TypeError, AttributeError):
+            pairs = None
+        if pairs:
+            geometry["reloadDelta"] = _geometry_delta(pairs)
+            geometry["measurable"] = True
+        geometry_ok = bool(
+            geometry["measurable"]
+            and geometry["reloadDelta"] >= NOISE_BOUND_GEOMETRY_MIN_VARIATION_PX
+            and impl_delta <= geometry["reloadDelta"] + NOISE_BOUND_GEOMETRY_MARGIN_PX
+        )
+    noise_bound = measurable and informative and within_diff and within_ssim and geometry_ok
     row["independentCalibration"] = {
         "source": "independentReload",
         "diffFraction": round(cal_diff, 4),
@@ -1745,6 +1861,7 @@ def apply_independent_calibration(
         "diffMargin": NOISE_BOUND_DIFF_MARGIN,
         "ssimMargin": NOISE_BOUND_SSIM_MARGIN,
         "path": str(cal_path),
+        **({"geometry": geometry} if geometry is not None else {}),
     }
     if noise_bound:
         row["status"] = "noise-bound"
@@ -1790,7 +1907,7 @@ def run_independent_calibration(
         shot = slice_dir / f"raw-{offset:06d}-reload.png"
         if hidden:
             set_gpu_hidden(ref_session, True)
-        captured, normalization, _images = _image_observed_screenshot(ref_session, shot)
+        captured, normalization, reload_images = _image_observed_screenshot(ref_session, shot)
         if hidden:
             set_gpu_hidden(ref_session, False)
         if not captured or normalization.get("ok") is False:
@@ -1800,6 +1917,7 @@ def run_independent_calibration(
         with Image.open(shot) as reload_image:
             apply_independent_calibration(
                 row, reload_image, slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
+                reload_images=reload_images,
             )
         shot.unlink(missing_ok=True)
         graded += row.get("status") == "noise-bound"

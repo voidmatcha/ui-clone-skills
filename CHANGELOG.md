@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Fast QA independent-reload calibration now also covers rows whose only
+  image-phase problem is a bounds-only difference (same assets, per-load
+  scatter/tilt), graded against the reload's own image geometry delta; repair
+  plans list noise-bound issues last and target a non-noise row first.
 - Fast QA gains an independent-reload reference calibration (one reload per
   width, only for failing rows the same-session calibration could not widen)
   and a distinct `noise-bound` grade: neither pass nor fail, never counted

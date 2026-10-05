@@ -15,7 +15,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ui_clone.fast.qa import failed_reference_calibration, slice_measurement_status
+from ui_clone.fast.qa import (
+    failed_reference_calibration,
+    is_geometry_noise_candidate,
+    slice_measurement_status,
+)
 from ui_clone.fast.recon import validate_component
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -135,6 +139,7 @@ def _failed_fast_qa(
 
     widths_value = qa.get("widths")
     widths: dict[str, Any] = widths_value if isinstance(widths_value, dict) else {}
+    limit_issues: list[dict[str, Any]] = []  # noise-bound: listed after repairable rows
     for width, report in widths.items():
         if not isinstance(report, dict) or report.get("pass") is not False:
             continue
@@ -152,8 +157,11 @@ def _failed_fast_qa(
         noise_slices = [
             row for row in failed_slices if slice_measurement_status(row) == "noise-bound"
         ]
+        # Rows only geometry-noise-limited (and not judged worse than a reload)
+        # are checker limits, not the first thing to repair: prefer any other.
+        preferred = [row for row in measurable_slices if not is_geometry_noise_candidate(row)]
         worst = max(
-            measurable_slices,
+            preferred or measurable_slices,
             key=lambda row: float(row.get("diffFraction") or 0.0),
             default=None,
         )
@@ -181,7 +189,7 @@ def _failed_fast_qa(
                 }
             )
         if noise_slices:
-            issues.append(
+            limit_issues.append(
                 {
                     "kind": "static-noise-bound",
                     "target": str(width),
@@ -235,6 +243,7 @@ def _failed_fast_qa(
             )
         )
 
+    issues.extend(limit_issues)
     for index, gpu in enumerate(qa.get("gpu", [])):
         if isinstance(gpu, dict) and gpu.get("verdict") == "fail":
             issues.append(

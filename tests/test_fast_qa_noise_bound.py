@@ -223,3 +223,148 @@ def test_repair_plan_names_checker_as_the_limit(tmp_path: Path) -> None:
     assert [issue["kind"] for issue in issues] == ["static-noise-bound"]
     assert issues[0]["measurementStatus"] == "noise-bound"
     assert "checker" in issues[0]["detail"]
+
+
+# --- geometry-only unverified rows -------------------------------------------
+
+def img(name: str, x: int = 46, y: int = 701, w: int = 200, h: int = 300, *,
+        opacity: float = 1, transform: str = "none") -> dict[str, Any]:
+    return {"kind": "img", "source": f"https://cdn.example/a/{name}?v=1", "sourceTruncated": False,
+            "opacity": opacity, "transform": transform, "bounds": {"x": x, "y": y, "width": w, "height": h}}
+
+
+def state(images: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"before": {"status": "captured", "images": images, "truncated": False},
+            "after": {"status": "captured", "images": images, "truncated": False}}
+
+
+def geo_phase(ref: list[dict[str, Any]], impl: list[dict[str, Any]], reason: str = "paired visible image state differs",
+              ) -> dict[str, Any]:
+    return {"status": "attribution-unverified", "reason": reason, "pixelVerdictUnchanged": True,
+            "ref": state(ref), "refSelfcal": state(ref), "impl": state(impl)}
+
+
+def geo_row(tmp_path: Path, impl_images: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
+    ref_images = [img("a.png"), img("b.png", 300, 100)]
+    return failing_row(tmp_path, patched((0, 0, 20, 20)), imagePhase=geo_phase(ref_images, impl_images), **extra)
+
+
+def reload_state(images: list[dict[str, Any]]) -> dict[str, Any]:
+    return state(images)
+
+
+def test_geometry_only_row_is_eligible(tmp_path: Path) -> None:
+    row = geo_row(tmp_path, [img("a.png", 45, 689, 202, 299), img("b.png", 300, 100)])
+    assert qa.geometry_only_delta(row) == 12
+    assert qa.needs_independent_calibration(row, 0.03, 0.90) is True
+    assert qa.is_geometry_noise_candidate(row) is True
+
+
+@pytest.mark.parametrize("impl,reason", [
+    ([img("a.png"), img("c.png", 300, 100)], "paired visible image state differs"),  # different asset
+    ([img("a.png", opacity=0.5), img("b.png", 300, 100)], "paired visible image state differs"),
+    ([img("a.png", transform="matrix(0,1,-1,0,0,0)"), img("b.png", 300, 100)], "paired visible image state differs"),
+    ([img("b.png", 300, 100), img("a.png")], "paired visible image state differs"),  # order mismatch
+    ([img("a.png")], "paired visible image state differs"),  # count differs
+    ([img("a.png", 45), img("b.png", 300, 100)], "bounded image-state receipt truncated"),
+    ([img("a.png", 45), img("b.png", 300, 100)], "visible image state changed during capture"),
+    ([img("a.png", 45), img("b.png", 300, 100)], "reference image state changed before self-calibration"),
+])
+def test_other_unverified_reasons_stay_ineligible(tmp_path: Path, impl: list[dict[str, Any]], reason: str) -> None:
+    row = geo_row(tmp_path, impl)
+    row["imagePhase"]["reason"] = reason
+    assert qa.needs_independent_calibration(row, 0.03, 0.90) is False
+    assert qa.is_geometry_noise_candidate(row) is False
+
+
+def test_small_transform_difference_is_tolerated(tmp_path: Path) -> None:
+    ref = [img("a.png", transform="matrix(1,0.1,-0.1,1,0,0)")]
+    impl = [img("a.png", 45, 701, transform="matrix(1,0.12,-0.12,1,2,1)")]
+    row = failing_row(tmp_path, patched((0, 0, 20, 20)), imagePhase=geo_phase(ref, impl))
+    assert qa.geometry_only_delta(row) == 1
+
+
+def test_geometry_within_reload_noise_is_noise_bound(tmp_path: Path) -> None:
+    row = geo_row(tmp_path, [img("a.png", 45, 689), img("b.png", 300, 100)])  # impl delta 12
+    reload = reload_state([img("a.png", 46, 690), img("b.png", 300, 100)])  # reload delta 11
+    qa.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
+                                     ssim_threshold=0.90, reload_images=reload)
+    geometry = row["independentCalibration"]["geometry"]
+    assert (geometry["implDelta"], geometry["reloadDelta"]) == (12, 11)
+    assert row["status"] == "noise-bound"
+    assert row["pass"] is False
+
+
+def test_geometry_beyond_reload_noise_stays_fail(tmp_path: Path) -> None:
+    row = geo_row(tmp_path, [img("a.png", 45, 689), img("b.png", 300, 100)])
+    reload = reload_state([img("a.png", 46, 705), img("b.png", 300, 100)])  # reload delta 4 -> 12 > 4+2
+    reload["before"]["images"][0]["bounds"]["y"] = 697
+    reload["after"] = reload["before"]
+    qa.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
+                                     ssim_threshold=0.90, reload_images=reload)
+    assert row["independentCalibration"]["geometry"]["reloadDelta"] == 4
+    assert "status" not in row
+    assert qa.is_geometry_noise_candidate(row) is False
+
+
+def test_reload_without_geometry_variation_cannot_excuse(tmp_path: Path) -> None:
+    row = geo_row(tmp_path, [img("a.png", 45, 689), img("b.png", 300, 100)])
+    reload = reload_state([img("a.png"), img("b.png", 300, 100)])  # identical to first ref frame
+    qa.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
+                                     ssim_threshold=0.90, reload_images=reload)
+    assert row["independentCalibration"]["geometry"]["reloadDelta"] == 0
+    assert "status" not in row
+
+
+def test_ambiguous_reload_pairing_cannot_excuse(tmp_path: Path) -> None:
+    row = geo_row(tmp_path, [img("a.png", 45, 689), img("b.png", 300, 100)])
+    for reload in (reload_state([img("a.png", 46, 690)]), reload_state([img("b.png", 300, 100), img("a.png")]),
+                   {"before": {"status": "unavailable"}, "after": {"status": "unavailable"}}, None):
+        qa.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
+                                         ssim_threshold=0.90, reload_images=reload)
+        assert row["independentCalibration"]["geometry"]["measurable"] is False
+        assert "status" not in row
+
+
+def test_pixel_criteria_still_apply_to_geometry_rows(tmp_path: Path) -> None:
+    row = failing_row(tmp_path, patched((0, 0, 40, 40)), imagePhase=geo_phase(
+        [img("a.png")], [img("a.png", 45, 689)]))
+    reload = reload_state([img("a.png", 46, 690)])
+    qa.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
+                                     ssim_threshold=0.90, reload_images=reload)
+    assert "status" not in row
+
+
+def test_geometry_row_end_to_end_through_reload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    stub_browser(monkeypatch, patched((60, 60, 80, 80)))
+    reload = reload_state([img("a.png", 46, 690), img("b.png", 300, 100)])
+    def reload_shot(_session: str, path: Path) -> tuple[bool, dict[str, Any], dict[str, Any]]:
+        patched((60, 60, 80, 80)).save(path)
+        return True, {"ok": True}, reload
+
+    monkeypatch.setattr(qa, "_image_observed_screenshot", reload_shot)
+    row = geo_row(tmp_path, [img("a.png", 45, 689), img("b.png", 300, 100)])
+    assert run_cal(tmp_path, [row]) == 1
+    assert row["status"] == "noise-bound" and row["pass"] is False
+    report = qa.build_report("c", "r", "i", {"1440": width_report([row])}, [], {"pass": True, "checks": []})
+    assert report["verdict"] == "NOISE-BOUND" and report["pass"] is False
+
+
+def test_repair_plan_targets_non_noise_row_first(tmp_path: Path) -> None:
+    scatter = geo_row(tmp_path / "s", [img("a.png", 45, 689), img("b.png", 300, 100)], offset=100)
+    scatter["diffPath"] = str(tmp_path / "scatter.png")
+    scatter["diffFraction"] = 0.2
+    real = failing_row(tmp_path / "r", patched((0, 0, 20, 20)), offset=900)
+    real["diffPath"] = str(tmp_path / "real.png")
+    real["diffFraction"] = 0.05
+    noisy = failing_row(tmp_path / "n", patched((0, 0, 20, 20)), offset=1800)
+    grade(noisy, patched((60, 60, 80, 80)))
+    qa_json = {"pass": False, "health": {"pass": True, "checks": []},
+               "widths": {"1440": width_report([noisy, scatter, real])}, "gpu": []}
+    issues = repair_plan._failed_fast_qa(
+        qa_json, qa_path=tmp_path / "fast-qa.json", ref_url="r", impl_url="i", component="c",
+        session="s", ref_root=tmp_path, impl_root=None,
+    )
+    assert [issue["kind"] for issue in issues] == ["static-width", "static-noise-bound"]
+    assert "SCROLL_Y=900" in issues[0]["diagnosisCommand"]
+    assert "real.png" in issues[0]["diagnosisCommand"]

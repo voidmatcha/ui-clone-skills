@@ -49,6 +49,15 @@ the row is `noise-bound`: not pass, not fail. The report carries
 issue, a stderr line, and exit 1. Reference-variant sites and worse-than-noise rows keep
 FAIL. `selfCalibration.source` and `independentCalibration.source` record the
 frame origin.
+A row whose only image-phase problem is `paired visible image state differs`
+with equal asset-name order, kind, opacity and near-equal transform (bounds
+alone differ) is also eligible; any other unverified reason stays ineligible.
+The reload's visible image state is captured too. Such a row is `noise-bound`
+only if the pixel criteria hold, the reload's image geometry moves at least 2 px
+from the first reference frame, and the clone's max bounds delta is within the
+reload's plus 2 px; both deltas are recorded in
+`independentCalibration.geometry`. Ambiguous pairing keeps FAIL. The repair plan
+lists checker-limit issues last and aims `diagnosisCommand` at a non-noise row.
 Open only the needed overlay's raw markup when rebuilding transient UI.
 `opaqueFrameInspections` retains each cross-origin iframe as an unresolved
 inspection obligation even when `gpuSurfaces` is empty. Classify content versus
