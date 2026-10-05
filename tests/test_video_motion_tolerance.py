@@ -383,10 +383,10 @@ def test_selector_runtime_masks_are_applied_after_record_context_swap() -> None:
     impl_segment = body.split("# ── Phase 2: Record implementation", 1)[1].split(
         'echo "  ✓ Implementation recorded"', 1
     )[0]
-    assert ref_segment.index('record start "$OUT_DIR/ref-video/raw.webm"') < (
+    assert ref_segment.index('record start "$OUT_DIR/ref-video/raw.mp4"') < (
         ref_segment.index('mask_dynamic_selectors "${SESSION}-orig" ref')
     )
-    assert impl_segment.index('record start "$OUT_DIR/impl-video/raw.webm"') < (
+    assert impl_segment.index('record start "$OUT_DIR/impl-video/raw.mp4"') < (
         impl_segment.index('mask_dynamic_selectors "${SESSION}-impl" impl')
     )
 

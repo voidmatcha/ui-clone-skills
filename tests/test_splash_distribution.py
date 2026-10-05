@@ -9,8 +9,8 @@ even ref-vs-ref.
 A per-frame ref-vs-ref noise floor cannot rescue it: the phase is random per
 recording-pair, so ref-vs-refcal[k] is a different random phase than
 impl-vs-ref[k] (uncorrelated). The phase-invariant property is the DISTRIBUTION:
-an impl is faithful iff its SSIM distribution over the aligned window is no worse
-than a second independent recording of the reference.
+an impl can have comparable structure when its SSIM distribution over the
+aligned window is no worse than a second independent reference recording.
 
 Which STATISTICS, though, is the crux — and the live data decided it. Over five
 ref-vs-ref runs the MEDIAN (p50) and p75 were rock-stable (gaps within ±0.02 and
@@ -18,11 +18,10 @@ ref-vs-ref runs the MEDIAN (p50) and p75 were rock-stable (gaps within ±0.02 an
 structural: the median measures STRUCTURAL fidelity (most frames are
 well-aligned and near-identical — robust to the phase lottery), while the deep
 tail measures PHASE alignment (pure recording-pair noise). So the verdict gates
-on the high, stable percentiles (p50 + p75) with TIGHT margins — a faithful
-clone keeps a high median/p75 (most frames match), a genuinely different splash
-does not. The noisy tail (failRate / p05 / p10 / min) is kept as evidence only.
-Anti-cheat: the SSIM threshold (0.90) is never widened, and a wrong TIMELINE is
-caught separately by the arc-timing verdict.
+on the high, stable percentiles (p50 + p75) with TIGHT margins. The noisy tail
+(failRate / p05 / p10 / min) is retained as evidence. This structural comparison
+cannot prove ordering or full temporal parity; the wrapper keeps strict temporal
+SSIM failure unmeasurable. The SSIM threshold (0.90) is never widened.
 """
 
 from __future__ import annotations
@@ -101,6 +100,8 @@ def test_faithful_impl_passes_by_distribution() -> None:
     out = sd.compare_series(impl, _noisy_ref())
     assert out["engaged"] is True
     assert out["passed"] is True
+    assert out["verdictScope"] == "structural-distribution"
+    assert out["temporalCertified"] is False
 
 
 def test_identical_series_passes() -> None:
@@ -148,18 +149,22 @@ def test_lower_p75_fails() -> None:
     assert out["passed"] is False
 
 
-# ── engagement uses max(impl, ref) failRate ──────────────────────────────────
+# ── engagement requires independent reference noise ─────────────────────────
 
 
-def test_engages_when_impl_noisy_even_if_refcal_clean() -> None:
-    """Live false-fail (run 3): the refcal pair happened to align cleanly
-    (failRate 0.049 < floor) while the impl pair was noisy. Engagement must key
-    on EITHER pair being noisy, else a fine impl false-fails on the raw verdict."""
+def test_impl_only_noise_cannot_enable_reference_calibration() -> None:
+    """A noisy implementation cannot supply evidence that the reference is noisy."""
     ref = [0.99] * 96 + [0.80] * 4  # failRate 0.04 — below floor on its own
     impl = [0.99] * 80 + [0.80] * 20  # failRate 0.20 — the splash IS phase-noisy
     out = sd.compare_series(impl, ref)
-    assert out["engaged"] is True
-    assert out["passed"] is True  # p50 matches
+    assert out["engaged"] is True  # the reference independently has four failures
+    assert out["passed"] is True  # structural comparison, not temporal acceptance
+
+    clean_ref = [0.99] * 100
+    impl_only_noise = [0.40] * 40 + [0.99] * 60
+    clean_out = sd.compare_series(impl_only_noise, clean_ref)
+    assert clean_out["engaged"] is False
+    assert clean_out["passed"] is False
 
 
 def test_engagement_deterministic_across_old_floor_straddle() -> None:
@@ -205,40 +210,38 @@ def test_evaluate_three_picks_better_aligned_reference() -> None:
     s_rc = [0.99] * 80 + [0.80] * 20  # ref vs refcal: consistent baseline
     out = sd.evaluate_three(s_ir, s_ic, s_rc)
     assert out["passed"] is True
-    assert out["suspect"] is False
+    assert out["implementationDivergenceFromStableReference"] is False
 
 
-def test_evaluate_three_flags_suspect_impl_recording() -> None:
-    """Run-2 class: the baseline is consistent (ref ~= refcal, high median) but
-    the impl recording matches NEITHER reference — the impl capture is
-    unreliable (live-site load variance), flagged suspect for a bounded
-    re-record rather than passed."""
+def test_evaluate_three_flags_stable_reference_divergence_without_capture_claim() -> None:
+    """A stable baseline and a different implementation do not prove a bad recording."""
     s_ir = [0.75] * 100  # impl vs ref: low
     s_ic = [0.75] * 100  # impl vs refcal: also low
     s_rc = [0.99] * 90 + [0.80] * 10  # ref vs refcal: consistent, high median
     out = sd.evaluate_three(s_ir, s_ic, s_rc)
     assert out["passed"] is False
-    assert out["suspect"] is True
+    assert out["implementationDivergenceFromStableReference"] is True
+    assert "no automatic retry" in " ".join(out["reasons"])
 
 
-def test_evaluate_three_real_defect_not_suspect_when_baseline_inconsistent() -> None:
+def test_evaluate_three_no_stable_divergence_when_baseline_inconsistent() -> None:
     """If the baseline itself is noisy (ref != refcal), a low impl is judged
     against the lower baseline, not blamed as a suspect capture."""
     s_ir = [0.99] * 100
     s_ic = [0.99] * 100
     s_rc = [0.70] * 100  # baseline inconsistent (low) — not a clean ref-vs-ref
     out = sd.evaluate_three(s_ir, s_ic, s_rc)
-    assert out["suspect"] is False
+    assert out["implementationDivergenceFromStableReference"] is False
     assert out["passed"] is True  # impl beats the noisy baseline
 
 
-def test_evaluate_three_faithful_passes_not_suspect() -> None:
+def test_evaluate_three_faithful_passes_without_divergence() -> None:
     s_ir = [0.99] * 80 + [0.80] * 20
     s_ic = [0.99] * 78 + [0.80] * 22
     s_rc = [0.99] * 80 + [0.80] * 20
     out = sd.evaluate_three(s_ir, s_ic, s_rc)
     assert out["passed"] is True
-    assert out["suspect"] is False
+    assert out["implementationDivergenceFromStableReference"] is False
 
 
 # ── anti-cheat: clean ref-vs-ref must NOT engage the calibration ─────────────
@@ -255,15 +258,13 @@ def test_clean_splash_faithful_impl_does_not_engage() -> None:
     assert out["passed"] is False
 
 
-def test_clean_splash_structural_defect_engages_but_fails() -> None:
-    """A clean-splash site with a STRUCTURAL impl defect engages (the impl is
-    noisy) and fails the tight p75 gate — the defect is caught, not masked."""
+def test_clean_splash_structural_defect_keeps_strict_failure() -> None:
+    """Implementation defects cannot enable distribution calibration."""
     clean_ref = [0.99] * 100
     impl = [0.96] * 80 + [0.50] * 20  # 20% deeply divergent — structural
     out = sd.compare_series(impl, clean_ref)
-    assert out["engaged"] is True
+    assert out["engaged"] is False
     assert out["passed"] is False
-    assert out["checks"]["p75"] is False
 
 
 def test_empty_impl_series_no_pass() -> None:

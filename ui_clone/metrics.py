@@ -248,7 +248,8 @@ def defect_severity(
         return "major"
 
     # Minor: small differences
-    if ae is not None and ae > 500:
+    # Minor tier starts at a quarter of the threshold (500 at the default 2000).
+    if ae is not None and ae > threshold * 0.25:
         return "minor"
 
     return "ok"

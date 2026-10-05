@@ -948,6 +948,87 @@ def test_cdn_image_subdir_path_is_preserved(tmp_path: Path) -> None:
     assert "/videos/clip.mp4" in blob
 
 
+@pytest.mark.parametrize("download_log", [None, "invalid json", {"assetMappings": None}])
+def test_asset_mapping_missing_or_invalid_keeps_legacy_paths(
+    tmp_path: Path, download_log: str | dict[str, object] | None
+) -> None:
+    ref, impl = tmp_path / "ref", tmp_path / "impl"
+    ref.mkdir()
+    (impl / "src").mkdir(parents=True)
+    (ref / "structure.json").write_text(json.dumps({
+        "tag": "body", "children": [{"tag": "section", "children": [
+            {"tag": "img", "src": "https://cdn.example/images/cover.webp?w=800"},
+        ]}],
+    }), encoding="utf-8")
+    if download_log is not None:
+        (ref / "download-log.json").write_text(
+            download_log if isinstance(download_log, str) else json.dumps(download_log),
+            encoding="utf-8",
+        )
+    proc = subprocess.run(["bash", str(SCRIPT), str(ref), str(impl)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'src="/images/cover.webp"' in _impl_blob(impl)
+
+
+def test_asset_mapping_preserves_optimizer_variants_in_generated_media(tmp_path: Path) -> None:
+    ref, impl = tmp_path / "ref", tmp_path / "impl"
+    ref.mkdir()
+    (impl / "src").mkdir(parents=True)
+    first = "https://cdn.example/_next/image?url=%2Fgold.jpg&w=800&q=80"
+    second = "https://cdn.example/_next/image?url=%2Fsilver.jpg&w=800&q=80"
+    (ref / "download-log.json").write_text(json.dumps({"assetMappings": [
+        {"url": first, "localPath": "/_next/image--gold"},
+        {"url": second, "localPath": "/_next/image--silver"},
+        {"url": "https://a.example/shared.png?v=1", "localPath": "/a/shared.png"},
+        {"url": "https://b.example/shared.png?v=1", "localPath": "/b/shared.png"},
+        {"url": "https://cdn.example/unsafe.png", "localPath": "/../unsafe.png"},
+        None,
+    ]}), encoding="utf-8")
+    (ref / "structure.json").write_text(json.dumps({
+        "tag": "body", "children": [{"tag": "section", "children": [
+            {"tag": "img", "src": first + "#preview", "alt": "gold"},
+            {"tag": "img", "src": second.removeprefix("https://cdn.example"), "alt": "silver"},
+            {"tag": "source", "srcset": f"{first} 1x, {second} 2x"},
+            {"tag": "img", "src": first.removeprefix("https:"), "alt": "protocol relative"},
+            {"tag": "img", "src": "/shared.png?v=1", "alt": "ambiguous"},
+            {"tag": "img", "src": "https://cdn.example/unsafe.png", "alt": "unsafe"},
+        ]}],
+    }), encoding="utf-8")
+    proc = subprocess.run(["bash", str(SCRIPT), str(ref), str(impl)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    blob = _impl_blob(impl)
+    assert blob.count('src="/_next/image--gold"') == 2
+    assert 'src="/_next/image--silver"' in blob
+    assert 'srcSet="/_next/image--gold 1x, /_next/image--silver 2x"' in blob
+    assert 'src="/shared.png"' in blob
+    assert 'src="/unsafe.png"' in blob
+    assert "/../unsafe.png" not in blob
+
+
+def test_unmirrored_next_srcset_does_not_override_local_img_src(tmp_path: Path) -> None:
+    ref, impl = tmp_path / "ref", tmp_path / "impl"
+    ref.mkdir()
+    (impl / "src").mkdir(parents=True)
+    src = "https://site.example/_next/image?url=%2Fphoto.webp&w=640&q=75"
+    (ref / "download-log.json").write_text(json.dumps({"assetMappings": [
+        {"url": src, "localPath": "/_next/photo-local.webp"},
+    ]}), encoding="utf-8")
+    (ref / "structure.json").write_text(json.dumps({
+        "tag": "body", "children": [{"tag": "section", "children": [{
+            "tag": "img", "src": src, "alt": "Photo",
+            "srcset": "/_next/image?url=%2Fphoto.webp&w=1080&q=75 2x",
+        }]}],
+    }), encoding="utf-8")
+    proc = subprocess.run(["bash", str(SCRIPT), str(ref), str(impl)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    blob = _impl_blob(impl)
+    assert 'src="/_next/photo-local.webp"' in blob
+    assert "srcSet=" not in blob
+
+
 def test_image_outside_section_map_is_not_dropped(tmp_path: Path) -> None:
     """An <img> in a region not covered by section-map must still be emitted —
     otherwise the transpiler drops it (asset-utilization/image-fidelity fail)."""
@@ -2572,6 +2653,85 @@ def test_large_fixed_widths_become_responsive(tmp_path: Path) -> None:
     assert 'width: "40px"' in blob, "small fixed width preserved"
 
 
+def test_authored_uncapped_svg_grid_preserves_width_and_paint(tmp_path: Path) -> None:
+    """An intentionally oversized SVG pattern must not inherit the generic
+    responsive media cap or lose paint authored on its root element."""
+    ref = tmp_path / "ref"
+    impl = tmp_path / "impl"
+    (impl / "src").mkdir(parents=True)
+    ref.mkdir()
+    (ref / "structure.json").write_text(json.dumps({
+        "tag": "body",
+        "children": [{
+            "tag": "section", "class": "hero",
+            "children": [{
+                "tag": "svg", "class": "absolute w-[4800px] max-w-none",
+                "svg": True,
+                "styles": {
+                    "position": "absolute", "width": "4800px",
+                    "fill": "rgba(156, 163, 175, 0.3)",
+                    "stroke": "rgba(17, 24, 39, 0.1)",
+                },
+                "children": [{"tag": "path", "svg": True, "d": "M.5 80V.5H80"}],
+            }],
+        }],
+    }), encoding="utf-8")
+    (ref / "section-map.json").write_text(
+        json.dumps({"sections": [{"index": 0, "tag": "section", "cls": "hero"}]}),
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), str(ref), str(impl)],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    blob = _impl_blob(impl)
+    assert 'width: "4800px"' in blob
+    assert 'maxWidth: "100%"' not in blob
+    assert 'fill: "rgba(156, 163, 175, 0.3)"' in blob
+    assert 'stroke: "rgba(17, 24, 39, 0.1)"' in blob
+
+
+def test_zero_scale_hover_decoration_is_not_reset_as_reveal(tmp_path: Path) -> None:
+    """A control's collapsed hover circle must remain hidden at rest."""
+    ref = tmp_path / "ref"
+    impl = tmp_path / "impl"
+    (impl / "src").mkdir(parents=True)
+    ref.mkdir()
+    (ref / "structure.json").write_text(json.dumps({
+        "tag": "body",
+        "children": [{
+            "tag": "section", "class": "hero",
+            "children": [{
+                "tag": "a", "class": "group", "text": "Start creating",
+                "children": [{
+                    "tag": "span",
+                    "class": "pointer-events-none will-change-transform bg-secondary",
+                    "data-scale": "1.7",
+                    "styles": {
+                        "position": "absolute", "width": "201px",
+                        "height": "201px",
+                        "transform": "matrix(0, 0, 0, 0, -100.5, 0)",
+                        "opacity": "0",
+                    },
+                }],
+            }],
+        }],
+    }), encoding="utf-8")
+    (ref / "section-map.json").write_text(
+        json.dumps({"sections": [{"index": 0, "tag": "section", "cls": "hero"}]}),
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), str(ref), str(impl)],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    blob = _impl_blob(impl)
+    assert 'transform: "matrix(0, 0, 0, 0, -100.5, 0)"' in blob
+    assert 'opacity: "0"' in blob
+
+
 def test_reveal_section_with_sticky_descendant_not_wrapped(tmp_path: Path) -> None:
     """P6 regression: a ScrollReveal wrapper applies a transform, which breaks
     position:sticky on ANY descendant. A reveal section that CONTAINS a sticky
@@ -3530,6 +3690,28 @@ def test_html_id_attribute_emitted(tmp_path: Path) -> None:
     assert 'id="pyramid"' in blob, (
         f"section-map id must be stamped onto a pre-id capture's section root; got:\n{blob}"
     )
+
+
+def test_form_hint_attributes_survive_scaffold(tmp_path: Path) -> None:
+    ref = tmp_path / "ref"
+    impl = tmp_path / "impl"
+    (impl / "src").mkdir(parents=True)
+    ref.mkdir()
+    (ref / "structure.json").write_text(json.dumps({
+        "tag": "body", "children": [{
+            "tag": "footer", "children": [{
+                "tag": "input", "type": "email", "placeholder": "Enter your email",
+                "autocomplete": "email", "inputmode": "email",
+            }],
+        }],
+    }), encoding="utf-8")
+    proc = subprocess.run(["bash", str(SCRIPT), str(ref), str(impl)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    blob = _impl_blob(impl)
+    assert 'placeholder="Enter your email"' in blob
+    assert 'autoComplete="email"' in blob
+    assert 'inputMode="email"' in blob
 
 
 def test_centering_translate_matrix_is_preserved(tmp_path: Path) -> None:

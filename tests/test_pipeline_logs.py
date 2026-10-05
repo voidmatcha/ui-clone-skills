@@ -39,3 +39,8 @@ def test_write_process_log_and_tail_text(tmp_path: Path) -> None:
     assert tail_text(text, 2) == "two\nthree"
     assert tail_text(text, 0) == ""
     assert label_slug("section-compare") == "section-compare"
+
+
+def test_process_log_header_shell_quotes_command(tmp_path: Path) -> None:
+    log_path = write_process_log(tmp_path, "run", "quoted", "out", command=["echo", "a b", "c;d"])
+    assert "$ echo 'a b' 'c;d'" in log_path.read_text()

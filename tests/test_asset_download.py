@@ -1,16 +1,476 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from typing import Any
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "extract" / "asset-download.sh"
+
+
+@pytest.fixture
+def negotiated_image_server() -> Iterator[tuple[str, list[dict[str, str]]]]:
+    requests: list[dict[str, str]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            requests.append(dict(self.headers))
+            observed = (
+                self.headers.get("Accept") == "image/avif"
+                and self.headers.get("User-Agent") == "ObservedBrowser/1"
+            )
+            body = b"observed-avif" if observed else b"legacy-jpeg"
+            self.send_response(200)
+            self.send_header("Content-Type", "image/avif" if observed else "image/jpeg")
+            self.send_header("Vary", "Accept, User-Agent")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", requests
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _image_evidence(url: str) -> dict[str, Any]:
+    return {
+        "url": url,
+        "resourceType": "image",
+        "request": {
+            "accept": "image/avif",
+            "userAgent": "ObservedBrowser/1",
+            "Cookie": "must-not-forward",
+            "Authorization": "must-not-forward",
+        },
+        "response": {"contentType": "image/avif", "vary": "Accept, User-Agent"},
+    }
+
+
+def _run_image_evidence(
+    tmp_path: Path,
+    url: str,
+    evidence: object | None,
+    *,
+    allow_private: bool = True,
+    expected_exit: int = 0,
+    extra_urls: tuple[str, ...] = (),
+) -> tuple[Path, dict[str, Any]]:
+    ref = tmp_path / "ref"
+    public = tmp_path / "impl" / "public"
+    ref.mkdir(exist_ok=True)
+    (ref / "visible-images.json").write_text(
+        json.dumps([{"src": candidate} for candidate in (url, *extra_urls)]), encoding="utf-8"
+    )
+    if evidence is not None:
+        (ref / "image-response-evidence.json").write_text(json.dumps(evidence), encoding="utf-8")
+    env = {**os.environ, "PYTHON_BIN": sys.executable}
+    env.pop("UI_CLONE_RESOURCE_MIRROR_ALLOW_PRIVATE", None)
+    if allow_private:
+        env["UI_CLONE_RESOURCE_MIRROR_ALLOW_PRIVATE"] = "1"
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), str(ref), str(public)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        cwd=ROOT,
+    )
+    assert proc.returncode == expected_exit, proc.stdout + proc.stderr
+    return public, json.loads((ref / "download-log.json").read_text(encoding="utf-8"))
+
+
+def test_image_evidence_replays_only_observed_headers(
+    tmp_path: Path, negotiated_image_server: tuple[str, list[dict[str, str]]]
+) -> None:
+    base, requests = negotiated_image_server
+    url = base + "/label.jpg?auto=format,compress"
+    public, log = _run_image_evidence(tmp_path, url, {"images": [_image_evidence(url)]})
+    assert (public / "label.jpg").read_bytes() == b"observed-avif"
+    assert requests[0]["Accept"] == "image/avif"
+    assert requests[0]["User-Agent"] == "ObservedBrowser/1"
+    assert "Cookie" not in requests[0] and "Authorization" not in requests[0]
+    row = log["attempts"][0]
+    assert row["contentType"] == "image/avif"
+    assert row["vary"] == "Accept, User-Agent"
+    assert row["sha256"] == hashlib.sha256(b"observed-avif").hexdigest()
+    assert row["provenance"] == "observed-image-header-replay"
+    assert "must-not-forward" not in json.dumps(log)
+
+
+@pytest.fixture
+def query_image_server() -> Iterator[tuple[str, list[str]]]:
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            requests.append(self.path)
+            body = self.path.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/webp")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", requests
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_query_image_variants_keep_distinct_bodies_and_rewrite_mappings(
+    tmp_path: Path, query_image_server: tuple[str, list[str]]
+) -> None:
+    base, requests = query_image_server
+    paths = (
+        "/_next/image?url=%2Fhero.jpg&w=640&q=75",
+        "/_next/image?url=%2Fhero.jpg&w=1920&q=75",
+        "/_next/image?url=%2Fother.jpg&w=640&q=75",
+    )
+    urls = tuple(base + path for path in paths)
+    public, log = _run_image_evidence(tmp_path, urls[0], None, extra_urls=urls[1:])
+    assert log["succeeded"] == 3 and log["skippedExisting"] == 0
+    assert len(requests) == 3
+    mapping = {row["url"]: row["localPath"] for row in log["assetMappings"]}
+    assert len(set(mapping.values())) == 3
+    for url, path in zip(urls, paths, strict=True):
+        assert (public / mapping[url].lstrip("/")).read_bytes() == path.encode()
+    assert not (public / "_next/image").exists()
+    _, repeat = _run_image_evidence(tmp_path, urls[0], None, extra_urls=urls[1:])
+    assert repeat["skippedExisting"] == 3 and len(requests) == 3
+    assert repeat["assetMappings"] == log["assetMappings"]
+
+
+def test_extensionless_optimizer_image_has_served_extension(tmp_path: Path) -> None:
+    body = b"RIFF" + (4).to_bytes(4, "little") + b"WEBPVP8 "
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "image/webp")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/_next/image?url=%2Fphoto.webp&w=640"
+        public, log = _run_image_evidence(tmp_path, url, None)
+        mapping = log["assetMappings"][0]["localPath"]
+        assert mapping.endswith(".webp")
+        assert (public / mapping.lstrip("/")).read_bytes() == body
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_incremental_query_variant_does_not_alias_previous_body(
+    tmp_path: Path, query_image_server: tuple[str, list[str]]
+) -> None:
+    base, _ = query_image_server
+    first = "/_next/image?url=%2Fhero.jpg&w=640&q=75"
+    second = "/_next/image?url=%2Fhero.jpg&w=1920&q=75"
+    public, original = _run_image_evidence(tmp_path, base + first, None)
+    assert (public / "_next/image").read_bytes() == first.encode()
+    assert original["assetMappings"] == [{"url": base + first, "localPath": "/_next/image"}]
+    _, log = _run_image_evidence(tmp_path, base + second, None)
+    assert log["succeeded"] == 1 and log["skippedExisting"] == 0
+    mapped_path = log["assetMappings"][0]["localPath"]
+    assert mapped_path != "/_next/image"
+    assert (public / mapped_path.lstrip("/")).read_bytes() == second.encode()
+    assert (public / "_next/image").read_bytes() == first.encode()
+    assert {row["url"]: row["localPath"] for row in log["assetMappings"]}[base + first] == "/_next/image"
+    _, repeat = _run_image_evidence(tmp_path, base + second, None)
+    assert repeat["skippedExisting"] == 1
+    assert repeat["assetMappings"] == log["assetMappings"]
+    _, revisit = _run_image_evidence(tmp_path, base + first, None)
+    assert revisit["succeeded"] == 1
+    assert revisit["assetMappings"][0]["localPath"] != "/_next/image"
+
+
+@pytest.mark.parametrize("stale", ["deleted", "changed", "escape"])
+def test_incremental_asset_mappings_drop_unverified_previous_files(
+    tmp_path: Path, query_image_server: tuple[str, list[str]], stale: str
+) -> None:
+    base, _ = query_image_server
+    first = base + "/_next/image?url=%2Fhero.jpg&w=640"
+    public, _ = _run_image_evidence(tmp_path, first, None)
+    if stale == "deleted":
+        (public / "_next/image").unlink()
+    elif stale == "changed":
+        original = (public / "_next/image").read_bytes()
+        (public / "_next/image").write_bytes(b"x" * len(original))
+    else:
+        log_path = tmp_path / "ref/download-log.json"
+        log = json.loads(log_path.read_text())
+        log["assetMappingReceipts"][0]["localPath"] = "/../escape"
+        log_path.write_text(json.dumps(log))
+    second = base + "/_next/image?url=%2Fother.jpg&w=640"
+    _, log = _run_image_evidence(tmp_path, second, None)
+    assert [row["url"] for row in log["assetMappings"]] == [second]
+    assert log["succeeded"] == 1 and log["totalAttempted"] == 1
+
+
+def test_incremental_asset_mappings_upgrade_verified_legacy_download_log(
+    tmp_path: Path, query_image_server: tuple[str, list[str]]
+) -> None:
+    base, _ = query_image_server
+    first = base + "/_next/image?url=%2Fhero.jpg&w=640"
+    _, original = _run_image_evidence(tmp_path, first, None)
+    del original["assetMappingReceipts"]
+    del original["defaultAssetUrls"]
+    (tmp_path / "ref/download-log.json").write_text(json.dumps(original))
+    second = base + "/_next/image?url=%2Fother.jpg&w=640"
+    _, log = _run_image_evidence(tmp_path, second, None)
+    mappings = {row["url"]: row["localPath"] for row in log["assetMappings"]}
+    assert mappings[first] == "/_next/image"
+    assert mappings[second] != "/_next/image"
+    assert log["totalAttempted"] == 1 and log["succeeded"] == 1
+
+
+def test_query_variant_does_not_replace_unqueried_asset_path(
+    tmp_path: Path, query_image_server: tuple[str, list[str]]
+) -> None:
+    base, _ = query_image_server
+    plain = base + "/hero.webp"
+    variant = plain + "?w=640"
+    public, log = _run_image_evidence(tmp_path, plain, None, extra_urls=(variant,))
+    mapping = {row["url"]: row["localPath"] for row in log["assetMappings"]}
+    assert mapping[plain] == "/hero.webp"
+    assert mapping[variant].endswith(".webp") and mapping[variant] != "/hero.webp"
+    assert (public / "hero.webp").read_bytes() == b"/hero.webp"
+    assert (public / mapping[variant].lstrip("/")).read_bytes() == b"/hero.webp?w=640"
+
+
+def test_incremental_plain_asset_migrates_prior_query_body(
+    tmp_path: Path, query_image_server: tuple[str, list[str]]
+) -> None:
+    base, requests = query_image_server
+    variant = base + "/hero.webp?w=640"
+    plain = base + "/hero.webp"
+    public, _ = _run_image_evidence(tmp_path, variant, None)
+    assert (public / "hero.webp").read_bytes() == b"/hero.webp?w=640"
+    _, log = _run_image_evidence(tmp_path, plain, None)
+    mapping = {row["url"]: row["localPath"] for row in log["assetMappings"]}
+    assert log["succeeded"] == 1 and log["skippedExisting"] == 0
+    assert mapping[plain] == "/hero.webp"
+    assert mapping[variant] != mapping[plain]
+    assert (public / "hero.webp").read_bytes() == b"/hero.webp"
+    assert (public / mapping[variant].lstrip("/")).read_bytes() == b"/hero.webp?w=640"
+    _, repeat = _run_image_evidence(tmp_path, plain, None)
+    assert repeat["skippedExisting"] == 1 and len(requests) == 2
+    assert repeat["assetMappings"] == log["assetMappings"]
+
+
+@pytest.mark.parametrize("suffix", [".svg", ".woff2", ".css", ".js", ".json", ".mp4"])
+@pytest.mark.parametrize("malformed", [False, True])
+def test_image_evidence_does_not_change_non_raster_requests(
+    tmp_path: Path,
+    negotiated_image_server: tuple[str, list[dict[str, str]]],
+    suffix: str,
+    malformed: bool,
+) -> None:
+    base, requests = negotiated_image_server
+    url = base + "/asset" + suffix
+    evidence: dict[str, Any] = {"images": "invalid"} if malformed else {"images": [_image_evidence(url)]}
+    public, log = _run_image_evidence(tmp_path, url, evidence)
+    assert (public / ("asset" + suffix)).read_bytes() == b"legacy-jpeg"
+    assert requests[0]["User-Agent"] != "ObservedBrowser/1"
+    assert log["attempts"][0]["provenance"] == "legacy-http-download"
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [None, {"images": []}, {"images": [_image_evidence("https://unrelated.invalid/label.jpg")]}],
+)
+def test_absent_or_unrelated_image_evidence_keeps_legacy_fallback(
+    tmp_path: Path, negotiated_image_server: tuple[str, list[dict[str, str]]], evidence: object
+) -> None:
+    base, requests = negotiated_image_server
+    public, log = _run_image_evidence(tmp_path, base + "/label.jpg", evidence)
+    assert (public / "label.jpg").read_bytes() == b"legacy-jpeg"
+    assert requests[0]["Accept"] == "image/jpeg,image/*;q=0.9,*/*;q=0.8"
+    assert log["attempts"][0]["provenance"] == "legacy-http-download"
+
+
+def test_image_evidence_prefers_verified_body_and_detects_stale_destination(
+    tmp_path: Path, negotiated_image_server: tuple[str, list[dict[str, str]]]
+) -> None:
+    base, requests = negotiated_image_server
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    (ref / "label.bin").write_bytes(b"observed-avif")
+    entry = _image_evidence(base + "/label.webp")
+    entry.update(bodyFile="label.bin", sha256=hashlib.sha256(b"observed-avif").hexdigest())
+    public, log = _run_image_evidence(tmp_path, entry["url"], {"images": [entry]})
+    assert (public / "label.webp").read_bytes() == b"observed-avif"
+    assert not requests
+    assert log["attempts"][0]["provenance"] == "observed-image-body"
+    _, log = _run_image_evidence(tmp_path, entry["url"], {"images": [entry]})
+    assert log["attempts"][0]["status"] == "skipped-exists"
+    (public / "label.webp").write_bytes(b"stale-jpeg")
+    _, log = _run_image_evidence(tmp_path, entry["url"], {"images": [entry]}, expected_exit=2)
+    assert log["attempts"][0]["reason"] == "stale-image-destination"
+    assert (public / "label.webp").read_bytes() == b"stale-jpeg"
+    assert not requests
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "bad-hash",
+        "escape",
+        "symlink",
+        "missing-hash",
+        "missing-request",
+        "header-injection",
+        "response-type",
+        "duplicate",
+        "malformed",
+    ],
+)
+def test_matching_image_evidence_fails_closed(
+    tmp_path: Path, negotiated_image_server: tuple[str, list[dict[str, str]]], defect: str
+) -> None:
+    base, requests = negotiated_image_server
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    (ref / "label.bin").write_bytes(b"observed-avif")
+    entry = _image_evidence(base + "/label.webp")
+    entry.update(bodyFile="label.bin", sha256=hashlib.sha256(b"observed-avif").hexdigest())
+    if defect == "bad-hash":
+        entry["sha256"] = "0" * 64
+    elif defect == "escape":
+        entry["bodyFile"] = "../outside.bin"
+    elif defect == "symlink":
+        outside = tmp_path / "outside.bin"
+        outside.write_bytes(b"observed-avif")
+        (ref / "linked.bin").symlink_to(outside)
+        entry["bodyFile"] = "linked.bin"
+    elif defect == "missing-hash":
+        del entry["sha256"]
+    elif defect == "missing-request":
+        del entry["request"]
+    elif defect == "header-injection":
+        entry["request"]["accept"] = "image/avif\r\nCookie: unwanted"
+    elif defect == "response-type":
+        entry["response"]["contentType"] = "text/html"
+    evidence: dict[str, Any] = {"images": [entry, entry]} if defect == "duplicate" else {"images": [entry]}
+    if defect == "malformed":
+        evidence = {"images": "invalid"}
+    public, log = _run_image_evidence(tmp_path, entry["url"], evidence, expected_exit=2)
+    assert log["attempts"][0]["status"] == "blocked"
+    assert not (public / "label.webp").exists()
+    assert not requests
+
+
+def test_captured_image_evidence_cannot_bypass_ssrf(tmp_path: Path) -> None:
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    (ref / "label.bin").write_bytes(b"observed-avif")
+    entry = _image_evidence("http://169.254.169.254/label.webp")
+    entry.update(bodyFile="label.bin", sha256=hashlib.sha256(b"observed-avif").hexdigest())
+    public, log = _run_image_evidence(
+        tmp_path, entry["url"], {"images": [entry]}, allow_private=False, expected_exit=2
+    )
+    assert log["attempts"][0]["reason"] == "ssrf-blocked"
+    assert not (public / "label.webp").exists()
+
+
+@pytest.mark.parametrize("mismatch", ["hash", "content-type"])
+def test_image_header_replay_checks_the_observed_response(
+    tmp_path: Path, negotiated_image_server: tuple[str, list[dict[str, str]]], mismatch: str
+) -> None:
+    base, requests = negotiated_image_server
+    entry = _image_evidence(base + "/label.webp")
+    if mismatch == "hash":
+        entry["sha256"] = "0" * 64
+    else:
+        entry["response"]["contentType"] = "image/jpeg"
+    public, log = _run_image_evidence(tmp_path, entry["url"], {"images": [entry]}, expected_exit=2)
+    assert requests
+    assert log["failed"] == 1
+    assert (
+        f"image-response-{'hash' if mismatch == 'hash' else 'type'}-mismatch"
+        in log["attempts"][0]["error"]
+    )
+    assert not (public / "label.webp").exists()
+
+
+def test_captured_image_body_keeps_the_download_size_limit(
+    tmp_path: Path, negotiated_image_server: tuple[str, list[dict[str, str]]]
+) -> None:
+    base, requests = negotiated_image_server
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    with (ref / "large.bin").open("wb") as handle:
+        handle.truncate(25 * 1024 * 1024 + 1)
+    entry = _image_evidence(base + "/label.webp")
+    entry.update(bodyFile="large.bin", sha256="0" * 64)
+    public, log = _run_image_evidence(tmp_path, entry["url"], {"images": [entry]}, expected_exit=2)
+    assert log["attempts"][0]["error"] == "invalid-image-body-size"
+    assert not (public / "label.webp").exists()
+    assert not requests
+
+
+def test_observed_image_failure_exits_after_logging_all_candidates(
+    tmp_path: Path, negotiated_image_server: tuple[str, list[dict[str, str]]]
+) -> None:
+    base, requests = negotiated_image_server
+    entry = _image_evidence(base + "/label.webp")
+    entry["sha256"] = "0" * 64
+    public, log = _run_image_evidence(
+        tmp_path,
+        entry["url"],
+        {"images": [entry]},
+        expected_exit=2,
+        extra_urls=(base + "/legacy.jpg",),
+    )
+    assert log["totalAttempted"] == 2
+    assert log["failed"] == 1 and log["succeeded"] == 1
+    assert [row["status"] for row in log["attempts"]] == ["failed", "ok"]
+    assert (public / "legacy.jpg").read_bytes() == b"legacy-jpeg"
+    assert len(requests) == 2
+
+
+def test_observed_image_unsafe_destination_exits_with_complete_log(
+    tmp_path: Path, negotiated_image_server: tuple[str, list[dict[str, str]]]
+) -> None:
+    base, requests = negotiated_image_server
+    url = base + "/%2e%2e/escaped.webp"
+    public, log = _run_image_evidence(
+        tmp_path, url, {"images": [_image_evidence(url)]}, expected_exit=2
+    )
+    assert log["failed"] == 1
+    assert log["attempts"][0]["reason"] == "unsafe-destination"
+    assert not (public.parent / "escaped.webp").exists()
+    assert not requests
 
 
 class _BytesHandler(BaseHTTPRequestHandler):

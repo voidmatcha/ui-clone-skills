@@ -134,6 +134,24 @@ def test_tall_semantic_sections_survive_unproductive_decomposition() -> None:
     )
 
 
+def test_pinned_scene_keeps_sticky_container_and_decorative_siblings() -> None:
+    stub_extra = """
+body.children = [];
+body._rect.height = 3100;
+const scene = add(body, el('section', {
+  className: 'journey-scene', height: 2250, top: 0, position: 'relative'
+}));
+add(scene, el('svg', {className: 'grid', height: 2250, top: 0, position: 'absolute'}));
+add(scene, el('div', {className: 'hold', height: 360, top: 0, position: 'absolute'}));
+add(scene, el('div', {className: 'journey-viewport', height: 900, top: 0, position: 'sticky'}));
+add(body, el('footer', {height: 850, top: 2250}));
+"""
+    result = _run_enumeration(stub_extra)
+    classes = [s["className"] for s in result["sections"]]
+    assert "journey-scene" in classes
+    assert "journey-viewport" not in classes
+
+
 def test_header_footer_hero_still_enumerated() -> None:
     result = _run_enumeration()
     classes = " | ".join((s["className"] or "") for s in result["sections"])

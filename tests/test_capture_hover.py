@@ -836,3 +836,21 @@ def test_functional_hover_parser_preserves_activation_scope(
         ["node", "-e", program], capture_output=True, text=True, check=True, timeout=10,
     )
     assert json.loads(result.stdout) == [list(pair) for pair in expected]
+
+
+def test_hover_parser_reads_nested_css_group_rules() -> None:
+    script = SCRIPT.read_text()
+    parser = script.split("  const normalizeSelector =", 1)[1].split(
+        "  // 2. Deduplicate", 1
+    )[0]
+    program = (
+        "const document = {styleSheets: [{cssRules: [{cssRules: ["
+        '{selectorText: ".cta:hover", style: {length: 1, 0: "color", '
+        'getPropertyValue: () => "red"}}]}]}]};\n'
+        + "const normalizeSelector =" + parser
+        + "console.log(JSON.stringify(cssHoverRules.map(r => [r.activation, r.affected])));"
+    )
+    result = subprocess.run(
+        ["node", "-e", program], capture_output=True, text=True, check=True, timeout=10,
+    )
+    assert json.loads(result.stdout) == [[".cta", ".cta"]]

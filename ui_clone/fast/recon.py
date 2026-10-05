@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from ui_clone.fast import scroll_driver
+
 PROBES_DIR = Path(__file__).resolve().parents[2] / "skills" / "ui-reverse-engineering" / "scripts" / "probes"
 BUILD_BUNDLE_JS = PROBES_DIR / "build-bundle.js"
 
@@ -41,6 +43,99 @@ INTRO_SETTLE_STABLE_MS = 2_000
 INTRO_SETTLE_NO_CHANGE_MS = 4_000
 INTRO_SETTLE_POLL_MS = 250
 INTRO_SETTLE_CAP_MS = 15_000
+LOAD_SUMMARY_MAX_OVERLAYS = 24
+LOAD_SUMMARY_MAX_STRING = 512
+SECTION_SPEC_RETRY_MAX_ELEMENTS = 3000
+DYNAMIC_SECTION_MIN_GROWTH = 20
+DYNAMIC_SECTION_MAX_CAPTURES_PER_WIDTH = 6
+
+
+def probe_section_footprints(browser: Any, selectors: list[str]) -> list[dict[str, Any]]:
+    """Return cheap DOM-size receipts during the visual scroll sweep."""
+    result = browser.eval_json(
+        "(() => { const selectors = " + json.dumps(selectors) + "; return selectors.map((selector, index) => {"
+        " try { const root = document.querySelector(selector); return { index, selector,"
+        " elementCount: root ? root.getElementsByTagName('*').length : null }; }"
+        " catch (error) { return { index, selector, error: String(error) }; }"
+        " }); })()"
+    )
+    if not isinstance(result, list) or len(result) != len(selectors):
+        raise ValueError("section footprint probe returned invalid evidence")
+    return result
+
+
+def summarize_load_lifecycle(evidence: dict[str, Any], raw_path: Path) -> dict[str, Any]:
+    """Bound the reading surface, not the evidence or its acceptance criteria.
+
+    Missing/invalid metadata and shortened values are explicit. Raw array indices
+    remain usable even when a selector is shortened or an entry is malformed.
+    """
+    if (not isinstance(evidence, dict)
+            or evidence.get("schemaVersion") != 1
+            or not isinstance(evidence.get("hasTransientOverlay"), bool)
+            or not isinstance(evidence.get("overlays"), list)):
+        raise RuntimeError("load lifecycle probe returned invalid evidence")
+
+    def project(source: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        missing, invalid, shortened = [], [], []
+        for key in keys:
+            if key not in source:
+                missing.append(key)
+                continue
+            value = source[key]
+            if value is None or isinstance(value, bool | int | float | str):
+                if isinstance(value, str) and len(value) > LOAD_SUMMARY_MAX_STRING:
+                    result[key] = value[:LOAD_SUMMARY_MAX_STRING]
+                    shortened.append(key)
+                else:
+                    result[key] = value
+            else:
+                invalid.append(key)
+        for label, fields in (("missingFields", missing), ("invalidFields", invalid),
+                              ("truncatedFields", shortened)):
+            if fields:
+                result[label] = fields
+        return result
+
+    overlays = evidence["overlays"]
+    summary = project(evidence, ("schemaVersion", "observedUntilMs", "scanLimited",
+                                  "hasTransientOverlay"))
+    summary.update({
+        "summarySchemaVersion": 1,
+        "status": "captured",
+        "rawArtifact": str(raw_path),
+        "overlayCount": len(overlays),
+        "overlaysTruncated": len(overlays) > LOAD_SUMMARY_MAX_OVERLAYS,
+        "limits": {"overlays": LOAD_SUMMARY_MAX_OVERLAYS,
+                   "stringCharacters": LOAD_SUMMARY_MAX_STRING},
+    })
+    compact = []
+    for index, overlay in enumerate(overlays[:LOAD_SUMMARY_MAX_OVERLAYS]):
+        if not isinstance(overlay, dict):
+            compact.append({"rawOverlayIndex": index, "invalidEntry": True})
+            continue
+        row = project(overlay, ("selector", "firstSeenMs", "lastSeenMs", "exitMs",
+                                "markupTruncated", "markupSampleMs", "markupSamples",
+                                "markupDirty"))
+        row["rawOverlayIndex"] = index
+        markup = overlay.get("markup")
+        row["markupLength"] = len(markup) if isinstance(markup, str) else None
+        if "markup" not in overlay:
+            row.setdefault("missingFields", []).append("markup")
+        elif not isinstance(markup, str):
+            row.setdefault("invalidFields", []).append("markup")
+        for key, fields in (("initialStyle", ("opacity", "transform", "zIndex")),
+                            ("bbox", ("x", "y", "width", "height"))):
+            if isinstance(overlay.get(key), dict):
+                row[key] = project(overlay[key], fields)
+            elif key not in overlay:
+                row.setdefault("missingFields", []).append(key)
+            else:
+                row.setdefault("invalidFields", []).append(key)
+        compact.append(row)
+    summary["overlays"] = compact
+    return summary
 
 
 class ReconError(RuntimeError):
@@ -100,19 +195,23 @@ class AgentBrowser:
 
     def _run(self, args: list[str], *, input_text: str | None = None, timeout_s: float | None = None) -> subprocess.CompletedProcess[str]:
         cmd = ["agent-browser", "--session", self.session, *args]
-        return subprocess.run(
-            cmd,
-            input=input_text,
-            text=True,
-            capture_output=True,
-            timeout=timeout_s if timeout_s is not None else self.timeout_s,
-            check=False,
-        )
+        try:
+            return subprocess.run(
+                cmd,
+                input=input_text,
+                text=True,
+                capture_output=True,
+                timeout=timeout_s if timeout_s is not None else self.timeout_s,
+                check=False,
+            )
+        except OSError as exc:  # FileNotFoundError: agent-browser is not installed
+            raise ReconError(f"agent-browser could not be run: {exc}") from exc
 
     def open(self, url: str, *, init_script: str | None = None) -> None:
         args: list[str] = []
         if init_script:
-            args += ["--init-script", init_script]
+            # The persistent browser daemon may have a different working directory.
+            args += ["--init-script", str(Path(init_script).expanduser().resolve())]
         args += ["open", url]
         proc = self._run(args, timeout_s=self.timeout_s)
         if proc.returncode != 0:
@@ -135,6 +234,7 @@ class AgentBrowser:
         self._run(["scroll", direction, str(px)])
 
     def screenshot(self, path: Path) -> None:
+        path = path.expanduser().resolve()
         path.parent.mkdir(parents=True, exist_ok=True)
         proc = self._run(["screenshot", str(path)])
         if proc.returncode != 0:
@@ -181,6 +281,7 @@ def write_init_wrapper(bundle_path: Path, dest: Path) -> None:
     own scripts run. This wrapper is generated output, never an edit to the
     upstream probe files themselves."""
     bundle_code = bundle_path.read_text(encoding="utf-8")
+    lifecycle_code = (PROBES_DIR / "load-lifecycle.js").read_text(encoding="utf-8")
     wrapper = (
         "// GENERATED by ui_clone.fast.recon — do not hand-edit.\n"
         "// Loads the probe bundle, then runs the two pre-navigation instrumenters\n"
@@ -188,6 +289,7 @@ def write_init_wrapper(bundle_path: Path, dest: Path) -> None:
         + bundle_code
         + "\n;(function(){ try { instrumentGetContext(); } catch (_) {} "
         "try { instrumentMotion(); } catch (_) {} })();\n"
+        + lifecycle_code
     )
     dest.write_text(wrapper, encoding="utf-8")
 
@@ -256,10 +358,32 @@ def _rect_area(rect: Any) -> float:
         return 0.0
 
 
+def describe_opaque_frames(surfaces: Any, artifact: Path) -> list[dict[str, Any]]:
+    """Retain opaque frame inspection obligations without guessing their renderer.
+
+    Even small frames need classification: area alone cannot distinguish
+    content from auxiliary embeds. The parent probe cannot verify their contents.
+    """
+    if not isinstance(surfaces, list):
+        return []
+    return [
+        {
+            "selector": surface.get("selector"),
+            "rect": surface.get("rect"),
+            "src": surface.get("src"),
+            "classification": "unknown",
+            "evidenceStatus": "unresolved",
+            "evidence": {"artifact": str(artifact), "surfaceIndex": index},
+        }
+        for index, surface in enumerate(surfaces)
+        if isinstance(surface, dict) and surface.get("surface") == "IFRAME_OPAQUE"
+    ]
+
+
 def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str, Any]]:
     """Normalize surface-map canvases into the QA contract.
 
-    Each entry: selector, contextType, driver, bbox {x, y, width, height} in
+    Each entry: id, selector, contextType, driver, bbox {x, y, width, height} in
     1440px document coordinates (viewport coordinates when fixed), `fixed` (the canvas or an ancestor is
     fixed/sticky, so it stays on screen while its section scrolls), and
     `range` {top, bottom}: the document span of the enclosing section, where a
@@ -278,17 +402,22 @@ def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str
     if not picked:
         return []
     scroll_to_offset(browser, 0)
-    selectors = json.dumps([s["selector"] for s in picked])
+    identities = [
+        {"id": s.get("id") or f"surface-{index}", "selector": s["selector"]}
+        for index, s in enumerate(picked)
+    ]
+    selectors = json.dumps(identities)
     script = (
-        "(() => { const sels = " + selectors + "; return sels.map((sel) => {"
-        " let el = null; try { el = document.querySelector(sel); } catch (_) {}"
-        " if (!el) return { selector: sel, found: false };"
+        "(() => { const sels = " + selectors + "; return sels.map(({id, selector: sel}) => {"
+        " let el = null; try { const matches = document.querySelectorAll(sel);"
+        " if (matches.length === 1) el = matches[0]; } catch (_) {}"
+        " if (!el) return { id, selector: sel, found: false };"
         " const r = el.getBoundingClientRect(); let fixed = false;"
         " for (let a = el; a && a !== document.documentElement; a = a.parentElement) {"
         "   const p = getComputedStyle(a).position; if (p === 'fixed' || p === 'sticky') { fixed = true; break; } }"
         " const sec = el.closest('section, footer, header, main > *') || document.body;"
         " const sr = sec.getBoundingClientRect();"
-        " return { selector: sel, found: true, fixed,"
+        " return { id, selector: sel, found: true, fixed,"
         "   bbox: { x: r.left + scrollX, y: fixed ? r.top : r.top + scrollY, width: r.width, height: r.height },"
         "   range: { top: sr.top + scrollY, bottom: sr.bottom + scrollY } }; }); })()"
     )
@@ -296,15 +425,16 @@ def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str
         measured = browser.eval_json(script)
     except Exception:  # noqa: BLE001 - keep the surface-map rows without geometry
         measured = []
-    by_selector = {m.get("selector"): m for m in measured if isinstance(m, dict)} if isinstance(measured, list) else {}
+    by_id = {m.get("id"): m for m in measured if isinstance(m, dict)} if isinstance(measured, list) else {}
     out: list[dict[str, Any]] = []
-    for s in picked:
-        m: dict[str, Any] = by_selector.get(s["selector"]) or {}
+    for s, identity in zip(picked, identities):
+        m: dict[str, Any] = by_id.get(identity["id"]) or {}
         rect: dict[str, Any] = s["rect"] if isinstance(s.get("rect"), dict) else {}
         bbox = m.get("bbox") if m.get("found") else {
             "x": rect.get("x", 0), "y": rect.get("y", 0), "width": rect.get("w", 0), "height": rect.get("h", 0)
         }
         out.append({
+            "id": identity["id"],
             "selector": s["selector"],
             "contextType": s.get("surface"),
             "driver": s.get("driver"),
@@ -356,26 +486,22 @@ def detect_reference_variants(browser: AgentBrowser, out_dir: Path, settle_ms: i
 
 
 def page_scroll_height(browser: AgentBrowser) -> int:
-    """Return the reachable page height, including element-backed Lenis roots."""
-    result = browser.eval_json(
-        "(() => { const nativeHeight = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);"
-        " const l = window.lenis; const limit = Number(l && l.limit);"
-        " const custom = !!(l && l.options && l.options.wrapper && l.options.wrapper !== window);"
-        " return { height: custom && Number.isFinite(limit) ? Math.ceil(limit + innerHeight) : nativeHeight,"
-        "   custom }; })()"
-    )
-    if isinstance(result, dict):
-        return max(0, int(result.get("height") or 0))
+    """Return the reachable page height for native and virtual drivers."""
+    result = browser.eval_json(scroll_driver.height_script())
     return max(0, int(result or 0))
 
 
 def scroll_to_offset(browser: AgentBrowser, offset: int) -> None:
-    """Move native or Lenis scrolling to an exact offset without easing drift."""
-    browser.eval_json(
-        "(() => { const y = " + str(max(0, offset)) + "; const l = window.lenis;"
-        " if (l && typeof l.scrollTo === 'function') { l.scrollTo(y, { immediate: true, force: true }); return true; }"
-        " window.scrollTo(0, y); return true; })()"
-    )
+    """Move the active browser scroll driver to an exact offset."""
+    browser.eval_json(scroll_driver.scroll_script(offset))
+
+
+def scroll_position(browser: AgentBrowser) -> float:
+    """Read the rendered scroll driver's own coordinate for capture gating."""
+    try:
+        return float(browser.eval_json(scroll_driver.position_script()) or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def settle_scroll(browser: AgentBrowser, viewport_height: int) -> None:
@@ -427,27 +553,55 @@ def detect_clipped_content(browser: AgentBrowser) -> list[dict[str, Any]]:
     return [row for row in result if isinstance(row, dict)] if isinstance(result, list) else []
 
 
-def visible_limit(clipped: list[dict[str, Any]]) -> float | None:
-    """Document y past which nothing renders (the outermost clip's bottom)."""
-    bottoms = [
-        float(row.get("clipTop", 0)) + float(row.get("clipHeight", 0))
-        for row in clipped
-        if isinstance(row.get("clipHeight"), int | float)
-    ]
-    return min(bottoms) if bottoms else None
+def probe_section_clip_ancestry(
+    browser: AgentBrowser, clipped: list[dict[str, Any]], sections: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Record DOM ancestry and live bounds, never infer clipping from page y."""
+    clip_selectors = [row.get("selector") for row in clipped]
+    section_selectors = [row.get("selector") for row in sections]
+    script = f"""(() => {{
+      const clipSelectors = {json.dumps(clip_selectors)};
+      const sectionSelectors = {json.dumps(section_selectors)};
+      const resolve = (selector) => {{
+        if (typeof selector !== 'string' || !selector) return null;
+        try {{ const nodes = document.querySelectorAll(selector); return nodes.length === 1 ? nodes[0] : null; }}
+        catch (_) {{ return null; }}
+      }};
+      const clips = clipSelectors.map(resolve);
+      const complete = clips.every(Boolean);
+      return sectionSelectors.map((selector, index) => {{
+        const section = resolve(selector);
+        if (!section || !complete) return {{ index, complete: false }};
+        const sectionRect = section.getBoundingClientRect();
+        const ancestors = clips.flatMap((clip, clipIndex) => {{
+          if (!clip.contains(section)) return [];
+          const rect = clip.getBoundingClientRect();
+          return [{{ selector: clipSelectors[clipIndex], top: rect.top,
+                    bottom: rect.bottom }}];
+        }});
+        return {{ index, complete: true, sectionTop: sectionRect.top,
+                  sectionBottom: sectionRect.bottom, ancestorClips: ancestors }};
+      }});
+    }})()"""
+    result = browser.eval_json(script)
+    return [row for row in result if isinstance(row, dict)] if isinstance(result, list) else []
 
 
 def build_manifest_sections(
-    tokens_1440: dict[str, Any], specs_written: list[dict[str, Any]], limit: float | None = None
+    tokens_1440: dict[str, Any], specs_written: list[dict[str, Any]],
+    clip_ancestry: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Merge tokensProbe()'s `page.sections` list with the spec files written
-    for them, keyed by index (the same order both were generated in). With a
-    clip `limit`, sections starting at or below it are marked visible=False."""
+    for them, keyed by index. Only verified ancestor clips can hide a section."""
     page = tokens_1440.get("page") if isinstance(tokens_1440, dict) else None
     raw_sections = page.get("sections") if isinstance(page, dict) else None
     if not isinstance(raw_sections, list):
         return []
     specs_by_index = {s["index"]: s for s in specs_written}
+    ancestry_by_index = {
+        row.get("index"): row for row in (clip_ancestry or [])
+        if isinstance(row.get("index"), int)
+    }
     out = []
     for i, sec in enumerate(raw_sections):
         entry = {
@@ -456,9 +610,28 @@ def build_manifest_sections(
             "top": sec.get("top"),
             "height": sec.get("height"),
         }
-        top = sec.get("top")
-        if limit is not None and isinstance(top, int | float):
-            entry["visible"] = top < limit
+        ancestry = ancestry_by_index.get(i)
+        if ancestry and ancestry.get("complete") is True:
+            section_top = ancestry.get("sectionTop")
+            section_bottom = ancestry.get("sectionBottom")
+            ancestor_clips = ancestry.get("ancestorClips")
+            if (isinstance(section_top, int | float) and isinstance(section_bottom, int | float)
+                    and isinstance(ancestor_clips, list)):
+                valid_clips = [
+                    clip for clip in ancestor_clips
+                    if isinstance(clip, dict)
+                    and isinstance(clip.get("top"), int | float)
+                    and isinstance(clip.get("bottom"), int | float)
+                ]
+                if len(valid_clips) == len(ancestor_clips):
+                    visible_top = max([section_top, *(clip["top"] for clip in valid_clips)])
+                    visible_bottom = min([section_bottom, *(clip["bottom"] for clip in valid_clips)])
+                    visible = visible_top < visible_bottom
+                    entry["visible"] = visible
+                    entry["clipVisibilityEvidence"] = {
+                        "status": "measured", "ancestorClips": ancestor_clips,
+                        "hiddenBy": [clip.get("selector") for clip in valid_clips] if not visible else [],
+                    }
         spec = specs_by_index.get(i)
         if spec:
             entry["slug"] = spec["slug"]
@@ -480,7 +653,7 @@ def _run_recon_with_browser(
     validate_url(url)
     validate_component(component)
 
-    out_dir = ref_root / component
+    out_dir = ref_root.expanduser().resolve() / component
     out_dir.mkdir(parents=True, exist_ok=True)
     sweep_dir = out_dir / "sweep"
     specs_dir = out_dir / "specs"
@@ -496,6 +669,8 @@ def _run_recon_with_browser(
         "docHeightByWidth": {},
         "sections": [],
         "gpuSurfaces": [],
+        "opaqueFrameInspections": [],
+        "opaqueFrameInspectionStatus": "unknown",
         "animationStack": [],
         "artifacts": {},
         "steps": [],
@@ -518,11 +693,11 @@ def _run_recon_with_browser(
 
     # Step: open page with the init script (instrumenters run before page JS).
     try:
-        # The session's browser launches on `open`, so a viewport set before it
-        # is lost; set it afterwards and reload (init scripts rerun on reload).
-        browser.open(url, init_script=str(init_wrapper_path))
+        # Launch blank first so storage-gated intros are not consumed by a
+        # target navigation at the wrong viewport followed by a reload.
+        browser.open("about:blank", init_script=str(init_wrapper_path))
         browser.set_viewport(1440, DEFAULT_VIEWPORT_HEIGHT)
-        browser.reload()
+        browser.open(url)
         steps.append(StepResult("open", True))
     except (ReconError, RuntimeError, subprocess.TimeoutExpired) as exc:
         steps.append(StepResult("open", False, str(exc)))
@@ -536,6 +711,26 @@ def _run_recon_with_browser(
         steps.append(StepResult("intro-settle", True, detail={"introSettleMs": manifest["introSettleMs"]}))
     except Exception as exc:  # noqa: BLE001 - evidence-gathering step, never fatal
         steps.append(StepResult("intro-settle", False, str(exc)))
+
+    # Preserve disappearing load states before variant reloads reset the probe.
+    load_lifecycle = None
+    try:
+        load_lifecycle = browser.eval_json("(() => globalThis.__uiCloneLoadLifecycle.stop())()")
+        lifecycle_path = out_dir / "load-lifecycle.json"
+        summary = summarize_load_lifecycle(load_lifecycle, lifecycle_path)
+        lifecycle_path.write_text(json.dumps(load_lifecycle, indent=2), encoding="utf-8")
+        manifest["artifacts"]["loadLifecycle"] = str(lifecycle_path)
+        summary_path = out_dir / "load-lifecycle-summary.json"
+        summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        manifest["artifacts"]["loadLifecycleSummary"] = str(summary_path)
+        manifest["loadLifecycle"] = {
+            "hasTransientOverlay": load_lifecycle.get("hasTransientOverlay") is True,
+            "overlayCount": len(load_lifecycle["overlays"]),
+        }
+        steps.append(StepResult("load-lifecycle", True, detail=manifest["loadLifecycle"]))
+    except Exception as exc:  # noqa: BLE001 - missing early evidence is not absence
+        load_lifecycle = None
+        steps.append(StepResult("load-lifecycle", False, str(exc)))
 
     # Step: reference variants (random per-load themes).
     try:
@@ -564,27 +759,50 @@ def _run_recon_with_browser(
         (out_dir / "surface-map.json").write_text(json.dumps(surface_map, indent=2), encoding="utf-8")
         manifest["artifacts"]["surfaceMap"] = str(out_dir / "surface-map.json")
         routing = surface_map.get("routingSummary", {}) if isinstance(surface_map, dict) else {}
+        surfaces = surface_map.get("surfaces") if isinstance(surface_map, dict) else None
+        manifest["opaqueFrameInspections"] = describe_opaque_frames(surfaces, out_dir / "surface-map.json")
+        if isinstance(surfaces, list):
+            manifest["opaqueFrameInspectionStatus"] = "unresolved" if manifest["opaqueFrameInspections"] else "not-required"
         manifest["gpuSurfaces"] = describe_gpu_surfaces(
-            browser, surface_map.get("surfaces") if isinstance(surface_map, dict) else None
+            browser, surfaces
         )
-        steps.append(StepResult("surface-map", True, detail={"gpuSurfaceCount": len(manifest["gpuSurfaces"]), "gpuRebuild": routing.get("gpuRebuild", [])}))
+        steps.append(StepResult("surface-map", True, detail={
+            "gpuSurfaceCount": len(manifest["gpuSurfaces"]),
+            "gpuRebuild": routing.get("gpuRebuild", []),
+            "opaqueFrameInspectionStatus": manifest["opaqueFrameInspectionStatus"],
+            "opaqueFrameCount": len(manifest["opaqueFrameInspections"]),
+        }))
     except Exception as exc:  # noqa: BLE001
         steps.append(StepResult("surface-map", False, str(exc)))
 
     try:
         motion = browser.eval_json("(() => motionProbe())()")
+        if isinstance(motion, dict):
+            motion["loadLifecycle"] = {
+                "status": "captured" if isinstance(load_lifecycle, dict) else "unknown",
+                "hasTransientOverlay": isinstance(load_lifecycle, dict) and load_lifecycle.get("hasTransientOverlay") is True,
+                "artifact": str(out_dir / "load-lifecycle.json"),
+            }
         (out_dir / "motion.json").write_text(json.dumps(motion, indent=2), encoding="utf-8")
         manifest["artifacts"]["motion"] = str(out_dir / "motion.json")
         motion_summary = browser.eval_json("(() => motionSummary())()")
         (out_dir / "motion-summary.json").write_text(json.dumps(motion_summary, indent=2), encoding="utf-8")
         manifest["artifacts"]["motionSummary"] = str(out_dir / "motion-summary.json")
-        manifest["animationStack"] = motion_summary.get("summary", {}).get("animationStack", []) if isinstance(motion_summary, dict) else []
+        if not isinstance(motion_summary, dict):
+            raise ValueError("motionSummary must return an object")
+        animation_stack = motion_summary.get("animationStack")
+        if not isinstance(animation_stack, list) or not all(isinstance(name, str) for name in animation_stack):
+            raise ValueError("motionSummary.animationStack must be a list of strings")
+        manifest["animationStack"] = animation_stack
         steps.append(StepResult("motion-probe", True))
     except Exception as exc:  # noqa: BLE001
         steps.append(StepResult("motion-probe", False, str(exc)))
 
     # Step: per-width tokens + sweep screenshots.
     tokens_by_width: dict[int, Any] = {}
+    dynamic_states: list[dict[str, Any]] = []
+    dynamic_errors: list[dict[str, Any]] = []
+    dynamic_scan_limited = False
     for width in widths:
         step_name = f"tokens-sweep-{width}"
         try:
@@ -605,51 +823,199 @@ def _run_recon_with_browser(
             width_sweep_dir = sweep_dir / str(width)
             width_sweep_dir.mkdir(parents=True, exist_ok=True)
             offsets: list[int] = []
+            sweep_truncated = False
+            observed_counts: dict[int, int] = {}
+            dynamic_capture_count = 0
+            selectors = [str(section["selector"]) for section in
+                         ((tokens.get("page") or {}).get("sections") or [])
+                         if isinstance(section, dict) and isinstance(section.get("selector"), str)]
+            dynamic_dir = out_dir / "dynamic-states" / str(width)
             offset = 0
             index = 0
             while True:
                 scroll_to_offset(browser, offset)
                 browser.wait_ms(100)
+                expected = min(offset, max(0, doc_height - DEFAULT_VIEWPORT_HEIGHT))
+                if expected > 1 and scroll_position(browser) < expected * 0.5:
+                    raise RuntimeError(
+                        f"scroll driver did not reach {offset}px; sweep is unmeasurable"
+                    )
                 slice_path = width_sweep_dir / f"slice-{index:03d}.png"
                 browser.screenshot(slice_path)
                 offsets.append(offset)
+                try:
+                    footprints = probe_section_footprints(browser, selectors)
+                    for footprint in footprints:
+                        section_index = footprint.get("index")
+                        count = footprint.get("elementCount")
+                        if not isinstance(section_index, int) or not isinstance(count, int):
+                            continue
+                        previous = observed_counts.get(section_index)
+                        observed_counts[section_index] = max(previous or 0, count)
+                        if previous is None or count - previous < DYNAMIC_SECTION_MIN_GROWTH:
+                            continue
+                        if dynamic_capture_count >= DYNAMIC_SECTION_MAX_CAPTURES_PER_WIDTH:
+                            dynamic_scan_limited = True
+                            continue
+                        selector = footprint["selector"]
+                        spec = browser.eval_json(
+                            "(() => sectionSpec({"
+                            f" selector: {json.dumps(selector)}, index: {section_index},"
+                            f" maxElements: {SECTION_SPEC_RETRY_MAX_ELEMENTS}"
+                            " }))()"
+                        )
+                        dynamic_dir.mkdir(parents=True, exist_ok=True)
+                        path = dynamic_dir / f"{section_index:02d}-{slugify(selector, 'section')}-{offset:06d}.json"
+                        path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+                        dynamic_states.append({
+                            "width": width, "offset": offset, "selector": selector,
+                            "previousElementCount": previous, "elementCount": count,
+                            "specPath": str(path),
+                            "complete": isinstance(spec, dict) and bool(spec.get("tree"))
+                            and spec.get("truncated") is False and not spec.get("error"),
+                        })
+                        dynamic_capture_count += 1
+                except Exception as exc:  # noqa: BLE001 - retain the sweep and error
+                    dynamic_errors.append({"width": width, "offset": offset, "error": str(exc)})
                 index += 1
-                if offset + DEFAULT_VIEWPORT_HEIGHT >= doc_height or index > 60:
+                if offset + DEFAULT_VIEWPORT_HEIGHT >= doc_height:
+                    break
+                if index > 60:
+                    sweep_truncated = True
                     break
                 offset += DEFAULT_VIEWPORT_HEIGHT
-            manifest["artifacts"][f"sweep-{width}"] = {"dir": str(width_sweep_dir), "offsets": offsets, "docHeight": doc_height}
-            steps.append(StepResult(step_name, True, detail={"sliceCount": index}))
+            manifest["artifacts"][f"sweep-{width}"] = {
+                "dir": str(width_sweep_dir), "offsets": offsets, "docHeight": doc_height,
+                "truncated": sweep_truncated,
+            }
+            steps.append(StepResult(
+                step_name,
+                not sweep_truncated,
+                error="slice cap reached before the document end; sweep is truncated" if sweep_truncated else None,
+                detail={"sliceCount": index, "truncated": sweep_truncated},
+            ))
         except Exception as exc:  # noqa: BLE001
             steps.append(StepResult(step_name, False, str(exc)))
 
-    # Step: per-section specs at 1440.
+    manifest["dynamicSectionStates"] = {
+        "status": "incomplete" if dynamic_errors or dynamic_scan_limited
+        or any(not state["complete"] for state in dynamic_states) else "complete",
+        "captures": dynamic_states,
+        "errors": dynamic_errors,
+        "scanLimited": dynamic_scan_limited,
+    }
+    steps.append(StepResult("dynamic-section-states", manifest["dynamicSectionStates"]["status"] == "complete",
+                            detail={"captureCount": len(dynamic_states), "errorCount": len(dynamic_errors)}))
+
+    # Step: per-section specs at the canonical width, or the first requested width.
     specs_written: list[dict[str, Any]] = []
-    tokens_1440 = tokens_by_width.get(1440)
-    if isinstance(tokens_1440, dict):
+    incomplete_specs: list[dict[str, Any]] = []
+    spec_retries: list[dict[str, Any]] = []
+    available_widths = [width for width in widths if width in tokens_by_width]
+    spec_width = 1440 if 1440 in tokens_by_width else (
+        available_widths[0] if available_widths else None
+    )
+    spec_tokens = tokens_by_width.get(spec_width) if spec_width is not None else None
+    if isinstance(spec_tokens, dict):
         try:
-            browser.set_viewport(1440, DEFAULT_VIEWPORT_HEIGHT)
+            browser.set_viewport(spec_width, DEFAULT_VIEWPORT_HEIGHT)
             browser.wait_ms(200)
-            sections = ((tokens_1440.get("page") or {}).get("sections")) or []
+            sections = ((spec_tokens.get("page") or {}).get("sections")) or []
             for i, sec in enumerate(sections):
                 selector = sec.get("selector")
                 try:
                     spec = browser.eval_json(f"(() => sectionSpec({{ selector: {json.dumps(selector)}, index: {i} }}))()")
                 except Exception as exc:  # noqa: BLE001
                     steps.append(StepResult(f"section-spec-{i}", False, str(exc)))
+                    incomplete_specs.append({
+                        "index": i,
+                        "selector": selector,
+                        "reason": "probe-error",
+                        "error": str(exc),
+                        "action": "Capture this region's structure with a bounded retry before treating extraction as complete",
+                    })
                     continue
                 slug = slugify(selector or f"section-{i}", f"section-{i}")
                 spec_path = specs_dir / f"{i:02d}-{slug}.json"
+                if isinstance(spec, dict) and spec.get("truncated") is True:
+                    partial_path = specs_dir / f"{i:02d}-{slug}.partial.json"
+                    partial_path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+                    retry_record: dict[str, Any] = {
+                        "index": i, "selector": selector,
+                        "partialPath": str(partial_path),
+                        "maxElements": SECTION_SPEC_RETRY_MAX_ELEMENTS,
+                    }
+                    try:
+                        retry = browser.eval_json(
+                            "(() => sectionSpec({"
+                            f" selector: {json.dumps(selector)}, index: {i},"
+                            f" maxElements: {SECTION_SPEC_RETRY_MAX_ELEMENTS}"
+                            " }))()"
+                        )
+                        retry_path = specs_dir / f"{i:02d}-{slug}.retry.json"
+                        retry_path.write_text(json.dumps(retry, indent=2), encoding="utf-8")
+                        retry_record["retryPath"] = str(retry_path)
+                        retry_record["complete"] = (
+                            isinstance(retry, dict)
+                            and retry.get("truncated") is False
+                            and bool(retry.get("tree"))
+                            and not retry.get("error")
+                        )
+                        if retry_record["complete"]:
+                            spec = retry
+                    except Exception as exc:  # noqa: BLE001 - retain the partial spec
+                        retry_record["complete"] = False
+                        retry_record["error"] = str(exc)
+                    spec_retries.append(retry_record)
                 spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
                 specs_written.append({"index": i, "slug": slug, "specPath": str(spec_path)})
-            steps.append(StepResult("section-specs", True, detail={"count": len(specs_written)}))
+                if not isinstance(spec, dict) or spec.get("error") or not spec.get("tree"):
+                    incomplete_specs.append({
+                        "index": i,
+                        "selector": selector,
+                        "specPath": str(spec_path),
+                        "reason": "invalid-spec",
+                        "error": spec.get("error") if isinstance(spec, dict) else "non-object spec",
+                        "action": "Inspect the saved probe result and capture this region's structure before treating extraction as complete",
+                    })
+                elif spec.get("truncated") is True:
+                    incomplete_specs.append({
+                        "index": i,
+                        "selector": selector,
+                        "specPath": str(spec_path),
+                        "elementCount": spec.get("elementCount"),
+                        "maxElements": spec.get("maxElements"),
+                        "rect": spec.get("rect"),
+                        "reason": "element-limit-truncated",
+                        "action": "Subdivide this region into observed content areas and capture their structure before treating extraction as complete",
+                    })
+            manifest["sectionSpecCoverage"] = {
+                "status": "incomplete" if incomplete_specs else "complete",
+                "width": spec_width,
+                "incompleteSpecs": incomplete_specs,
+                "boundedRetries": spec_retries,
+            }
+            steps.append(StepResult(
+                "section-specs", not incomplete_specs,
+                "section specs incomplete; inspect listed probe errors or subdivide truncated regions" if incomplete_specs else None,
+                detail={"count": len(specs_written), "incompleteCount": len(incomplete_specs),
+                        "retryCount": len(spec_retries), "width": spec_width},
+            ))
         except Exception as exc:  # noqa: BLE001
             steps.append(StepResult("section-specs", False, str(exc)))
     else:
-        steps.append(StepResult("section-specs", False, "tokens-1440 unavailable; no section list to spec"))
+        steps.append(StepResult("section-specs", False, "tokens unavailable; no section list to spec"))
 
-    manifest["sections"] = build_manifest_sections(
-        tokens_1440 or {}, specs_written, visible_limit(manifest.get("clippedContent") or [])
-    )
+    clip_ancestry: list[dict[str, Any]] = []
+    clipped_content = manifest.get("clippedContent") or []
+    if isinstance(spec_tokens, dict) and clipped_content:
+        try:
+            sections_for_clip = ((spec_tokens.get("page") or {}).get("sections")) or []
+            clip_ancestry = probe_section_clip_ancestry(browser, clipped_content, sections_for_clip)
+            steps.append(StepResult("clip-section-ancestry", True, detail={"count": len(clip_ancestry)}))
+        except Exception as exc:  # noqa: BLE001 - unknown ancestry cannot hide sections
+            steps.append(StepResult("clip-section-ancestry", False, str(exc)))
+    manifest["sections"] = build_manifest_sections(spec_tokens or {}, specs_written, clip_ancestry)
 
     manifest["steps"] = [s.to_json() for s in steps]
     manifest["captureStatus"] = "ok" if all(s.ok for s in steps) else "partial"
@@ -667,6 +1033,7 @@ def run_recon(
     browser_factory: Any = AgentBrowser,
 ) -> dict[str, Any]:
     """Run recon and close its owned session on every return/exception path."""
+    ref_root = ref_root.expanduser().resolve()
     browser = browser_factory(session, timeout_ms=timeout_ms)
     manifest: dict[str, Any] | None = None
     close_error: Exception | None = None
@@ -722,20 +1089,40 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
+        ref_root = Path(args.ref_root).expanduser().resolve()
         manifest = run_recon(
             args.url,
             args.component,
             args.session,
-            ref_root=Path(args.ref_root),
+            ref_root=ref_root,
             widths=widths,
             timeout_ms=args.timeout_ms,
         )
     except ValueError as exc:
         print(f"recon: {exc}", file=sys.stderr)
         return 2
+    except (ReconError, OSError) as exc:
+        # Persist the failure so a stale ok recon.json cannot survive it.
+        print(f"recon: {exc}", file=sys.stderr)
+        failed_path = Path(args.ref_root).expanduser().resolve() / args.component / "recon.json"
+        failed_path.parent.mkdir(parents=True, exist_ok=True)
+        failed_path.write_text(
+            json.dumps(
+                {
+                    "url": args.url,
+                    "component": args.component,
+                    "captureStatus": "error",
+                    "error": str(exc),
+                    "intent": args.intent,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        return 1
 
     manifest["intent"] = args.intent
-    manifest_path = Path(args.ref_root) / args.component / "recon.json"
+    manifest_path = ref_root / args.component / "recon.json"
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"Wrote {manifest_path}")

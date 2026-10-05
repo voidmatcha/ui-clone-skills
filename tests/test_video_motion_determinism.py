@@ -89,7 +89,7 @@ def test_video_motion_rejects_concurrent_writers_for_one_ref(tmp_path: Path) -> 
     ref = tmp_path / "ref"
     ref.mkdir()
     (ref / "motion.json").write_text(
-        '{"waapi":[{"target":".intro"}]}\n',
+        '{"waapi":[{"target":".intro"}],"loadLifecycle":{"hasTransientOverlay":true}}\n',
         encoding="utf-8",
     )
     started = tmp_path / "started"
@@ -229,7 +229,7 @@ def test_extraction_has_no_silenced_ffmpeg() -> None:
 def test_wrapper_writes_completion_sentinel_on_all_paths() -> None:
     """(c) lock: every result-writing path stamps the completion sentinel."""
     wrapper = WRAPPER.read_text(encoding="utf-8")
-    assert wrapper.count("# video-motion-compare: COMPLETE") >= 3
+    assert wrapper.count("# video-motion-compare: COMPLETE") >= 2
 
 
 def test_zero_measurement_rows_guard_present() -> None:
@@ -291,7 +291,7 @@ def test_wrapper_skips_full_frame_scroll_only_for_target_local_state_machines() 
     assert 'transition.get("dynamic") is True' in helper
     assert 'region.get("dispatchOnly") is True' in helper
     assert "all(target in dispatch_selectors" in helper
-    dispatch = txt.split('if [ "$HAS_SCROLL" = "true" ] || [ "$HAS_IO" = "true" ]; then', 1)[1]
+    dispatch = txt.split('if [ "$HAS_SCROLL" = "true" ]; then', 1)[1]
     assert '[ "$TARGET_LOCAL_SCROLL_STATE_ONLY" = "true" ]' in dispatch
     assert '[ "$TRAJECTORY_PREFILTER_PASSED" = "1" ]' in dispatch
     assert "target-local scroll state-machine trajectory passed" in dispatch
@@ -419,4 +419,196 @@ def test_wrapper_behavior_runs_compare_for_non_dispatch_scroll_state(
         env=env,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert calls.read_text().strip() == "called"
+
+
+@pytest.mark.parametrize("splash_exit", [0, 1])
+def test_structural_scroll_success_cannot_skip_confirmed_splash(
+    tmp_path: Path, splash_exit: int,
+) -> None:
+    ref = tmp_path / "ref"
+    _write_wrapper_motion_ref(ref, dispatch_only=False)
+    motion_path = ref / "motion.json"
+    motion = json.loads(motion_path.read_text())
+    motion["loadLifecycle"] = {"hasTransientOverlay": True}
+    motion_path.write_text(json.dumps(motion))
+    traj, compare = _write_fake_motion_scripts(tmp_path)
+    compare.write_text(
+        "#!/usr/bin/env bash\n"
+        "echo \"$5\" >> \"$UI_CLONE_FAKE_COMPARE_CALLS\"\n"
+        "echo 'Pass: 0, Fail: 1'\n"
+        f"exit {splash_exit}\n"
+    )
+    calls = tmp_path / "compare.calls"
+    env = dict(
+        os.environ,
+        STRUCTURAL_TRAJECTORY_MODE="true",
+        UI_CLONE_VMC_TRAJECTORY_SCRIPT=str(traj),
+        UI_CLONE_VMC_COMPARE_SCRIPT=str(compare),
+        UI_CLONE_FAKE_COMPARE_CALLS=str(calls),
+    )
+    proc = subprocess.run(
+        ["bash", str(WRAPPER), "https://example.test", "http://impl.test", "mixed", str(ref)],
+        capture_output=True, text=True, timeout=30, env=env,
+    )
+    assert proc.returncode == splash_exit, proc.stdout + proc.stderr
+    assert calls.read_text().splitlines() == ["splash"]
+    result = (ref / "transitions" / "video-motion-result.txt").read_text()
+    assert "Splash / intro" in result
+    assert "structural motion trajectory passed" in result
+    assert result.rstrip().endswith("# video-motion-compare: COMPLETE")
+    if splash_exit:
+        assert "1/2 mode(s) diverged" in result
+    else:
+        assert "all 2 mode(s)" in result
+
+
+@pytest.mark.parametrize("splash_exit", [None, 0, 1, 2])
+def test_failed_scroll_prefilter_preserves_independent_splash_evidence(
+    tmp_path: Path, splash_exit: int | None,
+) -> None:
+    ref = tmp_path / "ref"
+    _write_wrapper_motion_ref(ref, dispatch_only=False)
+    if splash_exit is not None:
+        motion_path = ref / "motion.json"
+        motion = json.loads(motion_path.read_text())
+        motion["loadLifecycle"] = {"hasTransientOverlay": True}
+        motion_path.write_text(json.dumps(motion))
+    traj, compare = _write_fake_motion_scripts(tmp_path)
+    traj.write_text(
+        "#!/usr/bin/env bash\n"
+        "echo '❌ scroll trajectory mismatch' > \"$4/transitions/trajectory-result.txt\"\n"
+        "cat \"$4/transitions/trajectory-result.txt\"\n"
+        "exit 1\n"
+    )
+    compare.write_text(
+        "#!/usr/bin/env bash\n"
+        "echo \"$5\" >> \"$UI_CLONE_FAKE_COMPARE_CALLS\"\n"
+        "echo 'Total frames compared: 1'\n"
+        "echo 'splash measurement evidence'\n"
+        f"exit {splash_exit or 0}\n"
+    )
+    calls = tmp_path / "compare.calls"
+    env = dict(
+        os.environ,
+        PRE_FILTER="1",
+        UI_CLONE_VMC_TRAJECTORY_SCRIPT=str(traj),
+        UI_CLONE_VMC_COMPARE_SCRIPT=str(compare),
+        UI_CLONE_FAKE_COMPARE_CALLS=str(calls),
+    )
+    proc = subprocess.run(
+        ["bash", str(WRAPPER), "https://example.test", "http://impl.test", "mixed", str(ref)],
+        capture_output=True, text=True, timeout=30, env=env,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    result = (ref / "transitions" / "video-motion-result.txt").read_text()
+    assert "scroll trajectory mismatch" in result
+    assert "Scroll-driven motion failed trajectory pre-filter" in result
+    assert "dense scroll comparison skipped" in result
+    assert result.rstrip().endswith("# video-motion-compare: COMPLETE")
+    if splash_exit is None:
+        assert not calls.exists(), "failed scroll must skip dense capture without splash"
+        assert "1/1 mode(s) diverged" in result
+    else:
+        assert calls.read_text().splitlines() == ["splash"]
+        assert "splash measurement evidence" in result
+        expected_status = {
+            0: "✅ Splash / intro clean",
+            1: "❌ Splash / intro divergence",
+            2: "❌ Splash / intro UNMEASURABLE",
+        }[splash_exit]
+        assert expected_status in result
+        failures = 1 if splash_exit == 0 else 2
+        assert f"{failures}/2 mode(s) diverged" in result
+
+
+@pytest.mark.parametrize(
+    ("trajectory_exit", "splash_exit"),
+    [(2, None), (2, 0), (2, 1), (124, 0), (130, 0), (143, 0)],
+)
+def test_incomplete_scroll_prefilter_preserves_status_and_interrupt_boundary(
+    tmp_path: Path, trajectory_exit: int, splash_exit: int | None,
+) -> None:
+    ref = tmp_path / "ref"
+    _write_wrapper_motion_ref(ref, dispatch_only=False)
+    if splash_exit is not None:
+        motion_path = ref / "motion.json"
+        motion = json.loads(motion_path.read_text())
+        motion["loadLifecycle"] = {"hasTransientOverlay": True}
+        motion_path.write_text(json.dumps(motion))
+    traj, compare = _write_fake_motion_scripts(tmp_path)
+    traj.write_text(
+        "#!/usr/bin/env bash\n"
+        "echo 'trajectory retained evidence'\n"
+        f"exit {trajectory_exit}\n"
+    )
+    compare.write_text(
+        "#!/usr/bin/env bash\n"
+        "echo \"$5\" >> \"$UI_CLONE_FAKE_COMPARE_CALLS\"\n"
+        "echo 'Total frames compared: 1'\n"
+        "echo 'splash measurement evidence'\n"
+        f"exit {splash_exit or 0}\n"
+    )
+    calls = tmp_path / "compare.calls"
+    env = dict(
+        os.environ,
+        PRE_FILTER="1",
+        UI_CLONE_VMC_TRAJECTORY_SCRIPT=str(traj),
+        UI_CLONE_VMC_COMPARE_SCRIPT=str(compare),
+        UI_CLONE_FAKE_COMPARE_CALLS=str(calls),
+    )
+    proc = subprocess.run(
+        ["bash", str(WRAPPER), "https://example.test", "http://impl.test", "mixed", str(ref)],
+        capture_output=True, text=True, timeout=30, env=env,
+    )
+    assert proc.returncode == trajectory_exit, proc.stdout + proc.stderr
+    result = (ref / "transitions" / "video-motion-result.txt").read_text()
+    assert "trajectory retained evidence" in result
+    assert "# video-motion-compare: COMPLETE" not in result
+    assert result.rstrip().endswith("# video-motion-compare: INCOMPLETE")
+    if trajectory_exit != 2:
+        assert "trajectory pre-filter interrupted" in result
+        assert not calls.exists(), "interrupted prefilter must stop before splash capture"
+    else:
+        assert "Scroll-driven motion UNMEASURABLE" in result
+        if splash_exit is None:
+            assert not calls.exists()
+        else:
+            assert calls.read_text().splitlines() == ["splash"]
+            assert "splash measurement evidence" in result
+            status = "clean" if splash_exit == 0 else "divergence"
+            assert f"Splash / intro {status}" in result
+
+
+def test_zero_physical_range_is_not_a_structural_trajectory_pass(
+    tmp_path: Path,
+) -> None:
+    ref = tmp_path / "ref"
+    _write_wrapper_motion_ref(ref, dispatch_only=False)
+    traj, compare = _write_fake_motion_scripts(tmp_path)
+    traj.write_text(
+        "#!/usr/bin/env bash\n"
+        "echo '# trajectory-compare: no-scroll page' > \"$4/transitions/trajectory-result.txt\"\n"
+        "echo 'ref scroll-range: 0px  impl scroll-range: 0px'\n"
+        "exit 0\n"
+    )
+    calls = tmp_path / "compare.calls"
+    env = dict(
+        os.environ,
+        STRUCTURAL_TRAJECTORY_MODE="true",
+        UI_CLONE_VMC_TRAJECTORY_SCRIPT=str(traj),
+        UI_CLONE_VMC_COMPARE_SCRIPT=str(compare),
+        UI_CLONE_FAKE_COMPARE_CALLS=str(calls),
+    )
+    proc = subprocess.run(
+        ["bash", str(WRAPPER), "https://example.test", "http://impl.test", "zero", str(ref)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    result = (ref / "transitions" / "video-motion-result.txt").read_text()
+    assert "no physical scroll range sampled" in result
+    assert "structural motion trajectory passed" not in result
     assert calls.read_text().strip() == "called"

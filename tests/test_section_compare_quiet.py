@@ -101,6 +101,23 @@ def test_quiet_mode_preserves_failing_exit_code(tmp_path: Path) -> None:
     assert "section-compare exit: 1" in proc.stdout
 
 
+def test_quiet_mode_recognizes_replaced_result_with_prior_report(tmp_path: Path) -> None:
+    ref = tmp_path / "ref"
+    sections = ref / "sections"
+    sections.mkdir(parents=True)
+    (sections / "result.txt").write_text("stale result\n", encoding="utf-8")
+    env = _stub_env(tmp_path, inner_exit=0)
+    env["SECTION_COMPARE_QUIET"] = "1"
+
+    proc = _run(ref, env)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "[1440x900] hero" in proc.stdout
+    assert "stale result" not in proc.stdout
+    assert "Prior result.txt" not in proc.stdout
+    assert "▸ section-compare viewport" not in proc.stdout
+
+
 def test_default_mode_output_is_unchanged(tmp_path: Path) -> None:
     ref = tmp_path / "ref"
     env = _stub_env(tmp_path, inner_exit=0)

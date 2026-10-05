@@ -55,6 +55,13 @@ def _write_fake_agent_browser(bin_dir: Path, base_url: str = "https://example.co
             "viewport": "width=device-width, initial-scale=1",
             "favicon": f"{base_url}/favicon.ico",
             "stylesheets": [f"{base_url}/assets/app.css?v=1"],
+            "cssSources": [
+                {
+                    "type": "inline",
+                    "text": ":root { --primary-2: #f1e500; --brand-green: red; }",
+                },
+                {"type": "link", "url": f"{base_url}/assets/app.css?v=1"},
+            ],
         },
         "visibleImages": [
             {
@@ -167,10 +174,26 @@ def test_extract_asset_metadata_writes_canonical_step_2_5_artifacts(tmp_path: Pa
     head = json.loads((ref / "head.json").read_text(encoding="utf-8"))
     assert head["title"] == "Example"
     assert head["cssDownloads"][0]["status"] == "downloaded"
+    assert [source["type"] for source in head["cssSources"]] == ["inline", "link"]
+    assert head["cssSources"][1]["path"] == head["cssDownloads"][0]["path"]
+    assert "--primary-2: #f1e500" in (
+        ref / head["cssSources"][0]["path"]
+    ).read_text(encoding="utf-8")
     fonts = json.loads((ref / "fonts.json").read_text(encoding="utf-8"))
     assert fonts["faces"][0]["family"] == "Example Sans"
     visible = json.loads((ref / "visible-images.json").read_text(encoding="utf-8"))
     assert visible["images"][0]["src"] == f"{base_url}/hero.png"
+    assert "--brand-green: #00c73c" in (ref / "css" / "variables.txt").read_text(
+        encoding="utf-8"
+    )
+    variables = json.loads((ref / "css" / "variables.json").read_text(encoding="utf-8"))
+    assert variables["derivedFrom"][:2] == [
+        head["cssSources"][0]["path"],
+        head["cssSources"][1]["path"],
+    ]
+    assert "--primary-2: #f1e500" in (ref / "css" / "variables.txt").read_text(
+        encoding="utf-8"
+    )
     assert "--brand-green: #00c73c" in (ref / "css" / "variables.txt").read_text(
         encoding="utf-8"
     )

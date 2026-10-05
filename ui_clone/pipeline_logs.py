@@ -8,6 +8,7 @@ full evidence on disk while printing only concise summaries/tails.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import uuid
 from collections.abc import Mapping, Sequence
@@ -108,7 +109,7 @@ def write_process_log(
     log_path = log_dir / f"{label_slug(label)}.log"
     header: list[str] = []
     if command:
-        header.append("$ " + " ".join(command))
+        header.append("$ " + shlex.join(command))
     if exit_code is not None:
         header.append(f"exit: {exit_code}")
     body = "\n".join(header)

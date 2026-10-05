@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ui_clone.fast.qa import gpu_liveness, impl_gpu_surfaces, load_recon, resolve_intro_settle_ms
+from ui_clone.fast.recon import validate_component
 
 
 def run_gpu_check(
@@ -24,6 +25,7 @@ def run_gpu_check(
     *,
     ref_root: Path,
 ) -> int:
+    validate_component(component)
     out_root = ref_root / component
     recon = load_recon(out_root)
     artifact = out_root / "gpu-composite.json"
@@ -96,12 +98,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     parsed = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
-    return run_gpu_check(
-        parsed.impl_url,
-        parsed.component,
-        parsed.session,
-        ref_root=Path(parsed.ref_root),
-    )
+    try:
+        return run_gpu_check(
+            parsed.impl_url,
+            parsed.component,
+            parsed.session,
+            ref_root=Path(parsed.ref_root),
+        )
+    except ValueError as exc:
+        print(f"gpu: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

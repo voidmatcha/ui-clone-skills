@@ -38,8 +38,8 @@ from typing import Any
 from ui_clone.hooks._default import (
     CMD_WRAPPED_POSITION_PREFIX,
     _flag_value,
-    _module_args,
     _shell_tokens,
+    fast_invocation_args,
     find_project_root,
     is_default_mode_ref,
     load_json_safe,
@@ -77,7 +77,27 @@ def _is_declaration_command(cmd: str) -> bool:
     """
     if not cmd:
         return False
-    return bool(_DECLARATION_PATTERNS.search(sanitize_command_for_deny(cmd).lstrip()))
+    if _DECLARATION_PATTERNS.search(sanitize_command_for_deny(cmd).lstrip()):
+        return True
+    return any(_DECLARATION_PATTERNS.search(inner) for inner in _shell_wrapped_commands(cmd))
+
+
+def _shell_wrapped_commands(cmd: str) -> list[str]:
+    """Inner scripts of ``sh|bash|zsh -c/-lc '<script>'`` (one level, sanitized)."""
+    tokens = _shell_tokens(cmd)
+    inner: list[str] = []
+    for index, token in enumerate(tokens[:-1]):
+        if token.rsplit("/", 1)[-1] not in {"sh", "bash", "zsh"}:
+            continue
+        for offset, flag in enumerate(tokens[index + 1 : index + 4]):
+            if flag.startswith("-") and not flag.startswith("--") and "c" in flag:
+                pos = index + 2 + offset
+                if pos < len(tokens):
+                    inner.append(sanitize_command_for_deny(tokens[pos]).lstrip())
+                break
+            if not flag.startswith("-"):
+                break
+    return inner
 
 
 def record_fast_impl_root(cmd: str, project_root: Path, cwd: Path | None = None) -> None:
@@ -92,7 +112,7 @@ def record_fast_impl_root(cmd: str, project_root: Path, cwd: Path | None = None)
     tokens = _shell_tokens(cmd)
     if not tokens:
         return
-    fast_args = _module_args(tokens, "ui_clone.fast")
+    fast_args = fast_invocation_args(tokens)
     if not fast_args or fast_args[0] != "qa":
         return
     impl_root = _flag_value(fast_args[1:], "--impl-root")
@@ -137,17 +157,15 @@ def _newest_impl_mtime(impl_root: Path) -> float | None:
     if not src.is_dir():
         return None
     newest: float | None = None
-    for path in src.rglob("*"):
-        if any(part in _EXCLUDED_IMPL_DIR_NAMES for part in path.parts):
-            continue
-        if not path.is_file():
-            continue
-        try:
-            mtime = path.stat().st_mtime
-        except OSError:
-            continue
-        if newest is None or mtime > newest:
-            newest = mtime
+    for dirpath, dirnames, filenames in os.walk(src):
+        dirnames[:] = [name for name in dirnames if name not in _EXCLUDED_IMPL_DIR_NAMES]
+        for filename in filenames:
+            try:
+                mtime = (Path(dirpath) / filename).stat().st_mtime
+            except OSError:
+                continue
+            if newest is None or mtime > newest:
+                newest = mtime
     return newest
 
 

@@ -65,7 +65,12 @@ def extract_tool_command(data: dict[str, Any]) -> str:
         data.get("command"),
         data.get("cmd"),
     ]
-    return next((value for value in candidates if isinstance(value, str) and value), "")
+    for value in candidates:
+        if isinstance(value, str) and value:
+            return value
+        if isinstance(value, list) and value and all(isinstance(item, str) for item in value):
+            return shlex.join(value)
+    return ""
 
 
 def _shell_tokens(cmd: str) -> list[str]:
@@ -82,6 +87,33 @@ def _module_args(tokens: list[str], module: str) -> list[str] | None:
     return None
 
 
+_CLI_NAMES = frozenset({"ui-clone", "ui-clone-cli"})
+_FAST_SUBCOMMANDS = frozenset({"recon", "qa", "gpu", "repair-plan"})
+
+
+def fast_invocation_args(tokens: list[str]) -> list[str] | None:
+    """Return args after ``ui_clone.fast`` for any supported entry point.
+
+    Recognizes ``python -m ui_clone.fast``, ``node bin/ui-clone [fast]``,
+    ``npx ui-clone-cli [fast]`` and a bare ``ui-clone [fast]``.
+    """
+    args = _module_args(tokens, "ui_clone.fast")
+    if args is not None:
+        return args
+    for index, token in enumerate(tokens):
+        name = token.rsplit("/", 1)[-1]
+        if name.startswith("ui-clone-cli@"):
+            name = "ui-clone-cli"
+        if name not in _CLI_NAMES:
+            continue
+        rest = tokens[index + 1 :]
+        if rest and rest[0] == "fast":
+            rest = rest[1:]
+        if rest and rest[0] in _FAST_SUBCOMMANDS:
+            return rest
+    return None
+
+
 def _flag_value(tokens: list[str], flag: str) -> str | None:
     prefix = f"{flag}="
     for index, token in enumerate(tokens):
@@ -92,33 +124,67 @@ def _flag_value(tokens: list[str], flag: str) -> str | None:
     return None
 
 
-_FAST_COMPONENT_INDEX = {"recon": 1, "qa": 2}
+def _positionals(tokens: list[str]) -> list[str]:
+    """Drop ``--flag value`` / ``--flag=value`` pairs; every fast option takes a value."""
+    out: list[str] = []
+    skip = False
+    for token in tokens:
+        if skip:
+            skip = False
+            continue
+        if token.startswith("--"):
+            skip = "=" not in token
+            continue
+        out.append(token)
+    return out
+
+
+_FAST_COMPONENT_INDEX = {"recon": 1, "qa": 2, "gpu": 1, "repair-plan": 2}
+_COMPONENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _valid_component(component: str) -> bool:
+    return (
+        bool(_COMPONENT_RE.match(component))
+        and ".." not in component
+        and "/" not in component
+        and "\\" not in component
+    )
 
 
 def target_ref_dir_for_ui_re_command(
     cmd: str, project_root: Path, cwd: Path | None = None
 ) -> Path | None:
-    """Resolve the ref targeted by ``python -m ui_clone.fast recon|qa``."""
-    del cwd  # reserved for parity with callers; --ref-root owns resolution.
-    args = _module_args(_shell_tokens(cmd), "ui_clone.fast")
+    """Resolve the ref targeted by a fast ``recon|qa|gpu|repair-plan`` command."""
+    args = fast_invocation_args(_shell_tokens(cmd))
     if not args:
         return None
     index = _FAST_COMPONENT_INDEX.get(args[0])
     rest = args[1:]
-    if index is None or len(rest) <= index:
+    positionals = _positionals(rest)
+    if index is None or len(positionals) <= index:
         return None
-    component = rest[index]
+    component = positionals[index]
     ref_root = _flag_value(rest, "--ref-root") or "tmp/ref"
-    if (
-        not component
-        or component.startswith("-")
-        or "/" in component
-        or any(char in value for value in (component, ref_root) for char in "$`")
+    if not _valid_component(component) or any(
+        char in value for value in (component, ref_root) for char in "$`"
     ):
         return None
     root = Path(ref_root).expanduser()
     if not root.is_absolute():
-        root = project_root / root
+        base = project_root
+        if cwd is not None:
+            try:
+                cwd.resolve().relative_to(project_root.resolve())
+            except (OSError, RuntimeError, ValueError):
+                pass
+            else:
+                base = cwd
+        root = base / root
+        try:
+            root.resolve().relative_to(project_root.resolve())
+        except (OSError, RuntimeError, ValueError):
+            return None
     return root / component
 
 
@@ -207,9 +273,7 @@ CMD_WRAPPED_POSITION_PREFIX = (
     r"(?:(?:\w+=\S*|env)\s+)*"
     r"(?:\\?(?:command|builtin|exec|sudo|nice|time|nohup)\s+(?:-\S+\s+(?:\d+\s+)?)*)*\\?"
 )
-_HEREDOC_BODY_RE = re.compile(
-    r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2(?=\s|$)", re.DOTALL
-)
+_HEREDOC_BODY_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2(?=\s|$)", re.DOTALL)
 _QUOTED_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
 
 

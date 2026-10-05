@@ -23,12 +23,38 @@ exercises the real gating logic without needing agent-browser or a live page.
 
 from __future__ import annotations
 
+import json
+import os
 import stat
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills" / "visual-debug" / "scripts" / "hover-state-compare.sh"
+
+
+def test_css_hover_activation_preserves_escaped_variant_colons(tmp_path: Path) -> None:
+    body = SCRIPT.read_text(encoding="utf-8")
+    start = body.index("    jq -r '(if type==\"array\" then . else (.rules // []) end)")
+    end_marker = '"$HOVER_CSS" 2>/dev/null >> "$TARGETS_FILE" || true'
+    block = body[start:body.index(end_marker, start) + len(end_marker)]
+    css = tmp_path / "hover-css-rules.json"
+    targets = tmp_path / "targets.tsv"
+    css.write_text(json.dumps({"rules": [
+        {"selector": r".hover\:border-white\/60:hover"},
+        {"selector": r".group:hover .group-hover\:opacity-100"},
+        {"selector": ".custom-arrow:hover"},
+    ]}), encoding="utf-8")
+
+    proc = subprocess.run(
+        ["bash", "-c", block],
+        env={**os.environ, "HOVER_CSS": str(css), "TARGETS_FILE": str(targets)},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert [line.split("\t")[-1] for line in targets.read_text().splitlines()] == [
+        r".hover\:border-white\/60", ".group", ".custom-arrow",
+    ]
 
 
 def _extract_bootstrap_block() -> str:
@@ -39,28 +65,47 @@ def _extract_bootstrap_block() -> str:
     return code[start:end]
 
 
-def _write_stub_extractor(project_root: Path, marker: Path) -> None:
+def _write_stub_extractor(project_root: Path, marker: Path, *, mode: str = "ok") -> None:
     extract_dir = project_root / "scripts" / "extract"
     extract_dir.mkdir(parents=True, exist_ok=True)
     stub = extract_dir / "extract-hover-css-rules.sh"
     stub.write_text(
         "#!/usr/bin/env bash\n"
         f"echo \"called: session=$1 ref_dir=$2 url=$3\" > {marker}\n"
-        "echo '{\"rules\": []}' > \"$2/hover-css-rules.json\"\n",
+        + (
+            "exit 7\n"
+            if mode == "fail"
+            else "exit 0\n"
+            if mode == "missing"
+            else "echo '{\"rules\": []}' > \"$2/hover-css-rules.json\"\n"
+        ),
         encoding="utf-8",
     )
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
 
 
-def _run(tmp_path: Path, *, precreate: list[str]) -> tuple[int, Path, Path]:
+def _run(
+    tmp_path: Path, *, precreate: list[str], mode: str = "ok"
+) -> tuple[int, Path, Path]:
     ref_dir = tmp_path / "ref"
     ref_dir.mkdir()
     for name in precreate:
-        (ref_dir / name).write_text("{}", encoding="utf-8")
+        initial_artifact: dict[str, object] = (
+            {"candidates": []} if name == "hover-candidates.json" else {}
+        )
+        (ref_dir / name).write_text(json.dumps(initial_artifact), encoding="utf-8")
 
     project_root = tmp_path / "project"
     marker = tmp_path / "bootstrap-called.txt"
-    _write_stub_extractor(project_root, marker)
+    _write_stub_extractor(project_root, marker, mode=mode)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    browser_marker = tmp_path / "browser-close.txt"
+    browser_stub = bin_dir / "agent-browser"
+    browser_stub.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{browser_marker}"\n', encoding="utf-8"
+    )
+    browser_stub.chmod(browser_stub.stat().st_mode | stat.S_IEXEC)
 
     body = _extract_bootstrap_block()
     script = (
@@ -71,6 +116,8 @@ def _run(tmp_path: Path, *, precreate: list[str]) -> tuple[int, Path, Path]:
         f'HOVER_MANIFEST="{ref_dir}/states/hover/manifest.json"\n'
         f'PROJECT_ROOT="{project_root}"\n'
         f'REF_DIR="{ref_dir}"\n'
+        f'OUT_DIR="{ref_dir}"\n'
+        f'RESULT="{ref_dir}/hover-result.txt"\n'
         'SESSION="test-session"\n'
         'ORIG_URL="https://example.test/"\n'
         + body
@@ -78,6 +125,7 @@ def _run(tmp_path: Path, *, precreate: list[str]) -> tuple[int, Path, Path]:
     )
     proc = subprocess.run(
         ["bash", "-c", script],
+        env={**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"},
         capture_output=True,
         text=True,
         timeout=30,
@@ -91,6 +139,9 @@ def test_bootstrap_runs_when_no_hover_artifact_exists(tmp_path: Path) -> None:
     assert marker.exists(), "extract-hover-css-rules.sh stub was never invoked"
     assert "url=https://example.test/" in marker.read_text(encoding="utf-8")
     assert (ref_dir / "hover-css-rules.json").exists()
+    assert (tmp_path / "browser-close.txt").read_text(encoding="utf-8").strip() == (
+        "--session test-session-hover-bootstrap close"
+    )
 
 
 def test_bootstrap_skipped_when_regions_json_present(tmp_path: Path) -> None:
@@ -109,3 +160,223 @@ def test_bootstrap_skipped_when_hover_candidates_present(tmp_path: Path) -> None
     code, marker, _ref_dir = _run(tmp_path, precreate=["hover-candidates.json"])
     assert code == 0
     assert not marker.exists()
+
+
+def test_bootstrap_failure_is_unmeasurable_with_retained_log(tmp_path: Path) -> None:
+    code, marker, ref_dir = _run(tmp_path, precreate=[], mode="fail")
+    assert code == 2
+    assert marker.exists()
+    assert "UNMEASURABLE: hover discovery failed" in (
+        ref_dir / "hover-result.txt"
+    ).read_text(encoding="utf-8")
+    assert (ref_dir / "hover-discovery.log").exists()
+
+
+def test_bootstrap_missing_artifact_is_not_no_hover_pass(tmp_path: Path) -> None:
+    code, _marker, ref_dir = _run(tmp_path, precreate=[], mode="missing")
+    assert code == 2
+    assert "produced no artifact" in (ref_dir / "hover-result.txt").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_no_hover_requires_complete_capture_discovery(tmp_path: Path) -> None:
+    code = SCRIPT.read_text(encoding="utf-8")
+    start = code.index('if [ ! -s "$TARGETS_FILE" ] || [ "$RESOLVED_POOL_EMPTY" = 1 ]; then')
+    block = code[start:code.index("\nfi\n", start) + len("\nfi")]
+    ref_dir = tmp_path / "ref"
+    hover_dir = ref_dir / "states" / "hover"
+    hover_dir.mkdir(parents=True)
+    manifest = hover_dir / "manifest.json"
+    manifest.write_text('{"entries": []}', encoding="utf-8")
+    result = ref_dir / "result.txt"
+    targets = ref_dir / "targets.txt"
+    targets.touch()
+
+    css_path = ref_dir / "hover-css-rules.json"
+
+    def run(summary: object | None) -> subprocess.CompletedProcess[str]:
+        result.write_text("", encoding="utf-8")
+        summary_path = hover_dir / "summary.json"
+        if summary is None:
+            summary_path.unlink(missing_ok=True)
+        else:
+            summary_path.write_text(json.dumps(summary), encoding="utf-8")
+        return subprocess.run(
+            ["bash", "-c", 'hover_expected() { return 1; }\n' + block],
+            env={
+                **os.environ, "REF_DIR": str(ref_dir), "HOVER_MANIFEST": str(manifest),
+                "HOVER_CSS": str(css_path), "TARGETS_FILE": str(targets),
+                "RESOLVED_POOL_EMPTY": "1",
+                "RESULT": str(result),
+            },
+            capture_output=True, text=True, timeout=10,
+        )
+
+    incomplete = run({
+        "checked": True, "candidatesFound": 171,
+        "candidatesProcessed": 50, "candidatesWithAnySignal": 0,
+    })
+    assert incomplete.returncode == 2
+    assert "UNMEASURABLE" in result.read_text(encoding="utf-8")
+    assert run(None).returncode == 2
+    assert run({"checked": True, "candidatesFound": "50", "candidatesProcessed": 50,
+                "candidatesWithAnySignal": 0}).returncode == 2
+    complete = run({
+        "checked": True, "candidatesFound": 50,
+        "candidatesProcessed": 50, "candidatesWithAnySignal": 0,
+    })
+    assert complete.returncode == 0
+    assert "no hover regions" in result.read_text(encoding="utf-8")
+
+    manifest.unlink()
+    css_path.write_text(json.dumps({
+        "source": "scripts/extract/capture-hover.sh", "rules": [],
+    }), encoding="utf-8")
+    assert run(None).returncode == 2
+    assert run({"checked": True, "candidatesFound": 0,
+                "candidatesProcessed": 0, "candidatesWithAnySignal": 0}).returncode == 2
+    css_path.write_text(json.dumps({
+        "source": "scripts/extract/extract-hover-css-rules.sh", "rules": [],
+    }), encoding="utf-8")
+    assert run(None).returncode == 0
+
+
+def test_zero_measured_and_skip_only_fallback_cannot_pass(tmp_path: Path) -> None:
+    body = SCRIPT.read_text(encoding="utf-8")
+    block = "ZERO_MEASURED_COVERAGE=0" + body.split("ZERO_MEASURED_COVERAGE=0", 1)[1].split("\n{\n", 1)[0]
+    ref_dir = tmp_path / "ref"
+    ref_dir.mkdir()
+    result = tmp_path / "result.txt"
+    result.touch()
+    fallback = ref_dir / "hover-fallback.json"
+    fallback.write_text(json.dumps({"runtimeScanned": True, "entries": [{"status": "skip"}]}))
+    env = {
+        "REF_DIR": str(ref_dir), "RESULT": str(result), "RUN_COUNT": "0", "FALLBACK_RAN": "1"
+    }
+    proc = subprocess.run(
+        ["bash", "-c", block + '\nprintf "%s" "$ZERO_MEASURED_COVERAGE"'],
+        capture_output=True, text=True, env=env, timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "1"
+    assert "fallback verified none" in result.read_text()
+
+    result.write_text("")
+    fallback.write_text(json.dumps({"runtimeScanned": True, "entries": [{"status": "verified"}]}))
+    verified = subprocess.run(
+        ["bash", "-c", block + '\nprintf "%s" "$ZERO_MEASURED_COVERAGE"'],
+        capture_output=True, text=True, env=env, timeout=10,
+    )
+    assert verified.returncode == 0, verified.stderr
+    assert verified.stdout == "0"
+    assert result.read_text() == ""
+
+
+def test_existing_discovery_artifact_must_parse_and_report_success(tmp_path: Path) -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    start = source.index("# Existing artifacts suppress live discovery")
+    end = source.index("# Extract (name, triggerType, selector) tuples", start)
+    block = source[start:end]
+    artifact = tmp_path / "hover-css-rules.json"
+    result = tmp_path / "result.txt"
+    for payload, expected in [
+        ("{", 2),
+        (json.dumps({"status": "fail", "rules": []}), 2),
+        (json.dumps({"status": "pass", "rules": []}), 0),
+    ]:
+        artifact.write_text(payload, encoding="utf-8")
+        result.write_text("", encoding="utf-8")
+        proc = subprocess.run(
+            ["bash", "-c", block],
+            env={
+                "REGIONS": str(tmp_path / "regions.json"),
+                "HOVER_CSS": str(artifact),
+                "HOVER_CAND": str(tmp_path / "hover-candidates.json"),
+                "HOVER_MANIFEST": str(tmp_path / "manifest.json"),
+                "REF_DIR": str(tmp_path),
+                "RESULT": str(result),
+            },
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert proc.returncode == expected, proc.stderr
+        if expected == 2:
+            assert "UNMEASURABLE" in result.read_text(encoding="utf-8")
+
+    artifact.unlink()
+    candidates = tmp_path / "hover-candidates.json"
+    candidates.write_text("{", encoding="utf-8")
+    result.write_text("", encoding="utf-8")
+    malformed_candidates = subprocess.run(
+        ["bash", "-c", block],
+        env={
+            "REGIONS": str(tmp_path / "regions.json"),
+            "HOVER_CSS": str(artifact),
+            "HOVER_CAND": str(candidates),
+            "HOVER_MANIFEST": str(tmp_path / "manifest.json"),
+            "REF_DIR": str(tmp_path),
+            "RESULT": str(result),
+        },
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert malformed_candidates.returncode == 2
+    assert "UNMEASURABLE" in result.read_text(encoding="utf-8")
+
+    candidates.unlink()
+    for name, failed_artifact in [
+        ("regions.json", {"status": "fail"}),
+        ("manifest.json", {"status": "fail", "entries": []}),
+    ]:
+        failed = tmp_path / name
+        failed.write_text(json.dumps(failed_artifact), encoding="utf-8")
+        result.write_text("", encoding="utf-8")
+        proc = subprocess.run(
+            ["bash", "-c", block],
+            env={
+                "REGIONS": str(tmp_path / "regions.json"),
+                "HOVER_CSS": str(artifact),
+                "HOVER_CAND": str(candidates),
+                "HOVER_MANIFEST": str(tmp_path / "manifest.json"),
+                "REF_DIR": str(tmp_path),
+                "RESULT": str(result),
+            },
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert proc.returncode == 2
+        assert "UNMEASURABLE" in result.read_text(encoding="utf-8")
+        failed.unlink()
+
+
+def test_all_known_skips_require_positive_fallback_coverage(tmp_path: Path) -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    start = source.index('    if [ "$_known_skip_fallback_status" -eq 0 ]; then')
+    end = source.index('    elif [ "$_known_skip_fallback_status" -eq 1 ]; then', start)
+    block = source[start:end] + "    fi\n"
+    fallback = tmp_path / "hover-fallback.json"
+    result = tmp_path / "result.txt"
+    for status, expected in [("skip", 2), ("verified", 0)]:
+        fallback.write_text(
+            json.dumps({"runtimeScanned": True, "entries": [{"status": status}]}),
+            encoding="utf-8",
+        )
+        result.write_text("", encoding="utf-8")
+        proc = subprocess.run(
+            ["bash", "-c", block],
+            env={
+                "_known_skip_fallback_status": "0",
+                "REF_DIR": str(tmp_path),
+                "RESULT": str(result),
+            },
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert proc.returncode == expected, proc.stderr
+        if expected == 2:
+            assert "fallback verified none" in result.read_text(encoding="utf-8")

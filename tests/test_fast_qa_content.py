@@ -4,6 +4,8 @@ runtime-image-validity detection logic, browser calls mocked out."""
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -200,6 +202,65 @@ def test_evaluate_image_validity_no_ref_loads_flag_when_ref_also_broken() -> Non
     ref = [_img("https://ref.example/hero.png", complete=True, natural_width=0)]
     row = qa_content.evaluate_image_validity(impl, ref)
     assert "ref_loads" not in row["broken"][0]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required")
+@pytest.mark.parametrize(
+    ("case", "visible"),
+    [
+        ({"style": {"visibility": "hidden"}}, False),
+        ({"ancestor": {"visibility": "hidden"}}, False),
+        ({"ancestor": {"visibility": "hidden"}, "style": {"visibility": "visible"}}, True),
+        ({"style": {"visibility": "collapse"}}, False),
+        ({"ancestor": {"opacity": "0"}}, False),
+        ({"style": {"opacity": "0"}}, False),
+        ({"ancestor": {"opacity": "0.5"}}, True),
+        ({"ancestor": {"display": "none"}}, False),
+        ({"ancestor": {"contentVisibility": "hidden"}}, False),
+        ({"style": {"contentVisibility": "hidden"}}, False),
+        ({"rect": {"width": 1}}, False),
+        ({"rect": {"height": 0}}, False),
+        ({"rect": {"top": 5000, "left": -1000}}, True),
+        ({"src": ""}, True),
+        ({"src": "/broken.png"}, True),
+        ({"src": "", "dataSrc": "/lazy.png"}, True),
+        ({"ancestorTag": "CANVAS"}, True),
+    ],
+)
+def test_image_sampler_respects_rendered_visibility(case: dict[str, Any], visible: bool) -> None:
+    setup = """
+      const testCase = JSON.parse(process.argv[1]);
+      const ancestor = {
+        parentElement: null, tagName: testCase.ancestorTag || 'DIV',
+        css: testCase.ancestor || {},
+      };
+      const img = {
+        parentElement: ancestor, css: testCase.style || {},
+        src: testCase.src || '', complete: true, naturalWidth: 0,
+        getAttribute: name => name === 'src' ? testCase.src || '' : testCase.dataSrc,
+        getBoundingClientRect: () => ({width: 100, height: 100, top: 0, left: 0,
+          ...testCase.rect}),
+      };
+      global.document = {images: [img]};
+      global.getComputedStyle = node => ({
+        display: 'block', contentVisibility: 'visible', opacity: '1',
+        visibility: node.css.visibility ||
+          (node.parentElement ? getComputedStyle(node.parentElement).visibility : 'visible'),
+        ...node.css,
+      });
+    """
+    result = subprocess.run(
+        ["node", "-e", setup + "process.stdout.write(" + qa_content._IMAGES_JS + ");", json.dumps(case)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    images = json.loads(result.stdout)
+    assert images[0]["visible"] is visible
+    # Exercise the consumer too: visible empty/lazy/broken sources still fail.
+    row = qa_content.evaluate_image_validity(images, images)
+    assert row["pass"] is (not visible)
+    assert row["total"] == int(visible)
 
 
 # --------------------------------------------------------------------------

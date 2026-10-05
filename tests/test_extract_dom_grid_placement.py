@@ -130,6 +130,45 @@ def _run(tmp_path: Path) -> dict:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_form_hint_attributes_are_captured(tmp_path: Path) -> None:
+    iife = _extract_iife(SCRIPT.read_text(encoding="utf-8"))
+    stub = DOM_STUB.replace(
+        'const root = el("div", [headline, banner],',
+        'const input = el("input", [], { placeholder: "Enter your email", '
+        'autocomplete: "email", inputmode: "email" });\n'
+        'const root = el("div", [headline, banner, input],',
+    )
+    harness = tmp_path / "harness.js"
+    harness.write_text(stub + "\nconsole.log(" + iife + ");\n", encoding="utf-8")
+    proc = subprocess.run(["node", str(harness)], capture_output=True, text=True, timeout=20)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    tree = json.loads(proc.stdout.strip())
+    field = next(child for child in tree["children"] if child["tag"] == "input")
+    assert field["placeholder"] == "Enter your email"
+    assert field["autocomplete"] == "email"
+    assert field["inputmode"] == "email"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_authored_mask_gradient_is_captured(tmp_path: Path) -> None:
+    iife = _extract_iife(SCRIPT.read_text(encoding="utf-8"))
+    mask = "linear-gradient(transparent, black)"
+    stub = DOM_STUB.replace(
+        '{ display: "block", "grid-column": "2 / 3", "grid-row": "auto" }',
+        '{ display: "block", "grid-column": "2 / 3", "grid-row": "auto", '
+        '"mask-image": "linear-gradient(transparent, black)" }',
+    )
+    harness = tmp_path / "harness.js"
+    harness.write_text(stub + "\nconsole.log(" + iife + ");\n", encoding="utf-8")
+    proc = subprocess.run(["node", str(harness)], capture_output=True, text=True, timeout=20)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    tree = json.loads(proc.stdout.strip())
+    banner_node = _find(tree, "main-banner-items")
+    assert banner_node is not None
+    assert banner_node["styles"]["mask-image"] == mask
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
 def test_grid_row_span_placement_is_captured(tmp_path: Path) -> None:
     tree = _run(tmp_path)
     headline = _find(tree, "main-headline")
@@ -368,3 +407,39 @@ def test_svg_geometry_uses_bounded_extended_attribute_envelope(
     assert kept["d"] == long_d
     assert rejected is not None
     assert "d" not in rejected
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_svg_inline_root_paint_is_preserved_without_html_paint_bloat(
+    tmp_path: Path,
+) -> None:
+    iife = _extract_iife(SCRIPT.read_text(encoding="utf-8"))
+    stub = DOM_STUB.split("// A grid whose left column")[0] + r"""
+const svg = el("svg", [], {
+  class: "oversized-pattern", _inline: {
+    fill: "rgb(156 163 175 / 0.3)", stroke: "rgb(17 24 39 / 0.1)"
+  }
+}, { display: "block", fill: "rgba(156, 163, 175, 0.3)",
+     stroke: "rgba(17, 24, 39, 0.1)" }, "");
+const plain = el("div", [], { class: "plain" },
+  { display: "block", fill: "rgb(0, 0, 0)" }, "Copy");
+const root = el("div", [svg, plain], { id: "root" }, { display: "block" }, "");
+global.document = {
+  querySelector: () => root, querySelectorAll: () => [], styleSheets: [],
+  body: { children: [root] },
+};
+"""
+    harness = tmp_path / "harness.js"
+    harness.write_text(stub + "\nconsole.log(" + iife + ");\n", encoding="utf-8")
+    proc = subprocess.run(
+        ["node", str(harness)], capture_output=True, text=True, timeout=20,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    tree = json.loads(proc.stdout.strip())
+    svg_node = _find(tree, "oversized-pattern")
+    plain_node = _find(tree, "plain")
+    assert svg_node is not None and plain_node is not None
+    assert svg_node["styles"]["fill"] == "rgba(156, 163, 175, 0.3)"
+    assert svg_node["styles"]["stroke"] == "rgba(17, 24, 39, 0.1)"
+    assert "fill" not in (plain_node.get("styles") or {})

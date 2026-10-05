@@ -20,9 +20,9 @@ from typing import Any
 from ui_clone.hooks import default_done
 from ui_clone.hooks._default import (
     _flag_value,
-    _module_args,
     _shell_tokens,
     extract_tool_command,
+    fast_invocation_args,
     find_project_root,
     mark_ref_session,
     session_id_from_payload,
@@ -33,7 +33,7 @@ from ui_clone.hooks._default import (
 def _owns_clone_completion(cmd: str) -> bool:
     """Capture/decode recon is terminal evidence, not an unfinished clone."""
     tokens = _shell_tokens(cmd)
-    fast_args = _module_args(tokens, "ui_clone.fast") if tokens else None
+    fast_args = fast_invocation_args(tokens) if tokens else None
     if not fast_args:
         return False
     if fast_args[0] == "qa":

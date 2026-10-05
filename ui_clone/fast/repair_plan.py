@@ -15,6 +15,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ui_clone.fast.qa import failed_reference_calibration, slice_measurement_status
+from ui_clone.fast.recon import validate_component
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VISUAL_DEBUG_SCRIPTS = REPO_ROOT / "skills" / "visual-debug" / "scripts"
 
@@ -29,6 +32,75 @@ def _load_json(path: Path) -> dict[str, Any] | None:
     except (OSError, json.JSONDecodeError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def _check_diagnosis(
+    name: str, width: str, *, ref_url: str, impl_url: str, session: str, ref_dir: Path
+) -> str | None:
+    """Smallest visual-debug command that re-measures one failing QA check."""
+    sess = _q(f"{session}-diag-{name}-{width}")
+    if name == "typography-parity":
+        script, args = "typography-parity-check.sh", f"{sess} {_q(ref_url)} {_q(impl_url)} {_q(ref_dir)}"
+    elif name == "runtime-image-validity":
+        script, args = "runtime-image-validity-check.sh", f"{sess} {_q(impl_url)} {_q(width)}"
+    elif name == "keyframes-diff":
+        script, args = "keyframes-diff.sh", f"{sess} {_q(ref_url)} {_q(impl_url)}"
+    elif name == "reveal-trigger":
+        script, args = "reveal-trigger-check.sh", f"{sess} {_q(impl_url)} {_q(width)}"
+    elif name == "transition-fires":
+        script, args = "transition-compare.sh", f"{_q(ref_url)} {_q(impl_url)} {sess}"
+    else:
+        return None
+    return f"bash {_q(VISUAL_DEBUG_SCRIPTS / script)} {args}"
+
+
+def _failed_width_rows(
+    report: dict[str, Any],
+    *,
+    width: str,
+    qa_path: Path,
+    ref_url: str,
+    impl_url: str,
+    session: str,
+    ref_root: Path,
+    rerun: str,
+) -> list[dict[str, Any]]:
+    """Route failing page checks and section-height rows of one width report."""
+    issues: list[dict[str, Any]] = []
+    for check in report.get("checks", []):
+        if not isinstance(check, dict) or check.get("pass") is not False:
+            continue
+        name = str(check.get("name") or "unknown")
+        issue: dict[str, Any] = {
+            "kind": "check",
+            "target": f"{name}@{width}",
+            "detail": str(check.get("detail") or f"{name} failed"),
+            "evidence": str(qa_path),
+            "rerunCommand": rerun,
+        }
+        command = _check_diagnosis(
+            name, width, ref_url=ref_url, impl_url=impl_url, session=session, ref_dir=ref_root
+        )
+        if command:
+            issue["diagnosisCommand"] = command
+        issues.append(issue)
+    for section in report.get("sections", []):
+        if not isinstance(section, dict) or section.get("status") in ("pass", "skip", "missing"):
+            continue
+        issues.append(
+            {
+                "kind": "section",
+                "target": f"{section.get('slug') or section.get('selector') or 'section'}@{width}",
+                "detail": str(section.get("reason") or f"section status {section.get('status')}"),
+                "evidence": str(qa_path),
+                "rerunCommand": rerun,
+                "diagnosisCommand": (
+                    f"bash {_q(VISUAL_DEBUG_SCRIPTS / 'section-compare.sh')} {_q(ref_url)} {_q(impl_url)} "
+                    f"{_q(session + '-diag-section-' + width)}"
+                ),
+            }
+        )
+    return issues
 
 
 def _failed_fast_qa(
@@ -53,6 +125,11 @@ def _failed_fast_qa(
                     "target": str(check.get("name") or "unknown"),
                     "detail": str(check.get("detail") or "health check failed"),
                     "evidence": str(qa_path),
+                    "rerunCommand": (
+                        f"python -m ui_clone.fast qa {_q(ref_url)} {_q(impl_url)} "
+                        f"{_q(component)} {_q(session + '-repair-health')} --ref-root {_q(ref_root)}"
+                        + (f" --impl-root {_q(impl_root)}" if impl_root is not None else "")
+                    ),
                 }
             )
 
@@ -66,8 +143,14 @@ def _failed_fast_qa(
             for row in report.get("slices", [])
             if isinstance(row, dict) and row.get("pass") is False
         ]
+        unstable_slices = [
+            row for row in failed_slices if slice_measurement_status(row) == "unmeasurable"
+        ]
+        measurable_slices = [
+            row for row in failed_slices if slice_measurement_status(row) == "measured"
+        ]
         worst = max(
-            failed_slices,
+            measurable_slices,
             key=lambda row: float(row.get("diffFraction") or 0.0),
             default=None,
         )
@@ -78,12 +161,33 @@ def _failed_fast_qa(
         )
         if impl_root is not None:
             rerun += f" --impl-root {_q(impl_root)}"
+        if unstable_slices:
+            offsets = [row.get("offset") for row in unstable_slices]
+            issues.append(
+                {
+                    "kind": "static-reference-unmeasurable",
+                    "target": str(width),
+                    "measurementStatus": "unmeasurable",
+                    "detail": f"reference self-calibration failed at offsets {offsets}; recapture or rerun focused QA before attribution",
+                    "evidence": str(qa_path),
+                    "referenceCalibration": [
+                        failed_reference_calibration(row)
+                        for row in unstable_slices
+                    ],
+                    "rerunCommand": rerun,
+                }
+            )
+        if not measurable_slices and unstable_slices and report.get("heightPass") is not False \
+                and not any(check.get("pass") is False for check in report.get("checks", []) if isinstance(check, dict)) \
+                and not any(section.get("status") not in ("pass", "skip", "missing")
+                            for section in report.get("sections", []) if isinstance(section, dict)):
+            continue
         issue: dict[str, Any] = {
             "kind": "static-width",
             "target": str(width),
             "detail": (
                 f"document heights ref={report.get('docHeightRef')} impl={report.get('docHeightImpl')}; "
-                f"{len(failed_slices)} failing slice(s)"
+                f"{len(measurable_slices)} measurable failing slice(s)"
             ),
             "evidence": str(qa_path),
             "rerunCommand": rerun,
@@ -98,6 +202,18 @@ def _failed_fast_qa(
                 f"{_q(session + '-diag-' + str(width))} {_q(ref_url)} {_q(impl_url)} {_q(diff_path)}"
             )
         issues.append(issue)
+        issues.extend(
+            _failed_width_rows(
+                report,
+                width=str(width),
+                qa_path=qa_path,
+                ref_url=ref_url,
+                impl_url=impl_url,
+                session=session,
+                ref_root=ref_root / component,
+                rerun=rerun,
+            )
+        )
 
     for index, gpu in enumerate(qa.get("gpu", [])):
         if isinstance(gpu, dict) and gpu.get("verdict") == "fail":
@@ -134,10 +250,139 @@ def _failed_fast_qa(
 
 
 _CLICK_RESULT_RE = re.compile(
-    r"^(?P<icon>❌|⚠️)\s+(?P<target>.+?)\s+(?P<status>divergence|UNMEASURABLE)\b",
+    r"^(?P<icon>❌|⚠️)\s+(?P<target>.+?)\s+(?P<status>divergence|UNMEASURABLE)"
+    r"\s+\[(?:single|[0-9]+x[0-9]+)\]",
+    re.MULTILINE,
+)
+_CLICK_SETUP_RE = re.compile(
+    r"^⚠️\s+(?:UNMEASURABLE:|requested click target ids were not found:).*$",
     re.MULTILINE,
 )
 _TRAJECTORY_FAIL_RE = re.compile(r"^\|\s*([0-9]+)%\s*\|.*?❌", re.MULTILINE)
+_VIDEO_RESULT_RE = re.compile(
+    r"^❌\s+(?P<target>Splash / intro|Scroll-driven motion)\s+"
+    r"(?P<status>divergence|UNMEASURABLE|produced no measurement rows|did not converge)\b",
+    re.MULTILINE,
+)
+_HOVER_RESULT_RE = re.compile(
+    r"^(?:❌|⚠️)\s+(?P<target>.+?)\s+"
+    r"(?P<status>divergence(?:-after-retry|-after-clean-reference-self)?|"
+    r"unmeasurable(?:-after-retry)?)\s+\[(?P<viewport>single|[0-9]+x[0-9]+)\]",
+    re.MULTILINE,
+)
+_HOVER_DECLARED_GAP_RE = re.compile(
+    r"^INCOMPLETE: declared hover selector has no measured run, known-skip, or fallback verdict: (?P<selector>.+)$",
+    re.MULTILINE,
+)
+_MOTION_SETUP_RE = re.compile(
+    r"^(?:❌|⚠️)\s+(?:UNMEASURABLE:|motion evidence is|hover expected|"
+    r"fallback probe returned status|fallback session cleanup failed|presence-probe session cleanup failed)"
+    r".*$|^INCOMPLETE: (?:declared hover coverage snapshot is unavailable|"
+    r"no selected hover target was measured and fallback verified none;.*)$",
+    re.MULTILINE,
+)
+
+
+def _failed_supplemental_motion(
+    path: Path,
+    *,
+    hover: bool,
+    ref_url: str,
+    impl_url: str,
+    session: str,
+    ref_dir: Path,
+) -> list[dict[str, Any]]:
+    """Read final wrapper verdicts, not provisional frame rows or archived attempts."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    script = "hover-state-compare.sh" if hover else "video-motion-compare.sh"
+    kind = "hover" if hover else "video-motion"
+    rerun = (
+        f"bash {_q(VISUAL_DEBUG_SCRIPTS / script)} {_q(ref_url)} {_q(impl_url)} "
+        f"{_q(session + '-repair-' + kind)} {_q(ref_dir)}"
+    )
+    issues: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for match in (_HOVER_RESULT_RE if hover else _VIDEO_RESULT_RE).finditer(text):
+        target = match.group("target")
+        status = match.group("status")
+        viewport = match.group("viewport") if hover else "single"
+        key = (target, status, viewport)
+        if key in seen:
+            continue
+        seen.add(key)
+        unmeasurable = not status.startswith("divergence")
+        issue: dict[str, Any] = {
+            "kind": kind + ("-unmeasurable" if unmeasurable else ""),
+            "target": target,
+            "measurementStatus": "unmeasurable" if unmeasurable else "fail",
+            "detail": (
+                "motion capture was unmeasurable; rerun before judging fidelity"
+                if unmeasurable
+                else "measured motion divergence; diagnose before attributing a source defect"
+            ),
+            "evidence": str(path),
+            "rerunCommand": rerun,
+        }
+        if hover:
+            issue["viewport"] = viewport
+            target_dir = ref_dir / "transitions" / "hover-state"
+            if viewport != "single":
+                target_dir /= viewport
+                issue["rerunCommand"] = f"VIEWPORTS={_q(viewport)} {rerun}"
+            target_dir /= re.sub(r"[^A-Za-z0-9_-]", "_", target)
+        else:
+            mode = "splash" if target == "Splash / intro" else "scroll"
+            target_dir = ref_dir / "transitions" / "video-motion" / mode
+        if not unmeasurable:
+            issue["diffPath"] = str(target_dir / "diff-frames")
+        issues.append(issue)
+    if hover:
+        for selector in dict.fromkeys(match.group("selector") for match in _HOVER_DECLARED_GAP_RE.finditer(text)):
+            issues.append(
+                {
+                    "kind": "hover-unmeasurable",
+                    "target": selector,
+                    "measurementStatus": "unmeasurable",
+                    "detail": "declared hover selector has no measured, documented-skip, or fallback verdict",
+                    "evidence": str(path),
+                    "rerunCommand": rerun,
+                }
+            )
+    for detail in dict.fromkeys(_MOTION_SETUP_RE.findall(text)):
+        issues.append(
+            {
+                "kind": kind + "-unmeasurable",
+                "target": path.name,
+                "measurementStatus": "unmeasurable",
+                "detail": detail,
+                "evidence": str(path),
+                "rerunCommand": (
+                    f"python -m ui_clone.fast recon {_q(ref_url)} {_q(ref_dir.name)} "
+                    f"{_q(session + '-repair-recon')} --ref-root {_q(ref_dir.parent)}"
+                    if "motion evidence is" in detail
+                    else rerun
+                ),
+            }
+        )
+    if (
+        not hover
+        and "# video-motion-compare: COMPLETE" not in text.splitlines()
+        and not any(issue.get("measurementStatus") == "unmeasurable" for issue in issues)
+    ):
+        issues.append(
+            {
+                "kind": "video-motion-unmeasurable",
+                "target": path.name,
+                "measurementStatus": "unmeasurable",
+                "detail": "motion wrapper did not finish: completion sentinel is missing; partial verdicts are not acceptance evidence",
+                "evidence": str(path),
+                "rerunCommand": rerun,
+            }
+        )
+    return issues
 
 
 def _failed_clicks(
@@ -181,6 +426,20 @@ def _failed_clicks(
                 ),
             }
         )
+    for detail in dict.fromkeys(_CLICK_SETUP_RE.findall(text)):
+        issues.append(
+            {
+                "kind": "click-unmeasurable",
+                "target": path.name,
+                "measurementStatus": "unmeasurable",
+                "detail": detail,
+                "evidence": str(path),
+                "rerunCommand": (
+                    f"bash {_q(VISUAL_DEBUG_SCRIPTS / 'click-state-compare.sh')} "
+                    f"{_q(ref_url)} {_q(impl_url)} {_q(session + '-repair-click')} {_q(ref_dir)}"
+                ),
+            }
+        )
     return issues
 
 
@@ -200,15 +459,15 @@ def _failed_trajectory(
     for point in dict.fromkeys(_TRAJECTORY_FAIL_RE.findall(text)):
         diff_path = ref_dir / "transitions" / "trajectory" / "diff" / f"{point}.png"
         issue: dict[str, Any] = {
-                "kind": "scroll-trajectory",
-                "target": f"{point}%",
-                "detail": "scroll trajectory sample exceeded the AE ceiling",
-                "evidence": str(path),
-                "rerunCommand": (
-                    f"bash {_q(VISUAL_DEBUG_SCRIPTS / 'video-motion-compare.sh')} "
-                    f"{_q(ref_url)} {_q(impl_url)} {_q(session + '-repair-motion')} {_q(ref_dir)}"
-                ),
-            }
+            "kind": "scroll-trajectory",
+            "target": f"{point}%",
+            "detail": "scroll trajectory sample exceeded the AE ceiling",
+            "evidence": str(path),
+            "rerunCommand": (
+                f"bash {_q(VISUAL_DEBUG_SCRIPTS / 'video-motion-compare.sh')} "
+                f"{_q(ref_url)} {_q(impl_url)} {_q(session + '-repair-motion')} {_q(ref_dir)}"
+            ),
+        }
         if diff_path.is_file():
             issue["diffPath"] = str(diff_path)
             issue["diagnosisCommand"] = (
@@ -228,16 +487,28 @@ def build_repair_plan(
     ref_root: Path,
     impl_root: Path | None = None,
 ) -> dict[str, Any]:
+    validate_component(component)
     ref_dir = ref_root / component
     qa_path = ref_dir / "fast-qa.json"
     qa = _load_json(qa_path)
     issues: list[dict[str, Any]] = []
+    health_stopped = (
+        qa is not None
+        and qa.get("pass") is False
+        and isinstance(qa.get("health"), dict)
+        and qa["health"].get("pass") is False
+        and isinstance(qa["health"].get("checks"), list)
+        and any(
+            isinstance(check, dict) and check.get("pass") is False
+            for check in qa["health"]["checks"]
+        )
+    )
     qa_valid = (
         qa is not None
         and isinstance(qa.get("pass"), bool)
         and isinstance(qa.get("health"), dict)
         and isinstance(qa.get("widths"), dict)
-        and bool(qa.get("widths"))
+        and (bool(qa.get("widths")) or health_stopped)
         and isinstance(qa.get("gpu"), list)
     )
     if qa_valid and qa is not None:
@@ -287,6 +558,17 @@ def build_repair_plan(
             ref_dir=ref_dir,
         )
     )
+    for filename, hover in (("video-motion-result.txt", False), ("hover-state-result.txt", True)):
+        issues.extend(
+            _failed_supplemental_motion(
+                ref_dir / "transitions" / filename,
+                hover=hover,
+                ref_url=ref_url,
+                impl_url=impl_url,
+                session=session,
+                ref_dir=ref_dir,
+            )
+        )
     return {
         "schemaVersion": 2,
         "component": component,
@@ -319,14 +601,18 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
     ref_root = Path(args.ref_root)
-    plan = build_repair_plan(
-        args.ref_url,
-        args.impl_url,
-        args.component,
-        args.session,
-        ref_root=ref_root,
-        impl_root=Path(args.impl_root) if args.impl_root else None,
-    )
+    try:
+        plan = build_repair_plan(
+            args.ref_url,
+            args.impl_url,
+            args.component,
+            args.session,
+            ref_root=ref_root,
+            impl_root=Path(args.impl_root) if args.impl_root else None,
+        )
+    except ValueError as exc:
+        print(f"repair-plan: {exc}", file=sys.stderr)
+        return 2
     output = ref_root / args.component / "repair-plan.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

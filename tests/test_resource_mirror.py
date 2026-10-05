@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +14,59 @@ from typing import Any, ClassVar, cast
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_browser_collector_preserves_srcset_url_commas() -> None:
+    """Run the real browser-side collector without opening a browser session."""
+    if not shutil.which("node"):
+        pytest.skip("Node.js unavailable")
+    shell = (ROOT / "scripts" / "extract" / "resource-mirror.sh").read_text()
+    collector = shell.split("JS=$(cat <<'JS'\n", 1)[1].split("\nJS\n)", 1)[0]
+    setup = """
+const make = (tagName, attrs, currentSrc = '') => ({
+  tagName, currentSrc, src: '',
+  getAttribute: (name) => attrs[name] || ''
+});
+const elements = [
+  make('IMG', {
+    srcset: 'https://cdn.example/crop?rect=0,2,3000,1997&w=320 320w, ' +
+      'https://cdn.example/crop?rect=0,2,3000,1997&w=640 640w, ' +
+      '/ordinary.jpg 2x, /plain.jpg, /second.jpg 1x, ' +
+      '/uploads/Screenshot-at-6.55.55\u202fPM.jpg 1906w, /uploads/nbsp\u00a0name.jpg 300w'
+  }, 'https://cdn.example/current.jpg'),
+  make('SOURCE', {
+    srcset: 'data:image/svg+xml,%3Csvg%3E 1x, ' +
+      'https://cdn.example/current.jpg 2x, /source.jpg 3x'
+  })
+];
+globalThis.location = { href: 'https://site.example/' };
+globalThis.performance = { getEntriesByType: () => [] };
+globalThis.document = {
+  querySelectorAll: (selector) => selector.startsWith('img[src]') ? elements : []
+};
+"""
+    proc = subprocess.run(
+        ["node", "-e", setup + "\nconsole.log(" + collector + ");"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    resources = json.loads(proc.stdout)["resources"]
+    urls = {entry["url"] for entry in resources}
+    assert urls == {
+        "https://cdn.example/current.jpg",
+        "https://cdn.example/crop?rect=0,2,3000,1997&w=320",
+        "https://cdn.example/crop?rect=0,2,3000,1997&w=640",
+        "https://site.example/ordinary.jpg",
+        "https://site.example/plain.jpg",
+        "https://site.example/second.jpg",
+        "https://site.example/source.jpg",
+        "https://site.example/uploads/Screenshot-at-6.55.55%E2%80%AFPM.jpg",
+        "https://site.example/uploads/nbsp%C2%A0name.jpg",
+    }
+    assert len(resources) == len(urls)
 
 
 def _load_module() -> ModuleType:
@@ -27,12 +82,28 @@ def _load_module() -> ModuleType:
     return module
 
 
+def test_standalone_helper_loads_with_shell_python(tmp_path: Path) -> None:
+    """The shell wrapper uses the ambient Python, not the project venv."""
+    helper = ROOT / "scripts" / "extract" / "_resource_mirror.py"
+    proc = subprocess.run(
+        ["python3", str(helper), "--help"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "Mirror browser-observed resources" in proc.stdout
+
+
 class _ResourceHandler(BaseHTTPRequestHandler):
     routes: ClassVar[dict[str, tuple[str, bytes]]] = {
         "/assets/app.css": ("text/css", b":root { --brand: #00c73c; }"),
         "/img/hero": ("image/webp", b"RIFF-webp-bytes"),
         "/anim/data.json": ("application/json", b'{"v":"5.7.0","layers":[]}'),
         "/ignored/page": ("text/html", b"<html>not an asset</html>"),
+        "/models/climber.glb": ("model/gltf-binary", b"glTF\x02\x00\x00\x00"),
+        "/scene/scene.splinecode": ("application/octet-stream", b"\xd4\x72\x40\x95scene"),
     }
 
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
@@ -275,3 +346,54 @@ def test_guarded_connection_uses_the_validated_address(
     connection.connect()
 
     assert connected == [(resolved_ip, 80)]
+
+
+def test_fetch_initiated_3d_scene_assets_are_mirrorable() -> None:
+    mod = _load_module()
+    for url, ct in (
+        ("https://site.example/optimized_models/character.glb", ""),
+        ("https://site.example/models/scene.gltf", ""),
+        ("https://prod.spline.design/abc/scene.splinecode?v=2026", ""),
+        ("https://site.example/env/studio.hdr", ""),
+        ("https://site.example/tex/rock.ktx2", ""),
+        ("https://site.example/anim/hero.riv", ""),
+        ("https://site.example/models/blob", "model/gltf-binary"),
+    ):
+        assert mod.resource_kind(url, "fetch", ct) == "model", url
+        assert mod.is_mirrorable(url, "fetch", ct), url
+    # Non-asset fetches stay out of the mirror.
+    assert not mod.is_mirrorable("https://site.example/api/collect", "fetch", "")
+
+
+def test_mirror_resources_downloads_fetched_scene_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_module()
+    monkeypatch.setenv("UI_CLONE_RESOURCE_MIRROR_ALLOW_PRIVATE", "1")
+    server, base = _server_base_url()
+    try:
+        manifest = mod.mirror_resources(
+            {
+                "resources": [
+                    {"url": f"{base}/models/climber.glb", "initiatorType": "fetch"},
+                    {"url": f"{base}/scene/scene.splinecode?v=2", "initiatorType": "fetch"},
+                ]
+            },
+            tmp_path,
+            source_url=f"{base}/",
+            include_external=True,
+            max_resources=20,
+            max_bytes=1024 * 1024,
+            timeout=5,
+            captured_at="2026-10-04T00:00:00Z",
+        )
+    finally:
+        server.shutdown()
+
+    rows = {row["url"].split("/")[-1].split("?")[0]: row for row in manifest["resources"]}
+    assert rows["climber.glb"]["status"] == "downloaded"
+    assert rows["climber.glb"]["path"].endswith(".glb")
+    assert rows["scene.splinecode"]["status"] == "downloaded"
+    assert rows["scene.splinecode"]["path"].endswith(".splinecode")
+    for row in rows.values():
+        assert (tmp_path / row["path"]).is_file()

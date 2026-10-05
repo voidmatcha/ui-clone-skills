@@ -7,9 +7,9 @@ Usage::
 Deterministic, offline: no browser, no LLM. Reads the JSON/text artifacts a
 clone run has already written under ``<ref-dir>`` (``extracted.json``,
 ``transition-spec.json``, ``animation-runtime-dump.json``,
-``bundle-extraction.json``, ``bundle-map.json``, ``clonability-report.json``,
-``generation-plan.json``, ``pipeline-state.json``, ``preload-probe.json``,
-and verification outputs)
+``recon.json``, ``tokens-1440.json``, ``motion.json``,
+``motion-summary.json``, ``preload-probe.json``, and ``fast-qa.json``. Legacy
+extraction artifacts are consumed when present but are not required.
 and renders ``TEARDOWN.md`` (default path; override with ``--out``): a
 narrative explanation of every detected motion effect with its runtime
 parameters, so `decode` produces a reviewable deliverable instead of only
@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,6 +58,9 @@ _RUNTIME_ENGINE_KEYS = (
     "lenis",
     "scrollTrigger",
     "scrollLinkedStyles",
+    "scrollTimelines",
+    "transitions",
+    "waapi",
     "webAnimations",
 )
 
@@ -96,24 +100,66 @@ def classify_effect(*, has_spec: bool, has_runtime: bool) -> str:
     return INFERRED
 
 
-def _runtime_blob(runtime_dump: Any) -> str:
-    """Cheap substring-searchable text blob of the runtime dump."""
-    if not runtime_dump:
-        return ""
-    try:
-        return json.dumps(runtime_dump, ensure_ascii=False)
-    except (TypeError, ValueError):
-        return ""
+_RUNTIME_TARGET_KEY_HINTS = ("target", "selector", "element", "trigger", "node")
+
+_HTML_TAG_NAMES = frozenset(
+    "a article aside body button div footer form h1 h2 h3 h4 h5 h6 header html img input li main nav "
+    "p picture section span svg ul ol video canvas label table tr td th".split()
+)
+
+
+def _runtime_target_strings(runtime_dump: Any) -> list[str]:
+    """Walk the dump and collect string values stored under target/selector-like keys.
+
+    Matching only these fields (never keys or unrelated values) keeps a generic
+    key such as ``sections`` from corroborating an unrelated transition.
+    """
+    found: list[str] = []
+
+    def collect(value: Any) -> None:
+        if isinstance(value, str):
+            found.append(value)
+        elif isinstance(value, list | tuple):
+            for item in value:
+                collect(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+
+    def walk(node: Any, depth: int = 0) -> None:
+        if depth > 12:
+            return
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if isinstance(key, str) and any(hint in key.lower() for hint in _RUNTIME_TARGET_KEY_HINTS):
+                    collect(value)
+                else:
+                    walk(value, depth + 1)
+        elif isinstance(node, list | tuple):
+            for item in node:
+                walk(item, depth + 1)
+
+    walk(runtime_dump)
+    return found
 
 
 def _selector_tokens(selector: str | None) -> list[str]:
-    """Pull class/id-ish tokens (len >= 3) out of a CSS selector string."""
-    if not selector:
+    """Class/id tokens (len >= 3) of a CSS selector; bare tag names never count."""
+    if not isinstance(selector, str) or not selector:
         return []
-    cleaned = selector.replace(".", " ").replace("#", " ").replace(":", " ")
-    for ch in ",>~+[]()":
-        cleaned = cleaned.replace(ch, " ")
-    return [tok for tok in cleaned.split() if len(tok) >= 3]
+    tokens = [m.group(1) for m in re.finditer(r"[.#]([A-Za-z_][\w-]*)", selector)]
+    if not tokens:
+        # No class or id: fall back to non-tag bare words (custom elements, names).
+        cleaned = re.sub(r"[,>~+\[\]()]", " ", selector)
+        tokens = [
+            tok for tok in cleaned.split()
+            if ":" not in tok and tok.lower() not in _HTML_TAG_NAMES
+        ]
+    return [tok for tok in tokens if len(tok) >= 3]
+
+
+def _token_in_text(token: str, text: str) -> bool:
+    return re.search(rf"(?<![\w-]){re.escape(token)}(?![\w-])", text) is not None
 
 
 def transition_has_runtime_signal(transition: dict[str, Any], runtime_dump: Any) -> bool:
@@ -129,12 +175,14 @@ def transition_has_runtime_signal(transition: dict[str, Any], runtime_dump: Any)
     # runtime observation of the effect firing.
     if isinstance(reference_frames, list) and len(reference_frames) >= 2:
         return True
-    blob = _runtime_blob(runtime_dump)
-    if not blob:
+    if not runtime_dump:
+        return False
+    runtime_targets = _runtime_target_strings(runtime_dump)
+    if not runtime_targets:
         return False
     for field_name in ("target", "affectedTarget"):
         for token in _selector_tokens(transition.get(field_name)):
-            if token in blob:
+            if any(_token_in_text(token, text) for text in runtime_targets):
                 return True
     return False
 
@@ -178,6 +226,7 @@ def build_motion_inventory(
     runtime_dump: Any,
     bundle_extraction: Any,
     preload_probe: Any = None,
+    runtime_source: str = "animation-runtime-dump.json",
 ) -> list[MotionRow]:
     rows: list[MotionRow] = []
     spec_ids_seen: set[str] = set()
@@ -204,10 +253,12 @@ def build_motion_inventory(
                 )
             )
 
-    # Runtime-only rows: engines that fired at runtime with no matching
-    # transition-spec entry at all (has_spec=False -> OBSERVED, never
-    # CONFIRMED/INFERRED by definition of classify_effect).
-    if isinstance(runtime_dump, dict) and not spec_ids_seen:
+    # Runtime-only rows: keep current motion evidence independent from any
+    # compatibility transition spec. Legacy runtime dumps remain summarized
+    # only when no spec entries exist.
+    if isinstance(runtime_dump, dict) and (
+        not spec_ids_seen or runtime_source == "motion.json"
+    ):
         for key in _RUNTIME_ENGINE_KEYS:
             value = runtime_dump.get(key)
             if not value:
@@ -217,10 +268,10 @@ def build_motion_inventory(
                 MotionRow(
                     effect=f"{key} (runtime-only, no spec entry)",
                     trigger="runtime-detected",
-                    target="(see animation-runtime-dump.json)",
+                    target=f"(see {runtime_source})",
                     params=f"raw entries present under '{key}'",
                     tag=tag,
-                    source=f"animation-runtime-dump.json#{key}",
+                    source=f"{runtime_source}#{key}",
                 )
             )
 
@@ -323,7 +374,14 @@ def _table(headers: list[str], rows: list[list[str]], *, max_rows: int = _MAX_TA
     return lines
 
 
-def _summary_section(ref_dir: Path, extracted: Any, head: Any, pipeline_state: Any) -> list[str]:
+def _summary_section(
+    ref_dir: Path,
+    extracted: Any,
+    head: Any,
+    pipeline_state: Any,
+    recon: Any,
+    motion_summary: Any,
+) -> list[str]:
     lines = ["## Summary", ""]
     url = "unknown"
     title = "unknown"
@@ -335,17 +393,31 @@ def _summary_section(ref_dir: Path, extracted: Any, head: Any, pipeline_state: A
     if url == "unknown" and isinstance(head, dict):
         url = head.get("url", url)
         title = head.get("title", title)
+    if url == "unknown" and isinstance(recon, dict):
+        url = recon.get("url", url)
+        title = recon.get("title", title)
     lines.append(f"- URL: `{url}`")
     lines.append(f"- Title: {title}")
 
     sections = extracted.get("sections") if isinstance(extracted, dict) else None
+    if not isinstance(sections, list) and isinstance(recon, dict):
+        sections = recon.get("sections")
     n_sections = len(sections) if isinstance(sections, list) else "unknown"
     transitions = extracted.get("transitions") if isinstance(extracted, dict) else None
-    n_transitions = len(transitions) if isinstance(transitions, list) else "unknown"
+    n_transitions: int | str = len(transitions) if isinstance(transitions, list) else "unknown"
+    if isinstance(motion_summary, dict):
+        counts = motion_summary.get("counts")
+        if isinstance(counts, dict) and isinstance(counts.get("transitions"), int):
+            n_transitions = counts["transitions"]
     lines.append(f"- Sections detected: {n_sections}")
     lines.append(f"- Transitions detected: {n_transitions}")
 
-    if isinstance(pipeline_state, dict):
+    if isinstance(recon, dict):
+        steps = recon.get("steps") or []
+        passed = [str(row.get("step")) for row in steps if isinstance(row, dict) and row.get("ok")]
+        lines.append(f"- Recon steps passed: {', '.join(passed) if passed else '(none)'}")
+        lines.append(f"- Recon status: {recon.get('captureStatus', 'unknown')}")
+    elif isinstance(pipeline_state, dict):
         completed = pipeline_state.get("completed_steps") or []
         current = pipeline_state.get("current_gate", "unknown")
         lines.append(f"- Pipeline gates passed: {', '.join(completed) if completed else '(none)'}")
@@ -356,8 +428,33 @@ def _summary_section(ref_dir: Path, extracted: Any, head: Any, pipeline_state: A
     return lines
 
 
-def _clonability_section(clonability: Any) -> list[str]:
-    lines = ["## Clonability risks", ""]
+def _clonability_section(clonability: Any, recon: Any) -> list[str]:
+    lines = ["## Reconstruction risks", ""]
+    if isinstance(recon, dict):
+        rows: list[list[str]] = []
+        gpu = recon.get("gpuSurfaces")
+        clipped = recon.get("clippedContent")
+        variants = recon.get("referenceVariants")
+        failed = [
+            row for row in (recon.get("steps") or [])
+            if isinstance(row, dict) and not row.get("ok")
+        ]
+        if isinstance(gpu, list) and gpu:
+            rows.append(["review", f"{len(gpu)} GPU surface(s)", "Rebuild on the GPU track and verify live contexts."])
+        if isinstance(clipped, list) and clipped:
+            rows.append(["review", f"{len(clipped)} clipped-content finding(s)", "Preserve clip bounds; hide only sections with verified ancestor evidence."])
+        if isinstance(variants, dict) and int(variants.get("distinct") or 0) > 1:
+            rows.append(["review", "Reference varies by load", "Align a recorded variant before visual comparison."])
+        if failed:
+            rows.append(["blocker", f"{len(failed)} failed recon step(s)", "Repair or report each failed evidence row."])
+        if rows:
+            lines.extend(_table(["Severity", "Risk", "Mitigation"], rows))
+        else:
+            lines.append("- No reconstruction risks recorded by recon.")
+        lines.append("")
+        lines.append("_Source: recon.json_")
+        lines.append("")
+        return lines
     if not isinstance(clonability, dict):
         lines.append("_unknown — clonability-report.json not found/readable._")
         lines.append("")
@@ -389,11 +486,15 @@ def _clonability_section(clonability: Any) -> list[str]:
     return lines
 
 
-def _structure_section(extracted: Any) -> list[str]:
+def _structure_section(extracted: Any, recon: Any) -> list[str]:
     lines = ["## Page structure", ""]
-    sections = extracted.get("sections") if isinstance(extracted, dict) else None
+    sections = recon.get("sections") if isinstance(recon, dict) else None
+    source = "recon.json#sections"
+    if not isinstance(sections, list):
+        sections = extracted.get("sections") if isinstance(extracted, dict) else None
+        source = "extracted.json#sections"
     if not isinstance(sections, list) or not sections:
-        lines.append("_unknown — extracted.json has no sections[]._")
+        lines.append("_unknown — neither recon.json nor extracted.json has sections[]._")
         lines.append("")
         return lines
     rows = []
@@ -405,19 +506,19 @@ def _structure_section(extracted: Any) -> list[str]:
             [
                 section.get("index", "?"),
                 section.get("tag", "?"),
-                section.get("className") or section.get("id") or "(none)",
+                section.get("selector") or section.get("className") or section.get("id") or "(none)",
                 section.get("childCount", "?"),
                 preview,
             ]
         )
     lines.extend(_table(["#", "Tag", "Class/ID", "Children", "Text preview"], rows))
     lines.append("")
-    lines.append("_Source: extracted.json#sections_")
+    lines.append(f"_Source: {source}_")
     lines.append("")
     return lines
 
 
-def _typography_section(extracted: Any, generation_plan: Any) -> list[str]:
+def _typography_section(extracted: Any, generation_plan: Any, tokens_1440: Any) -> list[str]:
     lines = ["## Typography & tokens", ""]
     fonts = extracted.get("fonts") if isinstance(extracted, dict) else None
     families: list[str] = []
@@ -432,6 +533,10 @@ def _typography_section(extracted: Any, generation_plan: Any) -> list[str]:
                 if fam and fam not in seen:
                     seen.add(fam)
                     families.append(fam)
+    if not families and isinstance(tokens_1440, dict):
+        token_fonts = tokens_1440.get("fonts")
+        if isinstance(token_fonts, list):
+            families = [str(row.get("value")) for row in token_fonts if isinstance(row, dict) and row.get("value")]
     if families:
         shown = families[:20]
         lines.append(f"- Font families ({len(families)}): " + ", ".join(shown))
@@ -441,16 +546,27 @@ def _typography_section(extracted: Any, generation_plan: Any) -> list[str]:
         lines.append("- Font families: unknown (extracted.json#fonts not found/readable)")
 
     tokens = generation_plan.get("tokens") if isinstance(generation_plan, dict) else None
+    token_source = "generation-plan.json#tokens"
+    if not isinstance(tokens, dict) and isinstance(tokens_1440, dict):
+        tokens = {
+            key: tokens_1440.get(key)
+            for key in ("colors", "spacing", "radii", "typeScale")
+            if tokens_1440.get(key)
+        }
+        token_source = "tokens-1440.json"
     if isinstance(tokens, dict) and tokens:
         for group in sorted(tokens.keys()):
             values = tokens.get(group)
             if isinstance(values, dict) and values:
                 pairs = ", ".join(f"{k}={v}" for k, v in list(values.items())[:8])
                 lines.append(f"- {group}: {pairs}")
+            elif isinstance(values, list) and values:
+                pairs = ", ".join(str(v.get("value", v)) for v in values[:8] if isinstance(v, dict))
+                lines.append(f"- {group}: {pairs}")
     else:
         lines.append("- Design tokens: unknown (generation-plan.json#tokens not found/readable)")
     lines.append("")
-    lines.append("_Source: extracted.json#fonts, generation-plan.json#tokens_")
+    lines.append(f"_Source: extracted.json#fonts or tokens-1440.json#fonts, {token_source}_")
     lines.append("")
     return lines
 
@@ -458,8 +574,7 @@ def _typography_section(extracted: Any, generation_plan: Any) -> list[str]:
 def _motion_section(rows: list[MotionRow]) -> list[str]:
     lines = ["## Motion inventory", ""]
     if not rows:
-        lines.append("_unknown — no transition-spec.json, animation-runtime-dump.json, or "
-                      "bundle-extraction.json data was readable._")
+        lines.append("_unknown — no current motion.json or compatible legacy motion evidence was readable._")
         lines.append("")
         return lines
     n_confirmed = sum(1 for r in rows if r.tag == CONFIRMED)
@@ -478,6 +593,29 @@ def _motion_section(rows: list[MotionRow]) -> list[str]:
 
 def _verification_section(ref_dir: Path) -> list[str]:
     lines = ["## Verification status", ""]
+    fast_qa = load_json(ref_dir, "fast-qa.json")
+    if isinstance(fast_qa, dict):
+        scope = fast_qa.get("scope")
+        acceptance_eligible = (
+            isinstance(scope, dict)
+            and scope.get("mode") == "final"
+            and scope.get("acceptanceEligible") is True
+        )
+        if acceptance_eligible:
+            status = "PASS" if fast_qa.get("pass") is True else "FAIL"
+            lines.append(f"- Final Fast QA: {status} (fast-qa.json)")
+        else:
+            lines.append("- Final Fast QA: INCOMPLETE (fast-qa.json is iteration or unscoped evidence)")
+        widths = fast_qa.get("widths")
+        if isinstance(widths, dict):
+            passed = sum(1 for row in widths.values() if isinstance(row, dict) and row.get("pass"))
+            lines.append(f"- Widths passed: {passed}/{len(widths)}")
+        gpu = fast_qa.get("gpu")
+        if isinstance(gpu, list):
+            passed_gpu = sum(1 for row in gpu if isinstance(row, dict) and row.get("verdict") in ("pass", "skip"))
+            lines.append(f"- GPU rows passed/skipped: {passed_gpu}/{len(gpu)}")
+        lines.append("")
+        return lines
     result_txt = load_text(ref_dir, "sections/result.txt")
     if result_txt:
         tail_line = next(
@@ -512,6 +650,7 @@ def _gaps_section(
     artifacts: dict[str, Any],
     pipeline_state: Any,
     clonability: Any,
+    recon: Any,
 ) -> list[str]:
     lines = ["## Gaps", ""]
     missing = [name for name, value in artifacts.items() if value is None]
@@ -522,7 +661,14 @@ def _gaps_section(
     else:
         lines.append("- No expected artifacts missing.")
 
-    if isinstance(pipeline_state, dict):
+    if isinstance(recon, dict):
+        failed = [
+            row for row in (recon.get("steps") or [])
+            if isinstance(row, dict) and not row.get("ok")
+        ]
+        for row in failed:
+            lines.append(f"- Recon step `{row.get('step', 'unknown')}` failed: {row.get('error', 'no detail')}")
+    elif isinstance(pipeline_state, dict):
         current_gate = pipeline_state.get("current_gate")
         if current_gate and current_gate != "done":
             lines.append(f"- Pipeline not complete: current gate is `{current_gate}`.")
@@ -543,6 +689,12 @@ def _gaps_section(
 
 
 def generate_report(ref_dir: Path) -> str:
+    recon = load_json(ref_dir, "recon.json")
+    tokens_1440 = load_json(ref_dir, "tokens-1440.json")
+    motion = load_json(ref_dir, "motion.json")
+    motion_summary = load_json(ref_dir, "motion-summary.json")
+    load_lifecycle = load_json(ref_dir, "load-lifecycle.json")
+    fast_qa = load_json(ref_dir, "fast-qa.json")
     extracted = load_json(ref_dir, "extracted.json")
     head = load_json(ref_dir, "head.json")
     transition_spec = load_json(ref_dir, "transition-spec.json")
@@ -554,20 +706,39 @@ def generate_report(ref_dir: Path) -> str:
     pipeline_state = load_json(ref_dir, "pipeline-state.json")
     preload_probe = load_json(ref_dir, "preload-probe.json")
 
-    artifacts = {
-        "extracted.json": extracted,
-        "head.json": head,
-        "transition-spec.json": transition_spec,
-        "animation-runtime-dump.json": runtime_dump,
-        "bundle-extraction.json": bundle_extraction,
-        "bundle-map.json": bundle_map,
-        "clonability-report.json": clonability,
-        "generation-plan.json": generation_plan,
-        "pipeline-state.json": pipeline_state,
-        "preload-probe.json": preload_probe,
-    }
+    if isinstance(recon, dict):
+        artifacts = {
+            "recon.json": recon,
+            "tokens-1440.json": tokens_1440,
+            "motion.json": motion,
+            "motion-summary.json": motion_summary,
+        }
+        if recon.get("intent") == "clone":
+            artifacts["fast-qa.json"] = fast_qa
+    else:
+        artifacts = {
+            "extracted.json": extracted,
+            "head.json": head,
+            "transition-spec.json": transition_spec,
+            "animation-runtime-dump.json": runtime_dump,
+            "bundle-extraction.json": bundle_extraction,
+            "bundle-map.json": bundle_map,
+            "clonability-report.json": clonability,
+            "generation-plan.json": generation_plan,
+            "pipeline-state.json": pipeline_state,
+            "preload-probe.json": preload_probe,
+        }
 
-    motion_rows = build_motion_inventory(transition_spec, runtime_dump, bundle_extraction, preload_probe)
+    use_current_motion = isinstance(recon, dict) and motion is not None
+    active_runtime = motion if use_current_motion else runtime_dump
+    runtime_source = "motion.json" if use_current_motion else "animation-runtime-dump.json"
+    motion_rows = build_motion_inventory(
+        transition_spec,
+        active_runtime,
+        bundle_extraction,
+        preload_probe,
+        runtime_source=runtime_source,
+    )
 
     lines: list[str] = [f"# Teardown — {ref_dir.name}", ""]
     lines.append(
@@ -575,13 +746,27 @@ def generate_report(ref_dir: Path) -> str:
         "already on disk. No browser or LLM call was made to produce this file."
     )
     lines.append("")
-    lines.extend(_summary_section(ref_dir, extracted, head, pipeline_state))
-    lines.extend(_clonability_section(clonability))
-    lines.extend(_structure_section(extracted))
-    lines.extend(_typography_section(extracted, generation_plan))
+    lines.extend(_summary_section(ref_dir, extracted, head, pipeline_state, recon, motion_summary))
+    lines.extend(_clonability_section(clonability, recon))
+    lines.extend(_structure_section(extracted, recon))
+    if isinstance(load_lifecycle, dict) and isinstance(load_lifecycle.get("overlays"), list):
+        transient = [row for row in load_lifecycle["overlays"]
+                     if isinstance(row, dict) and row.get("exitMs") is not None]
+        lines.extend(["## Initial-load overlays", ""])
+        if transient:
+            lines.extend(_table(
+                ["Target", "First seen (ms)", "Exit (ms)", "Tag", "Source"],
+                [[str(row.get("selector", "unknown")), str(row.get("firstSeenMs")), str(row.get("exitMs")),
+                  OBSERVED, "load-lifecycle.json"] for row in transient],
+            ))
+            lines.append("Rebuild these disappearing states separately from settled markup; verify appearance, motion, exit, and page readiness.")
+        else:
+            lines.append("No disappearing full-viewport overlay was sampled; this bounded probe does not rule out other initial-load motion.")
+        lines.append("")
+    lines.extend(_typography_section(extracted, generation_plan, tokens_1440))
     lines.extend(_motion_section(motion_rows))
     lines.extend(_verification_section(ref_dir))
-    lines.extend(_gaps_section(ref_dir, artifacts, pipeline_state, clonability))
+    lines.extend(_gaps_section(ref_dir, artifacts, pipeline_state, clonability, recon))
     if bundle_map is not None and isinstance(bundle_map, dict):
         chunks = bundle_map.get("chunks")
         n_chunks = len(chunks) if isinstance(chunks, list) else 0

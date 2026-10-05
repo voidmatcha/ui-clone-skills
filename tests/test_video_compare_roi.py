@@ -3114,6 +3114,90 @@ def test_selector_video_actions_wire_target_roi() -> None:
     assert 'filter="$filter,$TARGET_ROI_IMPL_FILTER"' in script
 
 
+@pytest.mark.parametrize("action", ["click:.toggle", "hover:.toggle", "hover-and-out:.toggle"])
+@pytest.mark.parametrize(
+    "relation", ["ancestor", "descendant", "same", "sibling", "unrelated", "missing"]
+)
+def test_measurement_relation_allows_ancestors_only_for_click(action: str, relation: str) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required for the measurement relation fixture")
+    script = VIDEO_COMPARE.read_text(encoding="utf-8")
+    helper = (
+        "hover_state_snapshot_js() {"
+        + script.split("hover_state_snapshot_js() {", 1)[1].split(
+            "\n}\n\nhover_timing_probe_js", 1
+        )[0]
+        + "\n}\n"
+    )
+    emitted = subprocess.run(
+        ["bash", "-c", helper + "hover_state_snapshot_js"],
+        env={**os.environ, "ACTION": action},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    ).stdout
+    fixture = """
+    const element = (parent = null) => ({parent, contains(candidate) {
+      for (let current = candidate; current; current = current.parent) {
+        if (current === this) return true;
+      }
+      return false;
+    }});
+    const body = element();
+    const actionEl = element(body);
+    const fixtures = {
+      ancestor: body, descendant: element(actionEl), same: actionEl,
+      sibling: element(body), unrelated: element(), missing: null,
+    };
+    """
+    result = subprocess.run(
+        [
+            node,
+            "-e",
+            "(() => {\n"
+            + emitted
+            + fixture
+            + f"console.log(JSON.stringify(measurementRelated(actionEl, fixtures[{json.dumps(relation)}])));"
+            + "\n})()",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    expected = relation in {"same", "descendant"} or (
+        relation == "ancestor" and action.startswith("click:")
+    )
+    assert json.loads(result.stdout) is expected
+
+
+def test_click_ancestor_relation_is_shared_by_capture_restore_and_receipts() -> None:
+    script = VIDEO_COMPARE.read_text(encoding="utf-8")
+    capture = script.split("capture_target_roi() {", 1)[1].split(
+        "\n}\n\ntarget_center_from_rect", 1
+    )[0]
+    restore = script.split("restore_visible_target_rect() {", 1)[1].split(
+        "\n}\n\nhover_visible_target", 1
+    )[0]
+    hover = script.split("hover_visible_target() {", 1)[1].split(
+        "\n}\n\nprepare_target_roi_filters", 1
+    )[0]
+    assert "measurementRelated(actionEl, candidate)" in capture
+    assert "!measurementRelated(el, measurementEl)" in restore
+    assert "measurementRelated(el, candidate)" in restore
+    assert hover.count("measurementRelated(actionEl, indexed)") == 2
+    assert hover.count("measurementRelated(actionEl, candidate)") == 2
+    click = script.split('elif [[ "$action" == click:* ]]', 1)[1].split(
+        'elif [[ "$action" == hover:* ]]', 1
+    )[0]
+    assert (
+        'restore_visible_target_rect "$session" "$selector" "$TARGET_MEASURE_SELECTOR" "$target_rect"'
+        in click
+    )
+
+
 def test_selector_roi_resolves_and_drives_the_same_visible_match() -> None:
     script = VIDEO_COMPARE.read_text(encoding="utf-8")
     capture = script.split("capture_target_roi() {", 1)[1].split(
@@ -3488,18 +3572,21 @@ def test_action_onset_uses_record_epoch_wall_clock_when_page_clock_is_absolute(
         """#!/usr/bin/env bash
 set -euo pipefail
 js="${*: -1}"
-if [[ "$js" == *"__uiCloneVmcRecordEpochWallMs"* ]]; then
-  printf '%s\n' '"2.500000"'
-else
-  printf '%s\n' '"23.500000"'
-fi
+node -e '
+const js = process.argv[1];
+const initializing = js.includes("return {performanceMs");
+global.window = {__uiCloneVmcRecordEpoch: 1000, __uiCloneVmcRecordEpochWallMs: 1000};
+global.performance = {now: () => initializing ? 1000 : 24500};
+Date.now = () => initializing ? 1000 : 3500;
+console.log(JSON.stringify({success: true, data: {result: eval(js)}}));
+' "$js"
 """,
         encoding="utf-8",
     )
     fake_agent_browser.chmod(0o755)
 
     script = VIDEO_COMPARE.read_text(encoding="utf-8")
-    start_epoch_start = script.index("start_record_epoch() {")
+    start_epoch_start = script.index("parse_record_timing_eval() {")
     start_epoch_end = script.index("\n}\n\ncapture_action_onset", start_epoch_start) + 3
     capture_onset_start = script.index("capture_action_onset() {")
     capture_onset_end = script.index("\n}\n\n# ── Time-coupled", capture_onset_start) + 3
@@ -3509,7 +3596,8 @@ fi
         + script[start_epoch_start:start_epoch_end]
         + "\n"
         + script[capture_onset_start:capture_onset_end]
-        + "\nstart_record_epoch test\ncapture_action_onset test \"$1\"\n",
+        + '\nstart_record_epoch test "$(dirname "$1")"\n'
+        + 'capture_action_onset test "$1"\n',
         encoding="utf-8",
     )
     onset = tmp_path / "action-onset-seconds.txt"
@@ -3686,6 +3774,7 @@ def test_delta_builder_uses_requested_blur_without_pipefail_sigpipe(
     harness.write_text(
         "#!/usr/bin/env bash\nset -euo pipefail\n"
         + script[start:end]
+        + '\nguard_materialization() { shift 3; [ "$#" -eq 0 ] || "$@"; }\n'
         + f'\nbuild_target_roi_delta_frames "{source}" "{delta}" "1.7" "1"\n',
         encoding="utf-8",
     )
@@ -3770,6 +3859,7 @@ def test_delta_builder_uses_requested_pre_action_baseline(
     harness.write_text(
         "#!/usr/bin/env bash\nset -euo pipefail\n"
         + script[start:end]
+        + '\nguard_materialization() { shift 3; [ "$#" -eq 0 ] || "$@"; }\n'
         + f'\nbuild_target_roi_delta_frames "{source}" "{delta}" "0" "3"\n',
         encoding="utf-8",
     )

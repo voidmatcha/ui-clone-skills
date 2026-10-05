@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "extract" / "extract-hover-css-rules.sh"
@@ -69,9 +73,16 @@ def test_extract_hover_css_rules_accepts_live_cssom_envelope(tmp_path: Path) -> 
             "result": {
                 "rules": [
                     {
+                        "selector": ".flatpickr:hover",
+                        "css": ".flatpickr:hover { opacity: .8; }",
+                        "activationVisible": False,
+                        "source": "live-cssom",
+                    },
+                    {
                         "selector": ".nav:hover",
                         "css": ".nav:hover { opacity: .8; }",
                         "declarations": "opacity: .8",
+                        "activationVisible": True,
                         "source": "live-cssom",
                     }
                 ]
@@ -102,6 +113,42 @@ def test_extract_hover_css_rules_accepts_live_cssom_envelope(tmp_path: Path) -> 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     payload = json.loads((ref / "hover-css-rules.json").read_text())
     assert payload["status"] == "pass"
-    assert payload["count"] == 1
+    assert payload["count"] == 2
     assert payload["rules"][0]["selector"] == ".nav:hover"
+    assert payload["rules"][1]["selector"] == ".flatpickr:hover"
     assert payload["derivedFrom"] == ["live-cssom"]
+
+
+def test_live_cssom_keeps_style_rules_with_empty_nested_css_rules() -> None:
+    if shutil.which("node") is None:
+        pytest.skip("node is required to execute the live CSSOM probe")
+    script = SCRIPT.read_text(encoding="utf-8")
+    match = re.search(r'LIVE_JS = r"""\n(.*?)\n"""', script, re.DOTALL)
+    assert match is not None
+    probe = match.group(1)
+    harness = """
+const style = {0: 'opacity', length: 1, getPropertyValue: () => '.8'};
+const document = {querySelectorAll: selector => selector === '.nav' ? [{getBoundingClientRect: () => ({width: 10, height: 10})}] : [], styleSheets: [{cssRules: [
+  {selectorText: '.nav:hover', cssText: '.nav:hover {opacity:.8}', style, cssRules: []},
+  {conditionText: '(min-width: 800px)', cssRules: [
+    {selectorText: '.card:hover', cssText: '.card:hover {opacity:.8}', style, cssRules: []}
+  ]}
+]}]};
+const location = {href: 'https://example.test/'};
+const getComputedStyle = () => ({display: 'block', visibility: 'visible'});
+"""
+    proc = subprocess.run(
+        ["node", "-e", harness + "\nprocess.stdout.write(JSON.stringify(" + probe + "));"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert [row["selector"] for row in payload["rules"]] == [
+        ".nav:hover",
+        ".card:hover",
+    ]
+    assert payload["rules"][1]["context"] == ["(min-width: 800px)"]
+    assert payload["rules"][0]["activationVisible"] is True
+    assert payload["rules"][1]["activationVisible"] is False

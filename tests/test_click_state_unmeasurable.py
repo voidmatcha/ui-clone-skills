@@ -26,21 +26,22 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills" / "visual-debug" / "scripts" / "click-state-compare.sh"
 
 
-def _write_stub_compare(project_root: Path, exit_code: int) -> None:
+def _write_stub_compare(project_root: Path, exit_code: int, *, consume_stdin: bool = False) -> None:
     verify_dir = project_root / "scripts" / "verify"
     verify_dir.mkdir(parents=True, exist_ok=True)
     stub = verify_dir / "video-transition-compare.sh"
     stub.write_text(
-        "#!/usr/bin/env bash\n"
-        f'echo "stub compare called: $*"\n'
-        f"exit {exit_code}\n",
+        '#!/usr/bin/env bash\n'
+        + ('IFS= read -r _ || true\n' if consume_stdin else '')
+        + f'echo "stub compare called: $*"\nexit {exit_code}\n',
         encoding="utf-8",
     )
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
 
 
 def _run(
-    tmp_path: Path, *, compare_exit_code: int, target_ids: str = "", two_targets: bool = False
+    tmp_path: Path, *, compare_exit_code: int, target_ids: str = "", two_targets: bool = False,
+    consume_stdin: bool = False,
 ) -> tuple[int, str]:
     ref_dir = tmp_path / "ref"
     ref_dir.mkdir()
@@ -57,7 +58,7 @@ def _run(
     (ref_dir / "regions.json").write_text(json.dumps(regions), encoding="utf-8")
 
     project_root = tmp_path / "project"
-    _write_stub_compare(project_root, compare_exit_code)
+    _write_stub_compare(project_root, compare_exit_code, consume_stdin=consume_stdin)
     env = {
         "PLUGIN_ROOT": str(project_root),
         "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
@@ -77,9 +78,7 @@ def _run(
         timeout=30,
         env=env,
     )
-    result_text = (ref_dir / "transitions" / "click-state-result.txt").read_text(
-        encoding="utf-8"
-    )
+    result_text = (ref_dir / "transitions" / "click-state-result.txt").read_text(encoding="utf-8")
     return proc.returncode, result_text
 
 
@@ -109,16 +108,411 @@ def test_real_divergence_is_still_reported_as_divergence(tmp_path: Path) -> None
 
 
 def test_target_filter_reruns_only_requested_click(tmp_path: Path) -> None:
-    code, result = _run(
-        tmp_path, compare_exit_code=1, target_ids="tab-2", two_targets=True
-    )
+    code, result = _run(tmp_path, compare_exit_code=1, target_ids="tab-2", two_targets=True)
     assert code == 1
     assert "tab-1 (" not in result
     assert "❌ tab-2 divergence" in result
     assert "1/1 click target-run(s) diverged" in result
 
 
+def test_child_consuming_stdin_does_not_skip_later_click_targets(tmp_path: Path) -> None:
+    code, result = _run(tmp_path, compare_exit_code=0, two_targets=True, consume_stdin=True)
+    assert code == 0
+    assert "tab-1 clean" in result
+    assert "tab-2 clean" in result
+    assert "all 2 click target-run(s)" in result
+
+
 def test_missing_requested_target_is_unmeasurable(tmp_path: Path) -> None:
     code, result = _run(tmp_path, compare_exit_code=0, target_ids="missing")
     assert code == 2
     assert "requested click target ids were not found: missing" in result
+
+
+def test_missing_discovery_is_not_a_clean_skip(tmp_path: Path) -> None:
+    ref_dir = tmp_path / "ref"
+    ref_dir.mkdir()
+    project_root = tmp_path / "project"
+    _write_stub_compare(project_root, 0)
+    proc = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "https://example.test",
+            "https://example.test",
+            "test-session",
+            str(ref_dir),
+        ],
+        env={
+            "PLUGIN_ROOT": str(project_root),
+            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 2
+    result = (ref_dir / "transitions/click-state-result.txt").read_text()
+    assert "UNMEASURABLE: click discovery produced no evidence" in result
+
+
+def test_malformed_regions_is_not_a_clean_skip(tmp_path: Path) -> None:
+    _run(tmp_path, compare_exit_code=0)
+    ref_dir = tmp_path / "ref"
+    (ref_dir / "regions.json").write_text("{broken")
+    proc = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "https://example.test",
+            "https://example.test",
+            "test-session",
+            str(ref_dir),
+        ],
+        env={
+            "PLUGIN_ROOT": str(tmp_path / "project"),
+            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 2
+    assert (
+        "malformed click evidence" in (ref_dir / "transitions/click-state-result.txt").read_text()
+    )
+
+
+def test_valid_empty_discovery_remains_a_clean_skip(tmp_path: Path) -> None:
+    _run(tmp_path, compare_exit_code=0)
+    ref_dir = tmp_path / "ref"
+    (ref_dir / "regions.json").write_text('{"regions": []}')
+    proc = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "https://example.test",
+            "https://example.test",
+            "test-session",
+            str(ref_dir),
+        ],
+        env={
+            "PLUGIN_ROOT": str(tmp_path / "project"),
+            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0
+    assert "nothing to compare" in (ref_dir / "transitions/click-state-result.txt").read_text()
+
+
+def test_declared_click_control_bypasses_discovery_sample_cap(tmp_path: Path) -> None:
+    _run(tmp_path, compare_exit_code=0)
+    ref_dir = tmp_path / "ref"
+    (ref_dir / "regions.json").write_text('{"regions": []}')
+    (ref_dir / "transition-spec.json").write_text(
+        json.dumps(
+            {
+                "transitions": [
+                    {"id": "custom-menu", "trigger": "click", "selector": ".custom-menu"}
+                ]
+            }
+        )
+    )
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), "https://example.test", "https://example.test", "session", str(ref_dir)],
+        env={
+            "PLUGIN_ROOT": str(tmp_path / "project"),
+            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+            "MAX_CLICK_TARGETS": "0",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    result = (ref_dir / "transitions/click-state-result.txt").read_text()
+    assert proc.returncode == 0
+    assert "custom-menu clean" in result
+    assert "all 1 click target-run(s)" in result
+
+
+def test_declared_click_without_selector_is_unmeasurable(tmp_path: Path) -> None:
+    _run(tmp_path, compare_exit_code=0)
+    ref_dir = tmp_path / "ref"
+    (ref_dir / "regions.json").write_text('{"regions": []}')
+    (ref_dir / "transition-spec.json").write_text(
+        json.dumps({"transitions": [{"id": "custom-menu", "trigger": "click"}]})
+    )
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), "https://example.test", "https://example.test", "session", str(ref_dir)],
+        env={
+            "PLUGIN_ROOT": str(tmp_path / "project"),
+            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 2
+    assert "declared click target has no selector" in (
+        ref_dir / "transitions/click-state-result.txt"
+    ).read_text()
+
+
+def test_incomplete_click_manifest_cannot_be_a_clean_skip(tmp_path: Path) -> None:
+    _run(tmp_path, compare_exit_code=0)
+    ref_dir = tmp_path / "ref"
+    (ref_dir / "regions.json").unlink()
+    manifest = ref_dir / "states/click/manifest.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"status":"incomplete","entries":[]}')
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), "https://example.test", "https://example.test", "session", str(ref_dir)],
+        env={
+            "PLUGIN_ROOT": str(tmp_path / "project"),
+            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 2
+    assert "click discovery manifest is incomplete" in (
+        ref_dir / "transitions/click-state-result.txt"
+    ).read_text()
+
+
+def test_incomplete_discovery_still_measures_declared_click_without_passing(tmp_path: Path) -> None:
+    ref_dir = tmp_path / "ref"
+    ref_dir.mkdir()
+    (ref_dir / "transition-spec.json").write_text(
+        json.dumps({"transitions": [{"id": "menu", "trigger": "click", "selector": ".menu"}]})
+    )
+    partial = ref_dir / "states/click/manifest.json"
+    partial.parent.mkdir(parents=True)
+    partial.write_text('{"status":"incomplete","entries":[]}')
+    project_root = tmp_path / "project"
+    _write_stub_compare(project_root, 0)
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), "https://example.test", "https://example.test", "session", str(ref_dir)],
+        env={
+            "PLUGIN_ROOT": str(project_root),
+            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    result = (ref_dir / "transitions/click-state-result.txt").read_text()
+    assert proc.returncode == 2
+    assert "click discovery manifest is incomplete" in result
+    assert "menu clean" in result
+    assert "discovery incomplete=1" in result
+    assert "all 1 click target-run(s)" not in result
+
+
+def test_failed_discovery_without_manifest_still_measures_declared_click(tmp_path: Path) -> None:
+    ref_dir = tmp_path / "ref"
+    ref_dir.mkdir()
+    (ref_dir / "transition-spec.json").write_text(
+        json.dumps({"transitions": [{"id": "menu", "trigger": "click", "selector": ".menu"}]})
+    )
+    project_root = tmp_path / "project"
+    _write_stub_compare(project_root, 0)
+    extractor = project_root / "scripts/extract/capture-click.sh"
+    extractor.parent.mkdir(parents=True)
+    extractor.write_text("#!/usr/bin/env bash\nexit 1\n")
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), "https://example.test", "https://example.test", "session", str(ref_dir)],
+        env={
+            "PLUGIN_ROOT": str(project_root),
+            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    result = (ref_dir / "transitions/click-state-result.txt").read_text()
+    assert proc.returncode == 2
+    assert "click discovery failed (exit 1)" in result
+    assert "click discovery produced no evidence" in result
+    assert "menu clean" in result
+    assert "discovery incomplete=1" in result
+
+
+def test_declared_only_click_runs_without_failed_broad_discovery(tmp_path: Path) -> None:
+    ref_dir = tmp_path / "ref"
+    ref_dir.mkdir()
+    (ref_dir / "transition-spec.json").write_text(
+        json.dumps({"transitions": [{"id": "project", "trigger": "click", "selector": ".project"}]})
+    )
+    partial = ref_dir / "states/click/manifest.json"
+    partial.parent.mkdir(parents=True)
+    partial.write_text('{"status":"incomplete","entries":[]}')
+    project_root = tmp_path / "project"
+    _write_stub_compare(project_root, 1)
+    extractor = project_root / "scripts/extract/capture-click.sh"
+    extractor.parent.mkdir(parents=True)
+    extractor.write_text('#!/usr/bin/env bash\necho "unexpected discovery" >&2\nexit 2\n')
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), "https://example.test", "https://example.test", "session", str(ref_dir)],
+        env={
+            "PLUGIN_ROOT": str(project_root),
+            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+            "MAX_CLICK_TARGETS": "0",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    result = (ref_dir / "transitions/click-state-result.txt").read_text()
+    assert proc.returncode == 1
+    assert "discovery: skipped (declared click targets only)" in result
+    assert "project divergence" in result
+    assert "unexpected discovery" not in result
+    assert partial.read_text() == '{"status":"incomplete","entries":[]}'
+
+
+def test_discovery_budget_preserves_declared_targets_and_filtered_reruns(tmp_path: Path) -> None:
+    project_root = tmp_path / "project"
+    _write_stub_compare(project_root, 0)
+    extractor = project_root / "scripts/extract/capture-click.sh"
+    extractor.parent.mkdir(parents=True)
+    extractor.write_text(
+        '#!/usr/bin/env bash\n'
+        'echo "$UI_CLONE_CLICK_DISCOVERY_MUTATIONS" > "$3/budget.txt"\n'
+        'mkdir -p "$3/states/click"\n'
+        'printf \'{"status":"complete","sampling":{"stoppedEarly":true,'
+        '"observedMutations":1,"remainingCandidates":1},"entries":['
+        '{"id":"a","selector":"#a","changedCount":1},'
+        '{"id":"b","selector":"#b","changedCount":1}]}\' '
+        '> "$3/states/click/manifest.json"\n'
+    )
+    for target_ids, expected_budget, expected_names in (
+        ("", "1", ("declared-a", "declared-b", "a")),
+        ("b", "0", ("b",)),
+    ):
+        ref_dir = tmp_path / ("all" if not target_ids else "filtered")
+        ref_dir.mkdir()
+        (ref_dir / "transition-spec.json").write_text(json.dumps({"transitions": [
+            {"id": "declared-a", "trigger": "click", "selector": "#declared-a"},
+            {"id": "declared-b", "trigger": "click", "selector": "#declared-b"},
+        ]}))
+        proc = subprocess.run(
+            ["bash", str(SCRIPT), "https://example.test", "https://example.test", "session", str(ref_dir)],
+            env={
+                "PLUGIN_ROOT": str(project_root),
+                "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+                "MAX_CLICK_TARGETS": "1", "CLICK_TARGET_IDS": target_ids,
+            },
+            capture_output=True, text=True, timeout=30,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert (ref_dir / "budget.txt").read_text().strip() == expected_budget
+        result = (ref_dir / "transitions/click-state-result.txt").read_text()
+        for name in expected_names:
+            assert f"{name} clean" in result
+        assert result.count(" clean") == len(expected_names)
+        assert "discovery: sampled after 1 same-page mutations" in result
+
+
+def test_sampled_click_manifest_refreshes_on_same_directory_rerun(tmp_path: Path) -> None:
+    project_root = tmp_path / "project"
+    _write_stub_compare(project_root, 0)
+    extractor = project_root / "scripts/extract/capture-click.sh"
+    extractor.parent.mkdir(parents=True)
+    extractor.write_text(
+        '#!/usr/bin/env bash\n'
+        'echo "$UI_CLONE_CLICK_DISCOVERY_MUTATIONS" > "$3/budget.txt"\n'
+        'mkdir -p "$3/states/click"\n'
+        'if [ "$UI_CLONE_CLICK_DISCOVERY_MUTATIONS" = "1" ]; then\n'
+        '  printf \'{"status":"complete","sampling":{"stoppedEarly":true,'
+        '"observedMutations":1,"remainingCandidates":1},"entries":['
+        '{"id":"a","selector":"#a","changedCount":1}]}\' '
+        '> "$3/states/click/manifest.json"\n'
+        'else\n'
+        '  printf \'{"status":"complete","sampling":{"stoppedEarly":false},'
+        '"entries":[{"id":"a","selector":"#a","changedCount":1},'
+        '{"id":"b","selector":"#b","changedCount":1}]}\' '
+        '> "$3/states/click/manifest.json"\n'
+        'fi\n'
+    )
+    cases = (
+        ("filtered", "1", "b", "0", True, "b"),
+        ("larger-cap", "2", "", "2", True, "b"),
+        ("already-known", "5", "a", "1", False, "a"),
+        ("declared", "5", "declared", "1", False, "declared"),
+    )
+    for label, rerun_max, rerun_ids, expected_budget, expect_refresh, expected_id in cases:
+        ref_dir = tmp_path / label
+        ref_dir.mkdir()
+        if label == "declared":
+            (ref_dir / "transition-spec.json").write_text(json.dumps({"transitions": [
+                {"id": "declared", "trigger": "click", "selector": "#declared"},
+            ]}))
+
+        def invoke(max_targets: str, target_ids: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["bash", str(SCRIPT), "https://example.test", "https://example.test", "session", str(ref_dir)],
+                env={
+                    "PLUGIN_ROOT": str(project_root),
+                    "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+                    "MAX_CLICK_TARGETS": max_targets, "CLICK_TARGET_IDS": target_ids,
+                },
+                capture_output=True, text=True, timeout=30,
+            )
+
+        first = invoke("1", "")
+        assert first.returncode == 0, first.stderr
+        assert (ref_dir / "budget.txt").read_text().strip() == "1"
+        second = invoke(rerun_max, rerun_ids)
+        assert second.returncode == 0, second.stderr
+        assert (ref_dir / "budget.txt").read_text().strip() == expected_budget, label
+        result = (ref_dir / "transitions/click-state-result.txt").read_text()
+        assert f"{expected_id} clean" in result
+        archive_root = ref_dir / "states/click-attempts"
+        if expect_refresh:
+            archives = list(archive_root.iterdir())
+            assert len(archives) == 1
+            old = json.loads((archives[0] / "manifest.json").read_text())
+            assert old["sampling"]["stoppedEarly"] is True
+            assert [entry["id"] for entry in old["entries"]] == ["a"]
+        else:
+            assert not archive_root.exists()
+
+
+def test_failed_discovery_with_partial_manifest_is_unmeasurable(tmp_path: Path) -> None:
+    _run(tmp_path, compare_exit_code=0)
+    ref_dir = tmp_path / "ref"
+    (ref_dir / "regions.json").unlink()
+    extract_dir = tmp_path / "project/scripts/extract"
+    extract_dir.mkdir(parents=True)
+    (extract_dir / "capture-click.sh").write_text(
+        '#!/usr/bin/env bash\nmkdir -p "$3/states/click"\n'
+        'printf \'{"entries": []}\' > "$3/states/click/manifest.json"\nexit 1\n'
+    )
+    proc = subprocess.run(
+        [
+            "bash",
+            str(SCRIPT),
+            "https://example.test",
+            "https://example.test",
+            "test-session",
+            str(ref_dir),
+        ],
+        env={
+            "PLUGIN_ROOT": str(tmp_path / "project"),
+            "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 2
+    assert (
+        "click discovery failed (exit 1)"
+        in (ref_dir / "transitions/click-state-result.txt").read_text()
+    )
+    assert (ref_dir / "transitions/click-state/click-discovery.log").exists()

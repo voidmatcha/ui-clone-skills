@@ -111,6 +111,48 @@ global.window = {{
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_runtime_scroll_sampler_captures_computed_mask_progress() -> None:
+    """CSS-variable scrubs can change a computed mask while inline CSS stays fixed."""
+    asset = ROOT / "scripts" / "extract" / "extract-animation-runtime.js"
+    harness = f"""
+const fs = require("fs");
+const source = fs.readFileSync({json.dumps(str(asset))}, "utf8");
+const scrollHeight = 1500;
+const innerHeight = 500;
+const style = {{
+  transform: "", opacity: "", width: "", height: "", borderRadius: "",
+  filter: "", maskImage: "conic-gradient(#000 var(--angle), transparent 0)",
+}};
+const el = {{ nodeType: 1, tagName: "DIV", id: "ring", className: "ring", style }};
+global.setTimeout = (fn) => {{ fn(); return 0; }};
+global.document = {{
+  documentElement: {{ scrollHeight }},
+  querySelectorAll: () => [el],
+}};
+global.getComputedStyle = () => ({{
+  maskImage: `conic-gradient(rgb(0, 0, 0) ${{Math.round(global.window.scrollY / 1000 * 360)}}deg, transparent 0deg)`,
+  webkitMaskImage: "none",
+  clipPath: "none",
+}});
+global.window = {{
+  innerWidth: 1440, innerHeight, scrollY: 0,
+  scrollTo: (opts) => {{ global.window.scrollY = typeof opts === "object" ? opts.top : opts; }},
+}};
+(async () => console.log(await eval(source)))().catch((err) => {{
+  console.error(err && err.stack ? err.stack : err); process.exit(1);
+}});
+"""
+    proc = subprocess.run(["node", "-e", harness], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    rows = json.loads(proc.stdout)["scrollLinkedStyles"]
+    assert rows and len(rows) == 1
+    row = rows[0]
+    assert "maskImage" in row["varies"]
+    assert "0deg" in row["byScroll"]["0"]["maskImage"]
+    assert "360deg" in row["byScroll"]["1"]["maskImage"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
 def test_runtime_scroll_sampler_records_settled_not_midflight_values() -> None:
     """A spring is still in flight shortly after a scroll jump. Reading once
     after a fixed delay records that mid-flight value as if it were a

@@ -287,9 +287,8 @@ def match_reveal_by_text(
     Size alone is not always enough: a wrapper DIV and its only child (e.g. a
     hidden section wrapper around a heading+paragraph pair) commonly share
     BOTH the exact same text AND the exact same rendered size, and impl's
-    broader (not hidden-filtered) candidate scan collects both — confirmed
-    live on 2024.feconf.kr, where a "Diversity ..." paragraph's hidden wrapper DIV
-    (1110x190) tied in size with an always-visible ANCESTOR container
+    broader (not hidden-filtered) candidate scan collects both. A paragraph's
+    hidden wrapper can tie in size with an always-visible ancestor container
     (1110x190) also carrying the same concatenated text; picking whichever
     came first in DOM order landed on the always-visible ancestor and read as
     "impl already shows it at load" — not a real defect. Preferring the
@@ -298,7 +297,7 @@ def match_reveal_by_text(
     this text) to fall through to a same-size candidate and be reported.
 
     A short, generic label separately collides with an unrelated element
-    after normalization — confirmed live: the hero "Speaker" section heading
+    after normalization: a section heading
     (normalized text "speaker a", 944x52) and a completely unrelated
     tab-filter button/list item also labeled "Speaker" a few hundred px away
     (116x37 / 88x25) both normalize to the same text. Plain ordinal pairing
@@ -329,7 +328,7 @@ def match_reveal_by_text(
                 break
             ref_size = _candidate_size(ref_candidate)
 
-            def _score(i: int) -> tuple[float, int]:
+            def _score(i: int) -> tuple[float, int, int]:
                 candidate = pool[i]
                 hidden = _is_hidden_style(candidate.get("opacity"), candidate.get("transform"))
                 # A same-size-tier ancestor/descendant duplicate is only
@@ -337,7 +336,13 @@ def match_reveal_by_text(
                 # below any real cross-element size gap) breaks that tie
                 # without overriding a genuinely closer size match elsewhere.
                 penalty = 0 if hidden or candidate.get("opacity") is None else 1
-                return _size_distance(ref_size, _candidate_size(candidate)), penalty
+                # aria-hidden is visual content too (decorative SVG/text often
+                # animates), so never discard it. Use the attribute only as a
+                # final duplicate tie-breaker after geometry and reveal state.
+                aria_penalty = int(
+                    ref_candidate.get("ariaHidden") != candidate.get("ariaHidden")
+                )
+                return _size_distance(ref_size, _candidate_size(candidate)), penalty, aria_penalty
 
             best = min(range(len(pool)), key=_score)
             matches[int(ref_candidate["idx"])] = int(pool.pop(best)["idx"])
@@ -402,7 +407,7 @@ def _reveal_candidates_js(io_selectors: list[str], max_n: int = MAX_REVEAL_CANDI
         "  const text = (el.innerText || '').trim().slice(0, 80).toLowerCase();"
         "  const textOccurrence = textCounts.get(text) || 0; textCounts.set(text, textOccurrence + 1);"
         "  el.setAttribute('data-ui-clone-reveal-probe', String(n));"
-        "  out.push({ idx: n, text, textOccurrence, signature: pathOf(el),"
+        "  out.push({ idx: n, text, textOccurrence, signature: pathOf(el), ariaHidden: el.getAttribute('aria-hidden'),"
         "    x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY),"
         "    opacity, transform, w: Math.round(r.width), h: Math.round(r.height) }); n++; };"
         " const ioSelectors = " + io_json + ";"
@@ -434,13 +439,14 @@ _TEXT_CANDIDATES_JS = (
     "   parts.push(node.tagName.toLowerCase() + ':nth-of-type(' + nth + ')'); node = node.parentElement; }"
     "  return parts.reverse().join('>'); };"
     " for (const el of document.querySelectorAll('a,button,h1,h2,h3,h4,p,li,span,div,img')) {"
-    "  if (n >= MAX) break; const cs = getComputedStyle(el);"
+    "  if (n >= MAX) break;"
+    "  const cs = getComputedStyle(el);"
     "  if (cs.display === 'none' || cs.visibility === 'hidden') continue;"
     "  const r = el.getBoundingClientRect(); if (r.width < 4 || r.height < 4) continue;"
     "  const text = (el.innerText || '').trim().slice(0, 80).toLowerCase(); if (!text) continue;"
     "  const textOccurrence = textCounts.get(text) || 0; textCounts.set(text, textOccurrence + 1);"
     "  el.setAttribute('data-ui-clone-reveal-impl', String(n));"
-    "  out.push({ idx: n, text, textOccurrence, signature: pathOf(el),"
+    "  out.push({ idx: n, text, textOccurrence, signature: pathOf(el), ariaHidden: el.getAttribute('aria-hidden'),"
     "    x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY),"
     "    w: Math.round(r.width), h: Math.round(r.height),"
     "    opacity: parseFloat(cs.opacity), transform: cs.transform }); n++; }"

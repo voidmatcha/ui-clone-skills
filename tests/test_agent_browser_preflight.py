@@ -67,6 +67,14 @@ def test_reap_disabled_is_noop(tmp_path: Path) -> None:
     assert (tmp_path / "live.engine").exists(), "disabled reap must prune nothing"
 
 
+def test_reap_default_is_noop(tmp_path: Path) -> None:
+    """Without UI_CLONE_AB_REAP=1 the global reap must not touch anything."""
+    (tmp_path / "live.engine").write_text("x")
+    proc = _bash("ab_reap", env={"AGENT_BROWSER_HOME": str(tmp_path)})
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "live.engine").exists()
+
+
 def test_reap_closes_all_and_waits_for_marked_processes(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -91,6 +99,7 @@ def test_reap_closes_all_and_waits_for_marked_processes(tmp_path: Path) -> None:
             "AB_TEST_LOG": str(log),
             "AB_TEST_STATE": str(state),
             "AGENT_BROWSER_HOME": str(engine_home),
+            "UI_CLONE_AB_REAP": "1",
         },
     )
     assert proc.returncode == 0, proc.stderr

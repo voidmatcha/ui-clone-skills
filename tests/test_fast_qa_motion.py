@@ -229,6 +229,23 @@ def test_reveal_candidates_js_does_not_require_declared_transition() -> None:
     assert "animationName" not in js
 
 
+def test_reveal_candidate_collectors_keep_aria_hidden_visuals() -> None:
+    ref_js = qm._reveal_candidates_js([])
+    assert "ariaHidden: el.getAttribute('aria-hidden')" in ref_js
+    assert "ariaHidden: el.getAttribute('aria-hidden')" in qm._TEXT_CANDIDATES_JS
+    assert "getAttribute('aria-hidden') === 'true'" not in ref_js
+    assert "getAttribute('aria-hidden') === 'true'" not in qm._TEXT_CANDIDATES_JS
+
+
+def test_reveal_matching_uses_aria_hidden_only_to_break_an_exact_tie() -> None:
+    ref = [{"idx": 1, "text": "ring", "w": 100, "h": 100, "ariaHidden": "true"}]
+    impl = [
+        {"idx": 8, "text": "ring", "w": 100, "h": 100, "ariaHidden": None},
+        {"idx": 9, "text": "ring", "w": 100, "h": 100, "ariaHidden": "true"},
+    ]
+    assert qm.match_reveal_by_text(ref, impl) == {1: 9}
+
+
 def test_sample_reveal_states_pair_interleaves_ref_and_impl_per_offset(monkeypatch: Any) -> None:
     # Root-cause regression: 4/42 pairs failed EVEN in a same-site self-compare
     # (ref vs. ref), reproducing on the post-reload confirm pass too — a

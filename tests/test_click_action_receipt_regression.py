@@ -14,7 +14,7 @@ VIDEO_COMPARE = REPO / "scripts" / "verify" / "video-transition-compare.sh"
 def _write_harness(tmp_path: Path) -> Path:
     script = VIDEO_COMPARE.read_text(encoding="utf-8")
     body = script.split("perform_action() {", 1)[1].split(
-        "\n}\n\nstart_record_epoch", 1
+        "\n}\n\nparse_record_timing_eval", 1
     )[0]
     harness = tmp_path / "perform-click.sh"
     harness.write_text(
@@ -73,6 +73,7 @@ def _run(
     env = os.environ.copy()
     env["PATH"] = f"{bindir}:{env['PATH']}"
     env["EXPECTED_SELECTOR"] = selector
+    env["TARGET_MEASURE_SELECTOR"] = selector
     env["ACTION_TARGET_MISSING"] = "1" if missing else "0"
     env["ACTION_SELECTOR_ERROR"] = "1" if syntax_error else "0"
     proc = subprocess.run(

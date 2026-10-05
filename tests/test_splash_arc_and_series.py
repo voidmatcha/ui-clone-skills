@@ -16,7 +16,7 @@ distribution-level splash redesign:
   compute_ssim_series — emits one best-SSIM per aligned frame; builds the
     S_impl / S_ref series the pure distribution comparator consumes.
 
-Plus script-wiring locks for the media mask + distribution path.
+Plus script-wiring checks for explicit diagnostic masks and distribution.
 """
 
 from __future__ import annotations
@@ -112,8 +112,16 @@ def test_arc_calibrated_passes_cold_ref_warm_impl(tmp_path: Path) -> None:
 def test_arc_calibrated_rejects_extreme_refcal_noise() -> None:
     # Realfood-observed class: ref arc 156, impl arc 48, refcal arc 383.
     # The huge 227-frame ref-vs-refcal noise is not a usable calibration floor.
-    r = _arc_cal("1 157 500 1 49 500 1 384 500 18 20")
-    assert r.returncode != 0, r.stdout + r.stderr
+    r = _arc_cal("1 157 500 1 49 500 1 384 500 18 20 1")
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "reference pair is not stable enough" in r.stdout
+
+
+def test_unstable_reference_cannot_be_called_implementation_failure() -> None:
+    # Unmasked Digitalists 1024px: ref 172, refcal 276, impl 216.
+    r = _arc_cal("1 173 371 1 217 344 1 277 338 18 20 1")
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "live ref-vs-ref noise 104" in r.stdout
 
 
 def test_arc_calibrated_rejects_degenerate_refcal_nearer_false_pass() -> None:
@@ -228,11 +236,94 @@ def test_script_wires_distribution_calibration() -> None:
     assert 'SSIM_THRESHOLD="${SSIM_THRESHOLD:-0.90}"' in body
 
 
-def test_script_masks_media_in_splash_record() -> None:
+def test_distribution_match_does_not_certify_temporal_splash() -> None:
     body = SCRIPT.read_text(encoding="utf-8")
-    assert "_splash_mask_media" in body, "splash recording must mask playing video/canvas"
-    assert "UI_CLONE_VMC_SPLASH_MASK_SELECTORS" in body, "mask selectors must be env-tunable"
-    assert "visibility" in body.lower()
+    assert "SPLASH_STRUCTURAL_ONLY=1" in body
+    assert '"${SPLASH_STRUCTURAL_ONLY:-0}" -eq 1 && "$FAIL" -eq 0' in body
+    assert "strict temporal SSIM failed" in body
+    assert "pass-by-distribution (ref-vs-ref noise floor); see splash-distribution.json | ✅" not in body
+
+
+def test_script_does_not_mask_splash_media_by_default() -> None:
+    body = SCRIPT.read_text(encoding="utf-8")
+    assert 'SPLASH_MASK_SELECTORS="${UI_CLONE_VMC_SPLASH_MASK_SELECTORS-}"' in body
+    assert 'SPLASH_MASK_SELECTORS="${UI_CLONE_VMC_SPLASH_MASK_SELECTORS:-video, canvas}"' not in body
+    assert "Splash mask scope:" in body
+    assert "explicit splash mask is diagnostic-only" in body
+
+
+def test_explicit_splash_mask_cannot_return_acceptance() -> None:
+    body = SCRIPT.read_text(encoding="utf-8")
+    finalizer = body.split(
+        'if [[ "$ACTION" == "splash" && -n "$SPLASH_MASK_SELECTORS" ]]; then', 1
+    )[1]
+    finalizer = 'if [[ "$ACTION" == "splash" && -n "$SPLASH_MASK_SELECTORS" ]]; then' + finalizer
+    for selectors, expected in [("video", 2), ("", 0)]:
+        run = _bash(
+            f"ACTION=splash; SPLASH_MASK_SELECTORS='{selectors}'; "
+            "CAPTURE_RETRYABLE=0; SPLASH_STRUCTURAL_ONLY=0; FAIL=0; "
+            "YELLOW=''; GREEN=''; RED=''; NC=''; "
+            f"{finalizer}"
+        )
+        assert run.returncode == expected, run.stdout + run.stderr
+
+
+def test_unstable_arc_with_structural_match_is_unmeasurable() -> None:
+    body = SCRIPT.read_text(encoding="utf-8")
+    finalizer = body.split(
+        'if [[ "$ACTION" == "splash" && -n "$SPLASH_MASK_SELECTORS" ]]; then', 1
+    )[1]
+    finalizer = 'if [[ "$ACTION" == "splash" && -n "$SPLASH_MASK_SELECTORS" ]]; then' + finalizer
+    run = _bash(
+        "ACTION=splash; SPLASH_MASK_SELECTORS=''; CAPTURE_RETRYABLE=0; "
+        "SPLASH_ARC_UNMEASURABLE=1; SPLASH_STRUCTURAL_ONLY=1; FAIL=0; "
+        "YELLOW=''; GREEN=''; RED=''; NC=''; "
+        f"{finalizer}"
+    )
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert "reference arc unstable" in run.stdout
+
+
+def test_result_verdict_does_not_call_zero_failed_rows_a_pass() -> None:
+    body = SCRIPT.read_text(encoding="utf-8")
+    snippet = body.split("VERDICT_STATUS=FAIL\n", 1)[1].split("\n{\n  printf", 1)[0]
+    for unstable, expected in [(1, "UNMEASURABLE"), (0, "PASS")]:
+        run = _bash(
+            "ACTION=splash; SPLASH_MASK_SELECTORS=''; CAPTURE_RETRYABLE=0; "
+            f"SPLASH_ARC_UNMEASURABLE={unstable}; SPLASH_STRUCTURAL_ONLY=0; FAIL=0; "
+            "VERDICT_STATUS=FAIL\n" + snippet + "\nprintf '%s' \"$VERDICT_STATUS\""
+        )
+        assert run.returncode == 0, run.stdout + run.stderr
+        assert run.stdout == expected
+
+
+def test_splash_preflight_records_three_capture_projection(tmp_path: Path) -> None:
+    body = SCRIPT.read_text(encoding="utf-8")
+    section = body.split("preflight_capture_space() {", 1)[1].split(
+        "# Budget each new PNG family", 1
+    )[0]
+    run = _bash(
+        "preflight_capture_space() {" + section + "\n"
+        f"OUT_DIR='{tmp_path}'; ACTION=splash; VIEW_W=1440; VIEW_H=900; "
+        "FPS=60; RECORD_DURATION=5; UI_CLONE_VMC_MIN_FREE_BYTES=1; "
+        "preflight_capture_space initial"
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    import json
+
+    receipt = json.loads((tmp_path / "capture-budget.json").read_text())
+    assert receipt["projectedAdditionalBytes"] == 1440 * 900 * 60 * 5 * 3 * 17 // 4
+    assert receipt["scope"] == "ref+impl+refcal raw video and PNG families"
+    assert receipt["mayExhaustSpace"] is (
+        receipt["availableBytes"] < receipt["projectedAdditionalBytes"] + 1
+    )
+
+
+def test_digitalists_stable_reference_arc_still_fails() -> None:
+    r = _arc_cal("1 193 583 1 128 297 1 190 583 18 20")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "impl-vs-nearer-ref delta 62" in r.stdout
+    assert "tol 38" in r.stdout
 
 
 def test_script_gates_distribution_on_arc_timing() -> None:
@@ -267,29 +358,29 @@ def test_calibratable_arc_mismatch_is_not_emitted_as_a_final_failure() -> None:
     assert "exit 1" in final_verdict
 
 
-def test_calibrated_pass_neutralizes_only_provisional_strict_ssim_rows() -> None:
-    """The nested result artifact must agree with its final calibrated tally."""
+def test_structural_match_keeps_strict_temporal_ssim_unverified() -> None:
+    """A structural distribution match cannot rewrite a temporal failure as pass."""
     body = SCRIPT.read_text(encoding="utf-8")
     calibration_outcome = body.split("    # Recombine FAIL", 1)[1].split(
         "    # Suspect impl recording", 1
     )[0]
     match = re.search(
-        r'^    if \[\[ "\$FAIL" -eq 0 \]\]; then\n.*?^    fi$',
+        r'^    if \[\[ "\$FAIL" -eq 0 && "\$SPLASH_STRUCTURAL_ONLY" -eq 1 \]\]; then\n.*?^    fi$',
         calibration_outcome,
         flags=re.MULTILINE | re.DOTALL,
     )
-    assert match, "a fully calibrated pass must finalize provisional SSIM rows"
+    assert match, "structural-only outcome must label strict SSIM rows unverified"
     finalizer = match.group(0)
 
     provisional_row = r"| f-000001 | 0.876471 | ❌ |\n"
     passed = _bash(
-        f"RESULTS='{provisional_row}'; FAIL=0\n"
+        f"RESULTS='{provisional_row}'; FAIL=0; SPLASH_STRUCTURAL_ONLY=1\n"
         f"{finalizer}\n"
         "printf '%b' \"$RESULTS\""
     )
     assert passed.returncode == 0, passed.stdout + passed.stderr
     assert "0.876471" in passed.stdout
-    assert "⚠ provisional strict SSIM" in passed.stdout
+    assert "⚠ strict temporal SSIM remains unverified" in passed.stdout
     assert "❌" not in passed.stdout
 
     failed = _bash(

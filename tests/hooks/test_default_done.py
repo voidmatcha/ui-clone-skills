@@ -79,9 +79,7 @@ def _blocked(out: str) -> bool:
 def test_stop_blocks_once_when_fast_qa_missing(tmp_path: Path) -> None:
     ref = _recon_ref(tmp_path)
     _mark(ref)
-    r = run_hook(
-        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
-    )
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
     assert _blocked(r.stdout), r.stdout[:400]
     assert "fast QA has not been run" in r.stdout
 
@@ -90,9 +88,7 @@ def test_stop_blocks_when_fast_qa_failing(tmp_path: Path) -> None:
     ref = _recon_ref(tmp_path)
     _mark(ref)
     _write_failing_qa(ref)
-    r = run_hook(
-        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
-    )
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
     assert _blocked(r.stdout), r.stdout[:400]
     assert "did not pass" in r.stdout
 
@@ -115,9 +111,7 @@ def test_stop_blocks_when_fast_qa_stale(tmp_path: Path) -> None:
     impl = _impl_dir(tmp_path)
     (impl / "Hero.tsx").write_text("export const Hero = () => null;")
     assert (impl / "Hero.tsx").stat().st_mtime > qa.stat().st_mtime
-    r = run_hook(
-        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
-    )
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
     assert _blocked(r.stdout), r.stdout[:400]
     assert "stale" in r.stdout
 
@@ -129,9 +123,7 @@ def test_stop_allows_when_fast_qa_passes_fresh(tmp_path: Path) -> None:
     (impl / "Hero.tsx").write_text("export const Hero = () => null;")
     time.sleep(0.01)
     _write_passing_qa(ref)
-    r = run_hook(
-        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
-    )
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
     assert not _blocked(r.stdout), r.stdout[:400]
     assert r.returncode == 0
 
@@ -140,9 +132,7 @@ def test_stop_hook_active_never_loops(tmp_path: Path) -> None:
     ref = _recon_ref(tmp_path)
     _mark(ref)
     # Missing fast-qa.json would normally block...
-    r1 = run_hook(
-        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
-    )
+    r1 = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
     assert _blocked(r1.stdout)
     # ...but a re-entrant stop (stop_hook_active=true) is always allowed, so
     # the same unresolved failure can never loop the turn.
@@ -157,9 +147,7 @@ def test_stop_hook_active_never_loops(tmp_path: Path) -> None:
 def test_stop_allows_ref_untouched_by_this_session(tmp_path: Path) -> None:
     ref = _recon_ref(tmp_path)
     _mark(ref, session_id="other-session")
-    r = run_hook(
-        "ui_clone.hooks.default_done", _stop_payload(SESSION), env=_stop_env(tmp_path)
-    )
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(SESSION), env=_stop_env(tmp_path))
     assert not _blocked(r.stdout), r.stdout[:400]
 
 
@@ -167,16 +155,12 @@ def test_legacy_pipeline_state_does_not_disable_default_guard(tmp_path: Path) ->
     ref = _recon_ref(tmp_path)
     (ref / "pipeline-state.json").write_text(json.dumps({"current_gate": "reference"}))
     _mark(ref)
-    r = run_hook(
-        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
-    )
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
     assert _blocked(r.stdout), r.stdout[:400]
 
 
 def test_stop_allows_non_clone_project(tmp_path: Path) -> None:
-    r = run_hook(
-        "ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path)
-    )
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
     assert not _blocked(r.stdout), r.stdout[:400]
     assert r.returncode == 0
 
@@ -337,7 +321,9 @@ def test_unexpanded_shell_values_never_become_ref_dirs(tmp_path: Path) -> None:
         "python -m ui_clone.fast qa https://r http://i fe s --ref-root `pwd`/x",
     ):
         assert target_ref_dir_for_ui_re_command(cmd, tmp_path) is None, cmd
-    resolved = target_ref_dir_for_ui_re_command("python -m ui_clone.fast recon https://r fe s", tmp_path)
+    resolved = target_ref_dir_for_ui_re_command(
+        "python -m ui_clone.fast recon https://r fe s", tmp_path
+    )
     assert resolved == tmp_path / "tmp" / "ref" / "fe"
 
 
@@ -379,3 +365,108 @@ import ui_clone.hooks.pre_bash
 """
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+# --- invocation forms, cwd, positionals, wrappers (review fixes) ---------------
+
+import pytest  # noqa: E402
+
+from ui_clone.hooks import _default  # noqa: E402
+from ui_clone.hooks.default_done import _is_declaration_command, _newest_impl_mtime  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "python -m ui_clone.fast recon https://x.test site s1",
+        "node bin/ui-clone recon https://x.test site s1",
+        "node bin/ui-clone fast recon https://x.test site s1",
+        "npx ui-clone-cli recon https://x.test site s1",
+        "npx -y ui-clone-cli@latest fast recon https://x.test site s1",
+        "ui-clone recon https://x.test site s1",
+    ],
+)
+def test_all_cli_forms_resolve_ref_dir(tmp_path: Path, cmd: str) -> None:
+    assert _default.target_ref_dir_for_ui_re_command(cmd, tmp_path) == tmp_path / "tmp/ref/site"
+
+
+def test_qa_and_gpu_forms_resolve(tmp_path: Path) -> None:
+    qa = "node bin/ui-clone qa https://a https://b comp s1"
+    assert _default.target_ref_dir_for_ui_re_command(qa, tmp_path) == tmp_path / "tmp/ref/comp"
+    gpu = "ui-clone gpu https://b comp s1"
+    assert _default.target_ref_dir_for_ui_re_command(gpu, tmp_path) == tmp_path / "tmp/ref/comp"
+
+
+def test_options_before_positionals(tmp_path: Path) -> None:
+    cmd = "python -m ui_clone.fast qa --ref-root out --jobs 1 --impl-root=impl https://a https://b comp s1"
+    assert _default.target_ref_dir_for_ui_re_command(cmd, tmp_path) == tmp_path / "out/comp"
+
+
+def test_relative_ref_root_uses_payload_cwd(tmp_path: Path) -> None:
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    cmd = "python -m ui_clone.fast recon https://x site s1 --ref-root r"
+    assert _default.target_ref_dir_for_ui_re_command(cmd, tmp_path, cwd=sub) == sub / "r/site"
+    outside = tmp_path.parent
+    assert (
+        _default.target_ref_dir_for_ui_re_command(cmd, tmp_path, cwd=outside) == tmp_path / "r/site"
+    )
+    escape = "python -m ui_clone.fast recon https://x site s1 --ref-root ../../etc"
+    assert _default.target_ref_dir_for_ui_re_command(escape, tmp_path, cwd=sub) is None
+
+
+@pytest.mark.parametrize("component", ["..", "../x", "a..b", "a\\b", "a/b"])
+def test_bad_components_rejected(tmp_path: Path, component: str) -> None:
+    cmd = f"python -m ui_clone.fast recon https://x '{component}' s1"
+    assert _default.target_ref_dir_for_ui_re_command(cmd, tmp_path) is None
+
+
+def test_extract_command_accepts_list() -> None:
+    data = {"tool_input": {"command": ["git", "commit", "-m", "a b"]}}
+    assert _default.extract_tool_command(data) == "git commit -m 'a b'"
+
+
+def test_shell_wrapped_declaration_detected() -> None:
+    assert _is_declaration_command("bash -lc 'git commit -m x'")
+    assert _is_declaration_command('sh -c "git push origin main"')
+    assert not _is_declaration_command("bash -c 'echo hi'")
+
+
+def test_newest_mtime_prunes_and_ignores_absolute_excluded_parts(tmp_path: Path) -> None:
+    src = tmp_path / "build" / "impl" / "src"  # 'build' in the absolute path must not exclude
+    (src / "node_modules").mkdir(parents=True)
+    (src / "a.tsx").write_text("x")
+    os.utime(src / "a.tsx", (100, 100))
+    (src / "node_modules" / "b.js").write_text("x")
+    assert _newest_impl_mtime(src.parent) == 100
+
+
+def test_shim_activates_for_node_and_npx_forms(tmp_path: Path) -> None:
+    shim = Path(__file__).resolve().parents[2] / "hooks" / "shim.sh"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    marker = tmp_path / "ran"
+    uv = fake_bin / "uv"
+    uv.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    uv.chmod(0o755)
+    env = {
+        **os.environ,
+        "CLAUDE_PROJECT_DIR": str(tmp_path),
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+    }
+    for cmd, expect in [
+        ("node bin/ui-clone recon u c s", True),
+        ("npx ui-clone-cli qa a b c s", True),
+        ("ui-clone recon u c s", True),
+        ("ls", False),
+    ]:
+        marker.unlink(missing_ok=True)
+        payload = json.dumps({"tool_input": {"command": cmd}})
+        subprocess.run(
+            ["bash", str(shim), "ui_clone.hooks.pre_bash"],
+            input=payload,
+            text=True,
+            env=env,
+            capture_output=True,
+        )
+        assert marker.exists() is expect, cmd

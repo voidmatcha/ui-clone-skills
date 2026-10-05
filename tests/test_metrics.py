@@ -227,3 +227,9 @@ def test_defect_severity_ok_low_ae() -> None:
 def test_defect_severity_ok_no_issues() -> None:
     """No issues at all → ok."""
     assert defect_severity() == "ok"
+
+
+def test_defect_severity_tiers_scale_with_threshold() -> None:
+    assert defect_severity(ae=800, threshold=10000) == "ok"
+    assert defect_severity(ae=3000, threshold=10000) == "minor"
+    assert defect_severity(ae=1500, threshold=100) == "critical"

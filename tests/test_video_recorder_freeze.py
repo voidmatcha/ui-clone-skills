@@ -30,12 +30,17 @@ SCRIPT = REPO / "scripts" / "verify" / "video-transition-compare.sh"
 STUB = """#!/usr/bin/env bash
 # logs every agent-browser invocation, one line per call
 echo "$@" >> "$AB_CALL_LOG"
+if [[ "$3 $4" == "record start" ]]; then
+  cp "$CAPTURE_FIXTURE" "$5"
+fi
 # answer the navigation-anchor poll (review-2 finding 5) so the recorder
 # proceeds past the anchored splash window in the stubbed environment
 case "$*" in
+  *"return {performanceMs:"*) echo '{"performanceMs":100,"wallMs":1000}' ;;
   *"hovered: el.matches"*) echo '{"found":true,"selector":".x","matchIndex":1,"matchCount":2,"hovered":true,"pointerReachable":true,"rect":{"x":40,"y":30,"width":40,"height":30}}' ;;
   *"const matches = Array.from(document.querySelectorAll"*) echo '{"found":true,"matchIndex":1,"matchCount":2,"scrollState":{"scrollY":0},"rect":{"x":40,"y":30,"width":40,"height":30}}' ;;
   *"performance.now() - epoch"*) echo '"0.100000"' ;;
+  *"window.innerWidth"*) echo 1440 ;;
   *readyState*) echo true ;;
 esac
 exit 0
@@ -50,11 +55,31 @@ def _run(mode: str, tmp_path: Path) -> list[str]:
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
     log = tmp_path / f"calls-{mode.replace(':', '_').replace('.', '_')}.log"
     log.write_text("")
+    fixture = tmp_path / "capture.webm"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=16x16:r=60",
+            "-t",
+            "0.1",
+            "-c:v",
+            "libvpx",
+            str(fixture),
+        ],
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
     out_dir = tmp_path / f"out-{mode.replace(':', '_').replace('.', '_')}"
     env = dict(
         os.environ,
         PATH=f"{bin_dir}:{os.environ['PATH']}",
         AB_CALL_LOG=str(log),
+        CAPTURE_FIXTURE=str(fixture),
         RECORD_DURATION="0",
         PRE_ACTION_WAIT="0",
     )
@@ -241,14 +266,46 @@ def test_selector_timing_floor_uses_recorded_per_side_action_onsets() -> None:
     script = SCRIPT.read_text(encoding="utf-8")
 
     assert "capture_action_onset" in script
+    assert 'VIDEO_COMPARE_ACTION_BASELINE_SECONDS="0.25"' in script
+    assert "start = onset - baseline" in script
+    assert '"mode": "selector-action-aligned-working-video"' in script
+    assert 'record start "$OUT_DIR/ref-video/raw.mp4"' in script
+    assert 'record start "$OUT_DIR/impl-video/raw.mp4"' in script
+    assert 'record start "$OUT_DIR/refcal-video/raw.mp4"' in script
+    assert 'local working="$OUT_DIR/${side}-video/working.mp4"' in script
+    assert "-c:v libx264 -crf 18 -preset fast -pix_fmt yuv420p" in script
+    assert '"actionOnsetSeconds": float(action_onset) - float(trim_start)' in script
+    assert '"actionOnsetSeconds"])' in script
+    assert "start = duration - record" not in script
+    assert 'open_session_or_unmeasurable "${SESSION}-orig" "$ORIG_URL" || exit 2' in script
+    assert 'open_session_or_unmeasurable "${SESSION}-impl" "$IMPL_URL" || exit 2' in script
     assert 'VIDEO_COMPARE_TARGET_TIMING_CLUSTER_GAP_FRAMES="30"' in script
     assert 'REF_ACTION_ONSET_SECONDS=$(cat "$OUT_DIR/ref-video/action-onset-seconds.txt"' in script
-    assert 'IMPL_ACTION_ONSET_SECONDS=$(cat "$OUT_DIR/impl-video/action-onset-seconds.txt"' in script
-    assert 'int((seconds + 0) * (fps + 0)) + 1' in script
+    assert (
+        'IMPL_ACTION_ONSET_SECONDS=$(cat "$OUT_DIR/impl-video/action-onset-seconds.txt"' in script
+    )
+    assert "int((seconds + 0) * (fps + 0)) + 1" in script
     assert 'TIMING_REF_FRAMES="$OUT_DIR/ref-delta-timing-frames"' in script
     assert 'TIMING_IMPL_FRAMES="$OUT_DIR/impl-delta-timing-frames"' in script
     assert 'analyze_timing "$TIMING_REF_FRAMES" "Original" "$REF_TIMING_SEARCH_START"' in script
-    assert 'analyze_timing "$TIMING_IMPL_FRAMES" "Implementation" "$IMPL_TIMING_SEARCH_START"' in script
+    assert (
+        'analyze_timing "$TIMING_IMPL_FRAMES" "Implementation" "$IMPL_TIMING_SEARCH_START"'
+        in script
+    )
+    assert 'refcal_delta_dir="${9:-}"' in script
+    assert '"$refcal_frame" -compose Lighten -composite' in script
+    assert 'TARGET_MATERIAL_REFCAL="$OUT_DIR/refcal-delta-material-frames"' in script
+    assert (
+        'TARGET_MATERIAL_SELF_SERIES="$OUT_DIR/diff-frames/target-material-self-ssim.txt"' in script
+    )
+    assert 'paste "$TARGET_MATERIAL_SERIES" "$TARGET_MATERIAL_SELF_SERIES"' in script
+    assert "DEFAULT_JITTER_FRAMES=1" in script
+    assert "Number(lenis.limit) > 0" in script
+    assert "lenis.scrollTo(target, {immediate: true, force: true})" in script
+    capture = script.split("capture_scroll_positions()", 1)[1].split(
+        'echo -e "${BOLD}▸ Capturing position-aligned', 1
+    )[0]
+    assert 'ab_open_at_viewport "$session" "$url"' in capture
 
 
 def test_analyze_timing_is_pipefail_safe_for_long_frame_paths(tmp_path: Path) -> None:

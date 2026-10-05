@@ -54,6 +54,11 @@ def test_shell_wrapper_avoids_large_python_heredoc() -> None:
     assert helper.is_file()
 
 
+def test_shell_wrapper_downloads_before_rewriting_asset_urls() -> None:
+    shell = SCRIPT.read_text(encoding="utf-8")
+    assert shell.index('bash "$_ASSET_DL"') < shell.index('python3 "$SCRIPT_DIR/lib/scaffold_to_jsx.py"')
+
+
 def test_realfood_shaped_image_injected_into_matching_container(tmp_path: Path) -> None:
     """A lazy image absent from the DOM scaffold whose /images/<category>/ segment
     matches a delimiter-bounded token of a container class (realfood's underscore

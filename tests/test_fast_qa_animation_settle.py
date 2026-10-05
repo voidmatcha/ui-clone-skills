@@ -9,6 +9,16 @@ from PIL import Image, ImageDraw
 from ui_clone.fast import qa
 
 
+@pytest.fixture(autouse=True)
+def no_real_browser_in_unit_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Synthetic captures must never invoke an unmocked browser probe."""
+    def forbidden(_args: list[str]) -> object:
+        raise AssertionError("unexpected real agent-browser command in animation-settle test")
+
+    monkeypatch.setattr(qa, "_run_agent_browser", forbidden)
+    monkeypatch.setattr(qa, "_visible_video_state", lambda _session: {"status": "captured", "videos": []})
+
+
 def test_staggered_perpetual_sprites_share_capture_phase(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

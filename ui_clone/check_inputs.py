@@ -145,7 +145,7 @@ REF_SECTIONS: tuple[str, ...] = (
 )
 REF_REGIONS: tuple[str, ...] = ("regions.json", "section-map.json", "component-map.json")
 REF_SPEC: tuple[str, ...] = ("transition-spec.json", "animation-runtime-dump.json")
-# Keep extensions in sync with ui_clone.gates.spec._REFERENCE_MEDIA_EXTENSIONS.
+# Media extensions consumed by the visual comparison inputs below.
 REF_CAPTURE_FRAME_INVENTORY: tuple[str, ...] = (
     "**/*.gif",
     "**/*.jpeg",

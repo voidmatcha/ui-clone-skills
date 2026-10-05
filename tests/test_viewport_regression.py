@@ -7,10 +7,11 @@ do not — trajectory compares then failed on every vw-heavy site (loop-145).
 `--wait <ms>` is equally dead: scripts believed they were settling for N ms
 and waited 0.
 
-The supported sequence is `open` then `set viewport <w> <h>` (shared helper:
-scripts/lib/viewport.sh `ab_open_at_viewport`, which also asserts
-window.innerWidth post-open). This test bans the dead-flag pattern repo-wide
-so it can never be reintroduced by copy-paste.
+The supported sequence sets the viewport before navigation, opens the URL,
+then sets it once more (shared helper: scripts/lib/viewport.sh
+`ab_open_at_viewport`, which also asserts window.innerWidth post-open). This
+test bans the dead-flag pattern repo-wide so it can never be reintroduced by
+copy-paste.
 """
 
 from __future__ import annotations
@@ -67,5 +68,8 @@ def test_viewport_critical_scripts_set_viewport_explicitly() -> None:
 
 def test_helper_asserts_inner_width() -> None:
     helper = (REPO_ROOT / "scripts/lib/viewport.sh").read_text()
+    pre_navigation = helper.index('agent-browser --session "$session" set viewport')
+    navigation = helper.index('agent-browser --session "$session" open "$url"')
+    assert pre_navigation < navigation
     assert "innerWidth" in helper
     assert "set viewport" in helper

@@ -1,0 +1,257 @@
+"""Regression tests for fast-flow review fixes (qa crash handling, eligibility,
+unmeasurable measurements, component validation, recon failures, repair routing)."""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PIL import Image
+
+from ui_clone.fast import gpu, qa, recon, repair_plan
+
+
+@pytest.fixture(autouse=True)
+def no_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(qa, "_run_agent_browser", lambda _a, **_k: subprocess.CompletedProcess([], 0, "", ""))
+
+
+def _passing_width(width: int) -> dict[str, Any]:
+    return {
+        "width": width, "pass": True, "docHeightRef": 900.0, "docHeightImpl": 900.0,
+        "slices": [], "checks": [], "sections": [], "sectionQuick": [],
+    }
+
+
+# -- finding 2: crashed sweep always saves a failing report ----------------
+
+
+def test_crashed_sweep_saves_failing_report_and_replaces_stale_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = tmp_path / "demo"
+    out.mkdir()
+    (out / "fast-qa.json").write_text(json.dumps({"pass": True}))
+    monkeypatch.setattr(qa, "run_health", lambda *a, **k: {"checks": [], "pass": True})
+
+    def boom(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise ValueError("sweep exploded")
+
+    monkeypatch.setattr(qa, "run_width", boom)
+    rc = qa.main(["https://ref.test/", "http://impl.test/", "demo", "qa", "--ref-root", str(tmp_path), "--jobs", "1"])
+    assert rc == 1
+    report = json.loads((out / "fast-qa.json").read_text())
+    assert report["pass"] is False
+    assert "sweep exploded" in report["scope"]["error"]
+    assert any(c["name"] == "qa-run" and c["pass"] is False for c in report["health"]["checks"])
+
+
+def test_stale_report_removed_when_run_aborts_before_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = tmp_path / "demo"
+    out.mkdir()
+    (out / "fast-qa.json").write_text(json.dumps({"pass": True}))
+    monkeypatch.setattr(qa, "resolve_intro_settle_ms", lambda _recon: (_ for _ in ()).throw(RuntimeError("no recon")))
+    rc = qa.main(["https://ref.test/", "http://impl.test/", "demo", "qa", "--ref-root", str(tmp_path)])
+    assert rc == 2
+    assert not (out / "fast-qa.json").exists()
+
+
+# -- finding 3: eligibility on the effective width set ---------------------
+
+
+def test_explicit_default_widths_stay_acceptance_eligible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(qa, "run_health", lambda *a, **k: {"checks": [], "pass": True})
+    monkeypatch.setattr(qa, "run_width", lambda *a, **k: _passing_width(a[2]))
+    rc = qa.main([
+        "https://ref.test/", "http://impl.test/", "demo", "qa", "--ref-root", str(tmp_path),
+        "--jobs", "1", "--widths", "1440,768,390",
+    ])
+    assert rc == 0
+    report = json.loads((tmp_path / "demo" / "fast-qa.json").read_text())
+    assert report["scope"]["acceptanceEligible"] is True
+
+
+def test_reduced_widths_remain_iteration_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(qa, "run_health", lambda *a, **k: {"checks": [], "pass": True})
+    monkeypatch.setattr(qa, "run_width", lambda *a, **k: _passing_width(a[2]))
+    rc = qa.main([
+        "https://ref.test/", "http://impl.test/", "demo", "qa", "--ref-root", str(tmp_path),
+        "--jobs", "1", "--widths", "390",
+    ])
+    assert rc == 0
+    assert not (tmp_path / "demo" / "fast-qa.json").exists()
+    report = json.loads((tmp_path / "demo" / "fast-qa-iteration.json").read_text())
+    assert report["scope"]["acceptanceEligible"] is False
+
+
+# -- finding 4: zero heights / widths are unmeasurable ---------------------
+
+
+def _patch_run_width(monkeypatch: pytest.MonkeyPatch, *, height: float, inner: int) -> None:
+    monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "_inner_width", lambda _s: inner)
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
+    monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
+    monkeypatch.setattr(qa, "install_gpu_toggle", lambda *a, **k: False)
+    monkeypatch.setattr(qa, "_scroll_to", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "_doc_height", lambda _s: height)
+    monkeypatch.setattr(
+        qa, "capture_and_compare_slice",
+        lambda *a, **k: {"diffFraction": 0.0, "ssim": 1.0, "pass": True},
+    )
+
+
+@pytest.mark.parametrize("height,inner", [(0.0, 1440), (900.0, 0)])
+def test_unmeasurable_height_or_width_fails_width(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, height: float, inner: int,
+) -> None:
+    _patch_run_width(monkeypatch, height=height, inner=inner)
+    report = qa.run_width(
+        "r", "i", 1440, ref_url="https://ref", impl_url="http://impl", ref_root=tmp_path,
+        recon=None, intro_settle_ms=None,
+        slice_threshold=qa.DEFAULT_SLICE_THRESHOLD, ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD,
+    )
+    assert report["pass"] is False
+    assert report["scrollStatus"] == "unmeasurable"
+    assert "unmeasurable" in report["scrollIssue"]
+
+
+# -- finding 5: failed screenshots are not a 0.0 stddev --------------------
+
+
+def test_run_health_fails_when_screenshot_capture_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(qa, "_fetch_impl_page", lambda url, timeout=5.0: (200, "<html>hi</html>", None))
+    monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
+
+    def shot(session: str, path: Path) -> bool:
+        if "impl" in session:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (8, 8), (200, 30, 30)).save(path)
+        return True
+
+    monkeypatch.setattr(qa, "_screenshot", shot)
+    monkeypatch.setattr(qa, "_root_opacity", lambda _s: 1.0)
+    monkeypatch.setattr(qa, "_console_and_error_lines", lambda _s: [])
+    monkeypatch.setattr(qa, "_overflow_metrics", lambda _s: (390.0, 390.0))
+    health = qa.run_health("ref-s", "impl-s", "https://ref", "http://impl", tmp_path, impl_root=None, intro_settle_ms=None)
+    row = next(c for c in health["checks"] if c["name"] == "blank-viewport")
+    assert row["pass"] is False and "screenshot capture failed" in row["detail"]
+    assert health["pass"] is False
+
+
+# -- finding 10: component traversal ---------------------------------------
+
+
+def test_entry_points_reject_traversal_components(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        qa.run_qa("https://r", "http://i", "../evil", "s", ref_root=tmp_path, widths_override=None,
+                  slice_threshold=0.1, ssim_threshold=0.9)
+    with pytest.raises(ValueError):
+        gpu.run_gpu_check("http://i", "../evil", "s", ref_root=tmp_path)
+    with pytest.raises(ValueError):
+        repair_plan.build_repair_plan("https://r", "http://i", "../evil", "s", ref_root=tmp_path)
+    assert gpu.main(["http://i", "../evil", "s", "--ref-root", str(tmp_path)]) == 2
+    assert repair_plan.main(["https://r", "http://i", "../evil", "s", "--ref-root", str(tmp_path)]) == 2
+    assert not (tmp_path.parent / "evil").exists()
+
+
+# -- finding 14: missing agent-browser -------------------------------------
+
+
+def test_recon_missing_agent_browser_writes_error_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing(*_a: Any, **_k: Any) -> Any:
+        raise FileNotFoundError("agent-browser")
+
+    monkeypatch.setattr(recon.subprocess, "run", missing)
+    with pytest.raises(recon.ReconError):
+        recon.AgentBrowser("s").open("https://example.com")
+    monkeypatch.setattr(recon, "build_bundle", lambda path: path.write_text("function motionProbe() {}"))
+    rc = recon.main(["https://example.com", "demo", "sess", "--ref-root", str(tmp_path)])
+    assert rc == 1
+    manifest = json.loads((tmp_path / "demo" / "recon.json").read_text())
+    assert manifest["captureStatus"] == "error"
+
+
+# -- finding 15: repair plan routes check and section rows -----------------
+
+
+def test_repair_plan_routes_failing_checks_and_sections(tmp_path: Path) -> None:
+    ref_dir = tmp_path / "demo"
+    ref_dir.mkdir()
+    qa_json = {
+        "pass": False, "health": {"pass": True, "checks": []}, "gpu": [],
+        "widths": {"1440": {
+            "pass": False, "heightPass": True, "docHeightRef": 900, "docHeightImpl": 900, "slices": [],
+            "checks": [
+                {"name": "typography-parity", "pass": False, "detail": "font mismatch"},
+                {"name": "keyframes-diff", "pass": False, "detail": "missing keyframes"},
+                {"name": "reveal-trigger", "pass": False, "detail": "stuck"},
+                {"name": "transition-fires", "pass": False, "detail": "no fire"},
+                {"name": "runtime-image-validity", "pass": False, "detail": "broken img"},
+                {"name": "ok-check", "pass": True, "detail": ""},
+            ],
+            "sections": [
+                {"slug": "hero", "selector": ".hero", "status": "fail", "reason": "height delta"},
+                {"slug": "foot", "selector": ".foot", "status": "pass"},
+            ],
+        }},
+    }
+    (ref_dir / "fast-qa.json").write_text(json.dumps(qa_json))
+    plan = repair_plan.build_repair_plan("https://ref", "http://impl", "demo", "sess", ref_root=tmp_path)
+    by_target = {i["target"]: i for i in plan["issues"]}
+    for name, script in (
+        ("typography-parity", "typography-parity-check.sh"),
+        ("keyframes-diff", "keyframes-diff.sh"),
+        ("reveal-trigger", "reveal-trigger-check.sh"),
+        ("transition-fires", "transition-compare.sh"),
+        ("runtime-image-validity", "runtime-image-validity-check.sh"),
+    ):
+        assert script in by_target[f"{name}@1440"]["diagnosisCommand"]
+    assert "ok-check@1440" not in by_target
+    assert "section-compare.sh" in by_target["hero@1440"]["diagnosisCommand"]
+    assert "foot@1440" not in by_target
+
+
+# -- finding 24: slice cap truncation --------------------------------------
+
+
+def test_sweep_slice_cap_marks_truncated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from test_fast_recon import FakeBrowser
+
+    monkeypatch.setattr(recon, "build_bundle", lambda path: path.write_text("function motionProbe() {}"))
+    monkeypatch.setattr(recon, "measure_intro_settle", lambda browser: 123)
+    monkeypatch.setattr(recon, "detect_reference_variants", lambda *args: {"loads": 4, "distinct": 1})
+
+    class TallBrowser(FakeBrowser):
+        def __init__(self, session: str, timeout_ms: int = 0) -> None:
+            super().__init__(session, timeout_ms)
+            self._doc_height = 900 * 200
+
+    manifest = recon.run_recon(
+        "https://example.com", "tall", "s", ref_root=tmp_path, widths=[390], timeout_ms=5000,
+        browser_factory=TallBrowser,
+    )
+    assert manifest["artifacts"]["sweep-390"]["truncated"] is True
+    assert manifest["captureStatus"] != "ok"
+
+
+# -- misc: _selector_exists unwraps eval JSON ------------------------------
+
+
+@pytest.mark.parametrize("raw,expected", [("true", True), ('"true"', True), ("false", False), ("null", False)])
+def test_selector_exists_unwraps_eval_json(monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool) -> None:
+    monkeypatch.setattr(qa, "_eval_text", lambda _s, _js: raw)
+    assert qa._selector_exists("s", ".x") is expected

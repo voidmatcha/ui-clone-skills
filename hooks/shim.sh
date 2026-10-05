@@ -18,7 +18,10 @@ fi
 
 case "$_module" in
   ui_clone.hooks.pre_bash)
-    [[ "$_payload" == *"ui_clone.fast"* || -d "$_root/tmp/ref" ]] || exit 0
+    case "$_payload" in
+      *ui_clone.fast*|*bin/ui-clone*|*ui-clone-cli*|*"ui-clone "*) ;;
+      *) [[ -d "$_root/tmp/ref" ]] || exit 0 ;;
+    esac
     ;;
   ui_clone.hooks.default_done)
     [[ -d "$_root/tmp/ref" ]] || exit 0

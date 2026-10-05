@@ -175,6 +175,11 @@ def test_repo_scenarios_stay_within_read_budgets(monkeypatch: pytest.MonkeyPatch
             f"{name}: mandatory path is {words} words, budget {budget}; heaviest docs: "
             f"{results[name]['top_mandatory']}"
         )
+    default = results["reverse-engineering-default-clone"]
+    required = {row["doc"] for row in default["mandatory"]}
+    assert "skills/ui-reverse-engineering/gpu-track.md" not in required
+    assert "skills/ui-reverse-engineering/stateful-experience.md" not in required
+    assert "skills/ui-reverse-engineering/section-spec-coverage.md" not in required
 
 
 def test_skill_reads_command_reports_and_flags_budget(

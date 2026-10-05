@@ -200,7 +200,16 @@ _IMAGES_JS = """(() => {
     complete: img.complete,
     visible: (() => {
       const r = img.getBoundingClientRect();
-      return r.width > 1 && r.height > 1;
+      if (!(r.width > 1 && r.height > 1)) return false;
+      // Visibility is inherited but a child can explicitly restore it.
+      const visibility = getComputedStyle(img).visibility;
+      if (visibility === "hidden" || visibility === "collapse") return false;
+      for (let node = img; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (style.display === "none" || style.contentVisibility === "hidden" ||
+            Number(style.opacity) === 0) return false;
+      }
+      return true;
     })(),
   }));
   return JSON.stringify(images);

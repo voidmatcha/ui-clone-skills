@@ -24,6 +24,7 @@ nature; freeze + first-change alignment validated them on e2e-7).
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -113,6 +114,19 @@ def test_zero_position_pairs_is_vacuous_fail(tmp_path: Path) -> None:
 # color is fixed (identical both sides) or per-session (divergent test).
 _STUB = """#!/usr/bin/env bash
 echo "$@" >> "$AB_CALL_LOG"
+if [[ "$*" == *"window.innerWidth"* ]]; then
+  echo 1440
+  exit 0
+fi
+if [[ "$AB_FORCE_SCROLL_ZERO" == "1" && "$*" == *"const achieved ="* ]]; then
+  echo 0
+  exit 0
+fi
+if [[ "$AB_FORCE_SCROLL_ZERO" == "1" && "$*" == *"lenis.scrollTo(target"* ]]; then
+  # The pre-fix implementation read the target from this request receipt.
+  echo 100
+  exit 0
+fi
 args=("$@")
 for i in "${!args[@]}"; do
   if [[ "${args[$i]}" == "screenshot" ]]; then
@@ -121,8 +135,18 @@ for i in "${!args[@]}"; do
     if [[ -n "$AB_SHOT_COLOR_IMPL" && "$*" == *"-impl"* ]]; then
       color="$AB_SHOT_COLOR_IMPL"
     fi
+    if [[ -n "$AB_SHOT_COLOR_REFCAL" && "$*" == *"-refcal"* ]]; then
+      color="$AB_SHOT_COLOR_REFCAL"
+    fi
+    if [[ "$AB_REFCAL_UNSTABLE_FIRST" == "1" && "$*" == *"-refcal"* && "$path" == *"pos-000.png" ]]; then
+      color="white"
+    fi
     mkdir -p "$(dirname "$path")"
-    magick -size 64x64 "xc:$color" "$path"
+    if [[ "$AB_REFCAL_CORRUPT" == "1" && "$*" == *"-refcal"* ]]; then
+      printf 'invalid image\n' > "$path"
+    else
+      magick -size 64x64 "xc:$color" "$path"
+    fi
   fi
 done
 exit 0
@@ -130,13 +154,27 @@ exit 0
 
 
 def _run_scroll(
-    tmp_path: Path, impl_color: str = "", out_dir: Path | None = None
+    tmp_path: Path, impl_color: str = "", out_dir: Path | None = None,
+    refcal_color: str = "", refcal_unstable_first: bool = False,
+    fake_impl_ssim: str = "", fake_refcal_ssim: str = "",
+    refcal_corrupt: bool = False, force_scroll_zero: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], list[str], Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     stub = bin_dir / "agent-browser"
     stub.write_text(_STUB)
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    if fake_impl_ssim or fake_refcal_ssim:
+        ffmpeg = bin_dir / "ffmpeg"
+        ffmpeg.write_text(
+            "#!/usr/bin/env bash\n"
+            "if [[ \"$*\" == *\"refcal-frames\"* ]]; then\n"
+            "  echo \"All:$AB_FAKE_REFCAL_SSIM\" >&2\n"
+            "else\n"
+            "  echo \"All:$AB_FAKE_IMPL_SSIM\" >&2\n"
+            "fi\n"
+        )
+        ffmpeg.chmod(ffmpeg.stat().st_mode | stat.S_IEXEC)
     log = tmp_path / "calls.log"
     log.write_text("")
     if out_dir is None:
@@ -147,6 +185,12 @@ def _run_scroll(
         AB_CALL_LOG=str(log),
         AB_SHOT_COLOR="gray",
         AB_SHOT_COLOR_IMPL=impl_color,
+        AB_SHOT_COLOR_REFCAL=refcal_color,
+        AB_REFCAL_UNSTABLE_FIRST="1" if refcal_unstable_first else "0",
+        AB_REFCAL_CORRUPT="1" if refcal_corrupt else "0",
+        AB_FORCE_SCROLL_ZERO="1" if force_scroll_zero else "0",
+        AB_FAKE_IMPL_SSIM=fake_impl_ssim,
+        AB_FAKE_REFCAL_SSIM=fake_refcal_ssim,
         PRE_ACTION_WAIT="0",
         SCROLL_SAMPLES="4",
         SCROLL_SETTLE="0",
@@ -222,6 +266,64 @@ def test_scroll_mode_divergent_sides_fail(tmp_path: Path) -> None:
     assert proc.returncode == 1, f"{proc.stdout}\n{proc.stderr}"
     text = (out_dir / "result.txt").read_text()
     assert "Fail: 0" not in text, text
+
+
+def test_scroll_mode_unstable_reference_is_incomplete_not_clone_failure(tmp_path: Path) -> None:
+    """A divergent implementation cannot be blamed when the reference
+    disagrees with its own repeat at the same positions."""
+    proc, _, out_dir = _run_scroll(tmp_path, impl_color="navy", refcal_color="white")
+    assert proc.returncode == 2, f"{proc.stdout}\n{proc.stderr}"
+    text = (out_dir / "result.txt").read_text()
+    assert "Fail: 0" in text, text
+    assert "Unmeasurable: 5" in text, text
+    assert "UNMEASURABLE ref-unstable" in text, text
+
+
+def test_scroll_mode_stable_reference_keeps_clone_failure(tmp_path: Path) -> None:
+    proc, _, out_dir = _run_scroll(tmp_path, impl_color="navy", refcal_color="gray")
+    assert proc.returncode == 1, f"{proc.stdout}\n{proc.stderr}"
+    text = (out_dir / "result.txt").read_text()
+    assert "Fail: 5" in text, text
+    assert "Unmeasurable: 0" in text, text
+
+
+def test_scroll_mode_mixed_reference_instability_keeps_stable_failure(tmp_path: Path) -> None:
+    proc, _, out_dir = _run_scroll(
+        tmp_path, impl_color="navy", refcal_color="gray", refcal_unstable_first=True
+    )
+    assert proc.returncode == 1, f"{proc.stdout}\n{proc.stderr}"
+    text = (out_dir / "result.txt").read_text()
+    assert "Fail: 4" in text, text
+    assert "Unmeasurable: 1" in text, text
+
+
+def test_borderline_impl_cannot_pass_unstable_reference(tmp_path: Path) -> None:
+    proc, _, out_dir = _run_scroll(
+        tmp_path, fake_impl_ssim="0.89", fake_refcal_ssim="0.50"
+    )
+    assert proc.returncode == 2, f"{proc.stdout}\n{proc.stderr}"
+    text = (out_dir / "result.txt").read_text()
+    assert "Fail: 0" in text, text
+    assert "Unmeasurable: 5" in text, text
+
+
+def test_undecodable_reference_calibration_is_unmeasurable(tmp_path: Path) -> None:
+    proc, _, out_dir = _run_scroll(
+        tmp_path, impl_color="navy", refcal_corrupt=True
+    )
+    assert proc.returncode == 2, f"{proc.stdout}\n{proc.stderr}"
+    text = (out_dir / "result.txt").read_text()
+    assert "reference calibration SSIM unavailable" in text, text
+    assert "Unmeasurable: 5" in text, text
+
+
+def test_lenis_zero_is_recorded_as_achieved_not_target(tmp_path: Path) -> None:
+    proc, lines, out_dir = _run_scroll(tmp_path, force_scroll_zero=True)
+    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
+    manifest = json.loads((out_dir / "scroll-chunk-manifest.json").read_text())
+    for side in ("ref", "impl"):
+        assert set(manifest["scrollPositions"][side].values()) == {0}
+    assert any("const achieved =" in line for line in lines)
 
 
 def test_scroll_mode_clears_stale_frames_from_prior_runs(tmp_path: Path) -> None:

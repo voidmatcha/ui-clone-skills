@@ -70,6 +70,21 @@ def test_transition_no_runtime_signal() -> None:
     assert teardown.transition_has_runtime_signal(transition, runtime_dump) is False
 
 
+def test_generic_runtime_key_does_not_corroborate_transition() -> None:
+    runtime_dump = {"sections": [{"name": "other"}], "gsapTimelines": [{"targets": [".word-reveal"]}]}
+    assert teardown.transition_has_runtime_signal(
+        {"id": "a", "target": ".sections", "animation": {}}, runtime_dump) is False
+    # A bare tag-name selector never corroborates, even if a dump string mentions it.
+    assert teardown.transition_has_runtime_signal(
+        {"id": "b", "target": "section", "animation": {}},
+        {"gsapTimelines": [{"targets": ["section.hero"]}]}) is False
+    # Token boundaries: ".word" must not match ".word-reveal".
+    assert teardown.transition_has_runtime_signal(
+        {"id": "c", "target": ".word", "animation": {}}, runtime_dump) is False
+    assert teardown.transition_has_runtime_signal(
+        {"id": "d", "target": ".word-reveal", "animation": {}}, runtime_dump) is True
+
+
 def test_build_motion_inventory_tags_confirmed_and_inferred() -> None:
     transition_spec = {
         "transitions": [
@@ -179,8 +194,109 @@ def test_generate_report_on_empty_ref_dir_is_graceful(tmp_path: Path) -> None:
     report = teardown.generate_report(ref)
     assert "# Teardown" in report
     assert "unknown" in report.lower()
-    # Every declared artifact should show up as a Gaps entry when absent.
+    # Legacy mode remains explicit when no current recon exists.
     assert "pipeline-state.json" in report
+
+
+def test_generate_report_uses_current_fast_artifacts(tmp_path: Path) -> None:
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    _write(
+        ref,
+        "recon.json",
+        {
+            "url": "https://example.com",
+            "captureStatus": "ok",
+            "steps": [{"step": "open", "ok": True}],
+            "sections": [{"index": 0, "selector": "main > section", "top": 0, "height": 900}],
+            "gpuSurfaces": [],
+            "clippedContent": [],
+        },
+    )
+    _write(ref, "tokens-1440.json", {"fonts": [{"value": "Inter / 400"}], "colors": [{"value": "#fff"}]})
+    _write(ref, "motion.json", {"lenis": {"detected": True}})
+    _write(ref, "motion-summary.json", {"counts": {"transitions": 4}})
+    _write(
+        ref,
+        "fast-qa.json",
+        {
+            "pass": True,
+            "scope": {"mode": "final", "acceptanceEligible": True},
+            "widths": {"1440": {"pass": True}},
+            "gpu": [],
+        },
+    )
+
+    report = teardown.generate_report(ref)
+
+    assert "Recon status: ok" in report
+    assert "Transitions detected: 4" in report
+    assert "main > section" in report
+    assert "Final Fast QA: PASS" in report
+    assert "pipeline-state.json" not in report
+    assert "clonability-report.json" not in report
+
+
+def test_current_artifacts_win_over_stale_legacy_artifacts(tmp_path: Path) -> None:
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    _write(
+        ref,
+        "recon.json",
+        {
+            "url": "https://current.example",
+            "captureStatus": "ok",
+            "steps": [],
+            "sections": [{"index": 0, "selector": "main.current"}],
+        },
+    )
+    _write(ref, "tokens-1440.json", {})
+    _write(ref, "motion-summary.json", {"counts": {"transitions": 1}})
+    _write(ref, "motion.json", {"transitions": [{"property": "opacity"}]})
+    _write(
+        ref,
+        "transition-spec.json",
+        {
+            "transitions": [
+                {
+                    "id": "stale",
+                    "trigger": "load",
+                    "target": ".stale",
+                    "animation": {"type": "old-effect"},
+                }
+            ]
+        },
+    )
+    _write(ref, "extracted.json", {"sections": [{"index": 0, "selector": "main.stale"}]})
+    _write(ref, "animation-runtime-dump.json", {"gsap": {"tweens": [1]}})
+
+    report = teardown.generate_report(ref)
+
+    assert "main.current" in report
+    assert "main.stale" not in report
+    assert "motion.json#transitions" in report
+    assert "animation-runtime-dump.json#gsap" not in report
+
+
+def test_iteration_fast_qa_is_not_reported_as_final_pass(tmp_path: Path) -> None:
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    _write(
+        ref,
+        "fast-qa.json",
+        {
+            "pass": True,
+            "scope": {"mode": "iteration", "acceptanceEligible": False},
+            "widths": {"390": {"pass": True}},
+            "gpu": [],
+        },
+    )
+
+    report = teardown._verification_section(ref)
+
+    rendered = "\n".join(report)
+    assert "Final Fast QA: INCOMPLETE" in rendered
+    assert "Final Fast QA: PASS" not in rendered
 
 
 # --- determinism ------------------------------------------------------------
@@ -225,6 +341,19 @@ def test_generate_report_is_deterministic(tmp_path: Path) -> None:
 
 
 # --- CLI ---------------------------------------------------------------
+
+
+def test_teardown_inventories_removed_initial_overlay(tmp_path: Path) -> None:
+    _write(tmp_path, "load-lifecycle.json", {"overlays": [
+        {"selector": ".fruit-loader", "firstSeenMs": 100, "exitMs": 3500},
+        {"selector": ".hero", "firstSeenMs": 0, "exitMs": None},
+    ]})
+    report = teardown.generate_report(tmp_path)
+    initial = report.split("## Initial-load overlays")[1].split("## Typography")[0]
+    assert ".fruit-loader" in initial
+    assert "OBSERVED" in initial
+    assert "load-lifecycle.json" in initial
+    assert ".hero" not in initial
 
 
 def test_cli_writes_default_output_file(tmp_path: Path) -> None:
