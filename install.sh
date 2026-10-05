@@ -2258,9 +2258,9 @@ EOF
       Codex: restart the CLI to pick up the registered marketplace plugin.
              Verify plugin: codex plugin list | grep '${PLUGIN_NAME}@${CODEX_MARKETPLACE_NAME}'
              Source: ${CODEX_PLUGIN_DIR} is a public-skill projection symlinked to ${REPO_ROOT}
-             Clone workspaces configure hooks automatically through the ui-reverse-engineering skill.
-             Manual setup: ui-clone hooks enable --project-root <clone-project>
-             Review /hooks if prompted, then start a fresh Codex session.
+             The default workflow is skills-only and needs no project hook setup.
+             Optional guards: ui-clone hooks enable --project-root <clone-project>
+             If enabled, review /hooks when prompted and start a fresh Codex session.
 EOF
     fi
     cat <<EOF

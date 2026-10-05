@@ -14,9 +14,36 @@ For Claude Code: the installer registers the local projection at `~/plugins/ui-c
 
 For Codex: the installer reuses the same lightweight plugin projection, writes `~/.agents/plugins/marketplace.json`, and runs `codex plugin add ui-clone-skills@local`. The global plugin is skills-only and contains the three public skills. Verify it with `codex plugin list | grep 'ui-clone-skills@local (installed)'`.
 
-Codex enforcement hooks are project-scoped. The `ui-reverse-engineering` preflight runs `ui-clone hooks status` and, when needed, enables the canonical six routes under the current workspace's `.codex/hooks.json`. This keeps unrelated sessions at zero ui-clone routes. A newly enabled or changed manifest may require one `/hooks` trust review and a fresh session; the skill surfaces that boundary instead of claiming the current session reloaded it. Installation and updates automatically remove legacy ui-clone entries from `~/.codex/hooks.json` while preserving every foreign hook and trust-state entry.
+Codex installation is skills-only by default; the measured workflow does not
+require hooks. Maintainers who want project-local completion guards may enable
+the three current routes explicitly with `ui-clone hooks enable --project-root
+<clone-project>`, review `/hooks` if prompted, and start a fresh session.
+Installation and updates remove legacy ui-clone entries from
+`~/.codex/hooks.json` while preserving foreign hooks and trust-state entries.
 
 The installer is idempotent: it bootstraps shared dependencies, registers the local checkout for whichever host(s) are present, and skips anything already installed.
+
+## Upgrading to 0.9.0
+
+Version 0.9.0 replaces the legacy strict, resumable gate pipeline with the
+measured default flow: run `python -m ui_clone.fast recon`, build from its
+evidence, then run `python -m ui_clone.fast qa` after composition. Removed
+pipeline and gate commands are no longer compatibility entry points. Evidence
+from an older run may still help diagnosis, but it is not current completion
+evidence; produce a fresh `fast-qa.json` for the implementation being accepted.
+
+After upgrading, rerun the installer and start a fresh host session so the new
+versioned plugin cache and hook manifest are active:
+
+```bash
+./install.sh --no-deps
+```
+
+If an existing Codex workspace opted into `.codex/hooks.json`, refresh it with
+`ui-clone hooks enable --project-root <clone-project>` to replace deleted
+strict-pipeline routes with the current three-route manifest, or run
+`ui-clone hooks disable --project-root <clone-project>` to use the skills-only
+default. Review `/hooks` if prompted, then start a fresh Codex session.
 
 ## Use a development checkout as the plugin source
 

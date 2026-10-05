@@ -17,7 +17,7 @@
   <a href="README.md">🇺🇸 English</a> | <strong>🇰🇷 한국어</strong> | <a href="README.ja.md">🇯🇵 日本語</a> | <a href="README.zh-cn.md">🇨🇳 简体中文</a>
 </p>
 
-<!-- README-CANONICAL-REVISION: sha256=55f1223059002273a70775e8aceaeed755781f53a09ba59cad6e4c7eb48ae08b; bytes=exact-README.md-UTF-8; translation-quality=not-attested -->
+<!-- README-CANONICAL-REVISION: sha256=168f6ddada0f5ecb1316e810c99f3c52943a2a8e3a4ee539d3b3cc0b044187f7; bytes=exact-README.md-UTF-8; translation-quality=not-attested -->
 
 `ui-clone-skills`는 실제 웹사이트를 근거 기반의 React + Tailwind 구현으로 바꿉니다. 렌더링된 페이지를 캡처하고, 실제 CSS와 에셋을 내려받으며, 반응형 스타일과 계산된 스타일을 읽고, JavaScript 번들에서 애니메이션 매개변수를 복원한 뒤 여러 뷰포트와 상호작용 상태에서 결과를 검증합니다.
 
@@ -35,8 +35,8 @@
 플러그인을 설치한 다음, 코딩 에이전트에 실제 URL과 대상, 출력 디렉터리를 알려 주세요.
 
 ```text
-Clone the hero and pricing sections from https://example.com into React + Tailwind.
-Preserve the responsive layout, scroll reveals, and hover motion. Output to ./out/.
+Clone the full page at https://example.com into React + Tailwind.
+Preserve its responsive layout, scroll reveals, and hover motion. Output to ./out/.
 ```
 
 먼저 `ui-reverse-engineering`을 사용하세요. 측정 중심의 조사를 실행하고, 각 섹션을 DOM 또는 GPU 트랙으로 배정한 다음 측정 명세로 구현하여 마지막에 한 번 검증합니다. 이미 확보한 근거는 버리지 않습니다.
@@ -90,7 +90,7 @@ JavaScript 번들에 숨은 애니메이션 매개변수가 중요하거나, 기
 - 절대 오차(AE), SSIM, 섹션 단위 시각 비교
 - 스크롤 끝, 리빌 트리거, 호버, 클릭, 전환 상태 비교
 - 캡처한 스크롤, 호버, 클릭, 전환 상태의 쌍 모션 비교
-- 추출한 모션 항목과 구현 훅 사이의 정적 커버리지
+- 사용된 키프레임, 스크롤 리빌, 호버 상태, 활성 GPU 표면의 런타임 검사
 
 일상적인 비교에는 모델이 모든 스크린샷을 판단하게 하는 대신 결정론적 스크립트를 사용합니다. 이미지 확인은 메트릭과 계산된 스타일만으로 불일치 원인을 설명할 수 없을 때만 사용합니다.
 
@@ -128,7 +128,7 @@ Claude Code와 Codex는 동일한 세 가지 공개 스킬을 제공합니다. �
 tmp=$(mktemp) && curl -LsSf -o "$tmp" https://raw.githubusercontent.com/voidmatcha/ui-clone-skills/main/install.sh && bash "$tmp" && rm -f "$tmp"
 ```
 
-호스트 하나만 대상으로 삼으려면 `--claude-only` 또는 `--codex-only`를 사용하세요. Claude Code에는 플러그인과 라이프사이클 훅을 설치합니다. Codex에는 공개 스킬 세 가지를 설치하고, 워크스페이스에서 `ui-reverse-engineering`을 처음 실행할 때 프로젝트 로컬 훅을 활성화합니다.
+host 하나만 대상으로 삼으려면 `--claude-only` 또는 `--codex-only`를 사용하세요. Claude Code에는 플러그인과 lifecycle hook을 설치합니다. Codex에는 공개 skill 세 가지를 설치하며, 기본 워크플로에는 프로젝트 로컬 hook이 필요하지 않습니다.
 
 설치하거나 업데이트한 뒤에는 Claude Code를 재시작하고 일반 `claude` 세션을 여세요. `--plugin-dir`를 추가하면 개발용 복사본이 중복으로 로드됩니다. 설치 프로그램은 배포 원본과 설치된 캐시의 내용을 비교하며, 같은 버전의 오래된 파일이 남아 있으면 업데이트 성공으로 처리하지 않고 이를 알립니다.
 

@@ -33,8 +33,8 @@ This is motion forensics for the animated web. It is built for pages where a scr
 Install the plugin, then give your coding agent a live URL, a target, and an output directory:
 
 ```text
-Clone the hero and pricing sections from https://example.com into React + Tailwind.
-Preserve the responsive layout, scroll reveals, and hover motion. Output to ./out/.
+Clone the full page at https://example.com into React + Tailwind.
+Preserve its responsive layout, scroll reveals, and hover motion. Output to ./out/.
 ```
 
 Start with `ui-reverse-engineering`. It runs measured recon, routes each section to the DOM or GPU track, builds from the resulting specs, and verifies once at the end without throwing away usable evidence.
@@ -60,7 +60,7 @@ Open-source website recreation tools start from different evidence and stop at d
 | Project | Best fit | Boundary compared with `ui-clone-skills` |
 | --- | --- | --- |
 | [Screenshot to Code](https://github.com/abi/screenshot-to-code) | Turn screenshots, mockups, Figma designs, or screen recordings into HTML, React, or Vue | Generates from visual input; `ui-clone-skills` starts from a live URL and inspects CSS, bundles, runtime state, and interaction evidence |
-| [AI Website Cloner Template](https://github.com/JCodesMore/ai-website-cloner-template) | Build a Next.js clone with computed-style research, interaction sweeps, real assets, and parallel builder agents | The closest overlap in this set; `ui-clone-skills` adds reusable capture, diagnosis, and audit workflows, bundle-derived motion specs, resumable gates, and deterministic visual and motion checks |
+| [AI Website Cloner Template](https://github.com/JCodesMore/ai-website-cloner-template) | Build a Next.js clone with computed-style research, interaction sweeps, real assets, and parallel builder agents | The closest overlap in this set; `ui-clone-skills` adds reusable capture, diagnosis, and audit workflows, bundle-derived motion specs, and deterministic final visual and motion checks |
 | [Open Lovable](https://github.com/firecrawl/open-lovable) | Use a chat application and Firecrawl to recreate a website as a React app | Focuses on the app-generation experience; `ui-clone-skills` focuses on forensic artifacts and measured parity across an agent pipeline |
 | [GoClone](https://github.com/goclone-dev/goclone) | Download HTML, CSS, JavaScript, images, and links as a browsable static mirror | Preserves site files for offline browsing; `ui-clone-skills` produces a React + Tailwind implementation and tests responsive and interactive behavior |
 
@@ -88,7 +88,7 @@ A successful build, HTTP 200, matching page title, or convincing screenshot is n
 - Absolute error (AE), SSIM, and section-level visual comparison
 - Scroll-end, reveal-trigger, hover, click, and transition-state comparison
 - Paired motion comparisons for captured scroll, hover, click, and transition states
-- Static coverage of extracted motion entries against implementation hooks
+- Runtime checks for used keyframes, scroll reveals, hover states, and live GPU surfaces
 
 Routine comparison uses deterministic scripts instead of asking a model to judge every screenshot. Image inspection is reserved for scoped diagnosis when metrics and computed styles cannot explain a mismatch.
 
@@ -126,7 +126,7 @@ Run the installer once. It registers the plugin for every supported host CLI fou
 tmp=$(mktemp) && curl -LsSf -o "$tmp" https://raw.githubusercontent.com/voidmatcha/ui-clone-skills/main/install.sh && bash "$tmp" && rm -f "$tmp"
 ```
 
-Use `--claude-only` or `--codex-only` to target one host. Claude Code receives the plugin and lifecycle hooks. Codex receives the three public skills and enables project-local hooks when `ui-reverse-engineering` first runs in a workspace.
+Use `--claude-only` or `--codex-only` to target one host. Claude Code receives the plugin and lifecycle hooks. Codex receives the three public skills; the default workflow needs no project-local hooks.
 
 Restart Claude Code after installation or an update, then start a normal `claude` session. Adding `--plugin-dir` would load a second development copy. The installer checks delivered cache contents against the shipped source and reports stale same-version files instead of claiming the update succeeded.
 

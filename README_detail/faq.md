@@ -16,10 +16,28 @@ Yes — `ui-clone-skills` supports both Next.js and Tailwind v4. Output is frame
 No — `ui-clone-skills` doesn't need an OpenAI API or any third-party LLM beyond Claude or Codex. System dependencies are local CLI tools (`agent-browser`, `imagemagick`, `dssim`, `ffmpeg`, `uv` + Python 3.11) — see [Requirements](../README.md#requirements). The same skills run unchanged on Claude Code or Codex from a single `install.sh` one-liner.
 
 ### How does the "no vision tokens" claim work — when *do* you use vision tokens?
-Routine verification uses CLI tools — [ImageMagick AE (Absolute Error)](https://usage.imagemagick.org/compare/) for pixel diff and `dssim` for [SSIM-based](https://ece.uwaterloo.ca/~z70wang/research/ssim/) structural similarity (the original Wang/Bovik 2004 metric, [IEEE TIP](https://ieeexplore.ieee.org/document/1284395/)) — and never sends screenshots to the LLM. Vision tokens are used in exactly two places: (1) reading a single diff image on AE/SSIM failure to diagnose what's wrong, (2) Phase E final semantic review (~44K tokens, mandatory before declaring done). All other comparison is image-bytes-to-CLI, not image-bytes-to-LLM.
+Routine verification uses CLI tools — [ImageMagick AE (Absolute Error)](https://usage.imagemagick.org/compare/) for pixel diff and `dssim` for [SSIM-based](https://ece.uwaterloo.ca/~z70wang/research/ssim/) structural similarity (the original Wang/Bovik 2004 metric, [IEEE TIP](https://ieeexplore.ieee.org/document/1284395/)) — and never sends screenshots to an LLM. Vision is optional and reserved for scoped diagnosis of a diff image when metrics and computed styles cannot explain the mismatch; final acceptance remains deterministic.
 
 ### Is the output production-ready?
-Production-ready as React + Tailwind code (typed JSX, original class names, real animation values), not as a production *site*. Cloned designs are subject to copyright, trademark, and font licensing — see [Responsible use](./responsible-use.md). Intended cases are learning, prototyping, internal tools, and rebuilding your own previous site; commercial deployment of cloned third-party designs is not.
+The output is a React + Tailwind implementation, not a production-readiness guarantee. Review the code and its recorded validation gaps before deployment. Cloned designs are subject to copyright, trademark, and font licensing — see [Responsible use](./responsible-use.md). Intended cases are learning, prototyping, internal tools, and rebuilding your own previous site; commercial deployment of cloned third-party designs is not.
+
+### Can static QA pass while the initial transition fails?
+Yes. Settled layout, working controls, and temporal pixels are separate claims.
+Report masks and calibration explicitly: a distribution match establishes only
+structural similarity; if strict frame comparison fails, temporal parity remains
+unmeasurable, not a calibrated pass.
+First-paint video includes script and font readiness as well as animation.
+Observe dependency readiness, reveal onset, and exit separately before changing
+timing; matching duration alone cannot overturn a failed pixel comparison.
+Retain the failure rather than fitting an artificial delay or loosening a gate.
+
+### Does more verification necessarily mean more model tokens?
+No. Local frame extraction and pixel comparisons consume compute and elapsed
+time; model context grows when their outputs are read or repeated. Preserve
+full evidence on disk, return compact verdicts, and inspect only the failing
+target's DOM, styles, or bundle slice. Compare equivalent validated scope,
+report cached and uncached input separately, and do not mix benchmark runs
+with later repair or skill-maintenance costs.
 
 ### What happens when extraction fails or the site uses paid fonts / DRM canvas?
 Recon records the failing capture step and its error in `recon.json`; final QA

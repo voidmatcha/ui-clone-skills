@@ -17,7 +17,7 @@
   <a href="README.md">🇺🇸 English</a> | <a href="README.ko.md">🇰🇷 한국어</a> | <a href="README.ja.md">🇯🇵 日本語</a> | <strong>🇨🇳 简体中文</strong>
 </p>
 
-<!-- README-CANONICAL-REVISION: sha256=55f1223059002273a70775e8aceaeed755781f53a09ba59cad6e4c7eb48ae08b; bytes=exact-README.md-UTF-8; translation-quality=not-attested -->
+<!-- README-CANONICAL-REVISION: sha256=168f6ddada0f5ecb1316e810c99f3c52943a2a8e3a4ee539d3b3cc0b044187f7; bytes=exact-README.md-UTF-8; translation-quality=not-attested -->
 
 `ui-clone-skills` 将一个真实网站转化为有证据支撑的 React + Tailwind 实现。它会捕获浏览器实际渲染的页面，下载真实的 CSS 和资源，读取响应式样式与计算样式，从 JavaScript bundle 中还原动画参数，并在不同视口和交互状态下验证结果。
 
@@ -35,11 +35,11 @@
 安装插件，然后向你的编码智能体提供一个真实 URL、目标范围和输出目录：
 
 ```text
-Clone the hero and pricing sections from https://example.com into React + Tailwind.
-Preserve the responsive layout, scroll reveals, and hover motion. Output to ./out/.
+Clone the full page at https://example.com into React + Tailwind.
+Preserve its responsive layout, scroll reveals, and hover motion. Output to ./out/.
 ```
 
-从 `ui-reverse-engineering` 开始。它会检测已有运行，从最后一个已经验证的流水线状态继续，并根据证据路由到捕获、提取、生成、验证或差异诊断流程，不会丢弃仍可使用的证据。
+从 `ui-reverse-engineering` 开始。它会执行以测量为中心的侦察，将每个区块分配到 DOM 或 GPU 路径，根据所得规格进行构建，并在最后统一验证一次，同时保留仍可使用的证据。
 
 ## 它有何不同
 
@@ -90,7 +90,7 @@ Preserve the responsive layout, scroll reveals, and hover motion. Output to ./ou
 - 绝对误差（AE）、SSIM 和区块级视觉对比
 - 滚动终点、显现触发、悬停、点击和过渡状态对比
 - 对捕获的滚动、悬停、点击和过渡状态进行成对运动对比
-- 静态检查提取出的运动条目是否被实现钩子覆盖
+- 对使用中的关键帧、滚动显现、悬停状态和实时 GPU 表面执行运行时检查
 
 常规对比使用确定性脚本，而不是让模型判断每一张截图。只有在指标和计算样式无法解释差异时，才会直接检查图像。
 
@@ -128,7 +128,7 @@ Claude Code 和 Codex 都会公开相同的三个技能。两个宿主适配器�
 tmp=$(mktemp) && curl -LsSf -o "$tmp" https://raw.githubusercontent.com/voidmatcha/ui-clone-skills/main/install.sh && bash "$tmp" && rm -f "$tmp"
 ```
 
-使用 `--claude-only` 或 `--codex-only` 仅安装到一个宿主。Claude Code 会获得插件和生命周期钩子。Codex 会获得三个公开技能，并在 `ui-reverse-engineering` 首次于某个工作区运行时启用项目本地钩子。
+使用 `--claude-only` 或 `--codex-only` 仅安装到一个宿主。Claude Code 会获得插件和生命周期钩子。Codex 会获得三个公开技能；默认工作流不需要项目本地钩子。
 
 安装或更新后，请重启 Claude Code，再启动普通的 `claude` 会话。添加 `--plugin-dir` 会重复加载开发副本。安装程序会将已安装缓存与分发源文件进行比较；如果同一版本仍残留旧文件，会报告问题，而不是宣称更新成功。
 

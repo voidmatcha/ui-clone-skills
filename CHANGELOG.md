@@ -2,8 +2,240 @@
 
 ## [Unreleased]
 
-### Fixed
+- Transition recording now estimates PNG frame space up front (fps x duration x
+  resolution, ~121 KB/frame at 1440x900, including delta sets) and stops before
+  recording with what to free; `transition-frames-clean.sh` is an opt-in
+  dry-run/`--apply` cleanup of recomputable delta frame PNGs.
+- Review hardening: the completion guard now recognizes `node bin/ui-clone`,
+  `npx ui-clone-cli`, and option-first or `sh -c`-wrapped invocations, honors
+  the payload cwd for relative `--ref-root`, and prunes `node_modules` when
+  checking implementation staleness. Fast QA always writes a report (a crashed
+  sweep can no longer leave a stale PASS), treats 0/0 heights and failed
+  health screenshots as unmeasurable, keeps an explicit default `--widths`
+  acceptance-eligible, validates `component`, and routes failing check and
+  section rows into `repair-plan` issues. Shell helpers pass selectors and
+  paths through argv/JSON instead of sed or `python3 -c` interpolation,
+  `ab_reap` is opt-in (`UI_CLONE_AB_REAP=1`) so it no longer kills other
+  sessions, and CI shellcheck and secret scans now cover `skills/` scripts.
+- Skill docs: the three public `SKILL.md` files open with Use when / Input /
+  Output / First command; stale phase wording, undefined variables, and broken
+  paths were removed, and `docs/agent-cli.md` lists all four subcommands.
+- Restored React + TypeScript + Tailwind as the default clone deliverable.
+  Static HTML with imperative scripts or a React wrapper around one captured
+  page string no longer satisfies that claim; final QA records stack evidence
+  and labels captured-markup or user-requested alternate-stack outputs.
+- Full-range 8-bit `yuvj420p` video now uses the same bounded RGB24 PNG
+  extraction estimate as `yuv420p`; this avoids a false disk-capacity stop
+  without changing frame resolution or the live free-space reserve.
+- The default clone read path now keeps GPU, incomplete-section, and gated
+  experience guidance conditional. A focused stateful-experience branch maps
+  reachable states without adding game-like checks to ordinary pages; the read
+  budget now guards the smaller default path.
+- Fast QA recognizes captured SSR markup served directly from a Vite root
+  `index.html` without confusing a large CSS-only app shell for captured DOM.
+  Repair-plan click routing requires a target viewport marker, so aggregate
+  `UNMEASURABLE` summaries cannot become bogus target IDs and rerun commands.
+- Fast QA probes clone GPU contexts at each reference surface's capture scroll
+  position, waits boundedly for delayed context creation, and prefers the
+  matching surface identity before checking viewport overlap and origin.
+  Displaced live canvases report their offset instead of being called absent;
+  unreachable reference crops remain incomplete.
+- Hover CSS discovery preserves escaped Tailwind variant colons when removing
+  the `:hover` suffix, instead of producing unusable truncated selectors.
+- Font parity waits for the recon-measured intro exit before sampling both
+  pages, reducing comparisons between settled page copy and preloader text.
+- CSS-preservation guidance warns against restoring SSR inline styles by
+  tag/class ordinal when hydration interleaves client-only nodes.
+- Click recordings press the real pointer (move, down, up) at the visible
+  target center when that point hit-tests to the target, and fall back to a
+  DOM `click()` only otherwise. Pointer-gesture handlers such as Framer/motion
+  `onTap` ignore synthetic clicks, which left reference menus unopened and the
+  comparison UNMEASURABLE. Receipts record the `dispatch` mode.
+- Hover comparison accepts the documented `selector` key (as well as
+  `target`) on authored `transition-spec.json` hover rows, so those rows stay
+  protected obligations instead of being silently dropped to `0/0` coverage.
+- Recon motion probe detects bundled Lenis (no `window.lenis`) from
+  `globalThis.lenisVersion` or `html.lenis`, so `hasSmoothScroll` and the
+  animation stack no longer report native scroll for Lenis-driven pages.
+- Resource mirror splits `srcset` candidates only on ASCII whitespace, so CMS
+  filenames containing U+202F or U+00A0 (for example macOS screenshot names)
+  are no longer truncated into 404 requests.
+- Hover/click recorders now wait for the measured intro settle after
+  `record start` reloads the page in a fresh context, on reference,
+  implementation, and calibration sides, before probing target ROIs. The
+  intro-settle helper falls back to default-flow `recon.json` `introSettleMs`
+  when no clonability report exists, and the wrappers export it.
+- Visual-debug routing asks to check reference fps quality guards before
+  attributing slice or motion failures and to report early real-progress
+  loader completion on locally served assets as environment timing.
+- Resource mirror now classifies fetch-initiated 3D/scene runtime assets
+  (`.glb`, `.gltf`, `.splinecode`, `.riv`, `.ktx2`, `.basis`, `.drc`, `.hdr`,
+  `.exr`, `.usdz`, and `model/gltf-*` responses) as mirrorable `model`
+  evidence instead of skipping them as non-mirrorable fetches.
+- Splash comparison leaves video/canvas unmasked by default, treats explicit
+  masks as diagnostic-only, and records mask scope and final verdict. Stable
+  reference divergence no longer triggers automatic recapture; unstable
+  reference arcs remain unmeasurable. Preflight now estimates all three
+  recording families, and navigation timing receipts aid attribution.
+- Image inventory excludes non-rendered GPU carrier images hidden by computed
+  visibility, display, content visibility, or zero-opacity ancestry while
+  retaining visible broken and offscreen images as evidence.
+- Font parity skips provably fully clipped text owners or ancestors, including
+  accessibility route announcers; absent usable text remains inconclusive.
+- A failed scroll trajectory pre-filter skips redundant dense scroll video but
+  still measures an independently requested splash, retaining both mode
+  outcomes and an aggregate failure.
+- An unscoped final Fast QA sweep always includes the canonical responsive
+  widths even when recon sampled only one width. Explicitly reduced desktop
+  bands now produce iteration evidence instead of acceptance-eligible reports.
+- Video transition comparison now checks projected frame-family storage before
+  extraction and normalization, monitors its free-space reserve while writing,
+  retains partial evidence on a capacity stop, and propagates a distinct
+  `INCOMPLETE_RESOURCE_BLOCKED` outcome through the motion wrapper.
+- Fast QA records bounded visible image and CSS-background state around paired
+  screenshots. Changing or mismatched receipts flag attribution uncertainty
+  without masking pixels or changing the visual verdict; the probe runs after
+  animation normalization and respects a visible child's CSS visibility override.
+- Fast QA now marks whole-page scroll coverage unmeasurable when multiple
+  recorded content sections lie beyond the reachable driver height, while
+  retaining valid top-slice metrics and listing uncaptured sections. Offscreen
+  GPU results retain the selected scroll driver, requested/observed offsets,
+  and live reference rectangle without promoting context liveness to fidelity.
+- Fast QA now retains each run's report and referenced screenshots under an
+  attempt-specific path; a targeted or interrupted rerun no longer replaces
+  earlier visual evidence. The top-level report remains the latest entrypoint.
+- Incomplete speculative click discovery no longer prevents declared controls
+  from being measured, but still blocks a clean aggregate verdict. CSS
+  preservation guidance now covers Tailwind selector isolation, responsive
+  runtime-owned inline state, and SVG-fragment-safe asset rewriting.
+- Quiet section comparison recognizes a freshly replaced result even when
+  macOS shell timestamp comparisons round both files to the same second.
+- Recon preserves unresolved opaque iframe inspection obligations even when
+  the parent page has no qualifying GPU canvas. Fast QA now blocks explicit
+  unresolved obligations and reports evidence-backed content/auxiliary
+  decisions; it checks receipts, not cross-origin pixels or runtime itself.
+- GPU recon keeps unique canvas identities and rejects ambiguous selectors.
+  Fast QA measures each reference surface after scroll activation; offscreen or
+  invalid crops remain incomplete, and repeated selector names no longer share
+  frame artifact paths. A static motion sample alone still does not certify an
+  untested scroll or interaction effect.
+- Font parity samples corresponding visible direct text instead of unrelated
+  ancestor wrappers; missing or different targets are inconclusive rather
+  than falsely labeled as a font substitution. Declared-face load diagnostics
+  remain separate from rendered-text parity.
+- Hover verification reconciles every spec-declared selector against measured,
+  documented-skip, or runtime fallback evidence. A selector omitted by a
+  reduced fallback plan is incomplete, not silently covered; the repair plan
+  retains that selector instead of reporting an empty queue.
+- Scroll-position calibration now separates stable implementation failures
+  from unstable-reference measurements. Both block acceptance, but the latter
+  returns the existing unmeasurable status instead of blaming component code.
+  Missing calibration metrics remain unmeasurable, and Lenis position receipts
+  record achieved offsets after settling rather than requested targets.
+- Selector-motion intermediate PNGs use lossless low-compression encoding.
+  Focused decoded-pixel tests pass; a sample encoding operation was faster,
+  but an end-to-end runtime improvement has not yet been measured.
+- The clone entrypoint now directs minified-source lookup to bounded excerpts
+  and long QA to one owner with changed-status reads. Fresh runs showed
+  megabyte-scale line-grep output and repeated in-progress QA reads; no
+  token or wall-time reduction is claimed without a follow-up measurement.
 
+## [0.9.0] - 2026-10-01
+
+### Release finalization
+
+- Recon saves bounded specs for substantial scroll-inserted DOM and marks
+  failed or scan-limited capture incomplete. Element-limited settled specs get
+  one bounded retry, preserving both attempts.
+- Captured-markup scaffolds retain inline SVG paint, mask gradients, responsive
+  opt-out widths, and form hint attributes; collapsed hover-only decorations
+  no longer masquerade as content reveals.
+- Recon resolves reference paths in the caller's workspace before delegating to
+  the browser host. Selector recordings retain raw clock/onset diagnostics;
+  first captures check free space, and failed splash retries keep their raw
+  attempts instead of overwriting evidence.
+- No-scroll trajectories no longer count as passed physical-scroll checks.
+  Reference-calibration navigation failures fall back to a labeled strict
+  comparison instead of being reported as implementation divergence. The
+  standalone resource mirror also runs under a host Python 3.9 interpreter.
+- Asset metadata now retains captured `<head>` inline styles alongside linked
+  CSS in source order, so custom properties and startup layout rules remain
+  available to the clone; the CSS-preservation recipe requires both forms.
+- Hover discovery retains failures as `UNMEASURABLE` with a diagnostic log;
+  its CSSOM traversal now records style rules even when Chrome exposes an empty
+  nested `cssRules` list, so observed `:hover` selectors cannot disappear. A
+  speculative sample with zero measured targets and no runtime-verified fallback
+  is incomplete, even when every selected target was absent or skipped. The
+  live CSSOM extractor prioritizes visible activation nodes ahead of dormant
+  library rules for the bounded sample, while retaining the latter as evidence.
+- Splash distribution calibration now engages only on independently observed
+  reference noise. Its high-percentile match is structural evidence, not a
+  temporal pass when strict frame SSIM fails; the wrapper reports the remaining
+  timing gap as unmeasurable instead of certifying the transition.
+
+- Reference source search now prints bounded literal excerpts with exact
+  locations and explicit omission counts instead of entire minified lines.
+  Recon adds a compact loader lifecycle summary while retaining raw markup;
+  terminal motion output keeps verdicts but limits frame rows. Full evidence
+  and verification thresholds remain unchanged.
+
+- Compact QA reports expose iteration scope and acceptance eligibility.
+  Repair plans preserve health-first failure causes and reject incomplete
+  motion wrapper logs without a completion sentinel as acceptance evidence.
+
+- Release documentation separates static, functional, calibrated-motion and
+  strict temporal evidence. Initial-load guidance distinguishes dependency
+  readiness from animation phases without converting a failed first-paint
+  comparison into a pass. Token-cost guidance keeps local computation,
+  model context, and later repair work distinct.
+
+- Live motion recordings request the comparator's capture FPS when the host
+  advertises it, and retain an unmeasurable cadence receipt instead of treating
+  duplicated extraction frames as native timing evidence. Older recorder
+  command lines remain compatible; unsupported native cadence is not a pass.
+
+- Asset transfer can preserve verified observed raster-image response bodies
+  or replay their allowlisted negotiation headers. Source URL query variants
+  remain distinct; image filenames alone are not pixel-fidelity evidence.
+
+- Click motion checks can measure an explicitly selected rendered ancestor,
+  such as the full page for a navigation overlay, without loosening hover
+  target binding. Verification guidance distinguishes trigger-only pixels
+  from the controlled panel's fidelity.
+
+- Motion recording consumers resolve the producer's MP4/WebM path, reject
+  unavailable or ambiguous inputs, and reuse the same resolver for reference
+  calibration. The repair queue now includes canonical intro/scroll/hover
+  verdicts and distinguishes unmeasurable captures from measured divergence.
+
+- The existing routing plan now tracks missing and unverified interactions,
+  including navigation outside animation registries. Builders validate risky
+  behavior early instead of deferring every motion check until final QA, and
+  GPU ports pin observed renderer revisions rather than only major versions.
+
+- Click QA reports absent or malformed discovery evidence as `UNMEASURABLE`,
+  not a successful no-interaction skip. Interaction guidance now preserves
+  reversible overlay lifecycles, consent dismissal, and time-sensitive input
+  evidence without imposing site-specific timing constants.
+
+- Recon now preserves bounded pre-settle overlay markup and lifecycle evidence
+  before reloads. Motion QA routes transient native/CSS/rAF loaders to splash
+  checks independently of WAAPI; clone guidance requires initial-load behavior
+  and the exit-to-interactive handoff, not only settled markup parity.
+
+- Structural-motion verification no longer falls back to a selector from an
+  older reference site. It now requires an explicit selector and reports
+  `INCOMPLETE` when none is available, preventing empty target sets from
+  becoming authoritative evidence.
+- Scroll-motion extraction now records computed mask/clip values and class
+  changes, so CSS-variable rings and class-driven states remain visible to the
+  plan. Trajectory QA samples three fractional points inside discovered
+  pin/sticky intervals instead of rounding one midpoint to a whole percentage.
+- Motion QA now distinguishes missing or malformed recon evidence from a valid
+  no-motion result, accepts sweep-observed scroll effects explicitly, and
+  describes scroll verification as settled-position comparison rather than
+  elapsed-time video. Reveal matching keeps animated `aria-hidden` visuals and
+  uses the attribute only to break otherwise exact duplicate matches.
 - Fast recon and QA now measure and scroll element-backed Lenis pages through
   the active Lenis instance, exclude its wrapper/content pair from clipping
   warnings, and reload after each viewport change so responsive scroll limits
@@ -12,15 +244,22 @@
   interpreter (preferring the checkout virtual environment), so macOS system
   Bash and missing `python` aliases no longer break the default clone flow.
 
+- The standalone capture route now performs its dependency preflight directly
+  from `ui-capture/SKILL.md`; the redundant `standalone-driver.md` hop was
+  removed, reducing the default mandatory read path from two documents to one.
+
 ### Added
 
 - `python -m ui_clone.teardown <ref-dir> [--out PATH]` (also `ui-clone
   teardown`) writes a deterministic, offline `TEARDOWN.md` from the artifacts a
-  run already produced: summary and gate status, clonability risks, page
+  run already produced: recon status, reconstruction risks, page
   structure, typography and tokens, a motion inventory, verification status,
   and gaps. Each motion row is tagged CONFIRMED (runtime and spec/bundle agree),
   OBSERVED (runtime only), or INFERRED (spec/bundle only) and cites its source
   artifact, so the `decode` job has a readable deliverable.
+  Current fast artifacts (`recon.json`, `tokens-1440.json`, `motion.json`, and
+  `fast-qa.json`) are primary; legacy extraction artifacts remain readable but
+  are not required.
 - Large WebGL/2D canvases are captured as reference evidence
   (`canvas-reference-capture.sh`, ~6 frames over ~2s, `canvas-reference.json`)
   and checked by the `canvas-motion-compare` verification row
@@ -33,7 +272,7 @@
   `--init-script`, `capture-preload-probe.sh`) records IntersectionObserver
   options, targets, and first intersections, requestAnimationFrame volume, and
   scroll/resize/pointer listener registrations into `preload-probe.json`;
-  it runs in Phase 0A, TEARDOWN.md lists its observations as OBSERVED, and
+  it runs during recon, TEARDOWN.md lists its observations as OBSERVED, and
   motion wires may cite it as reveal-threshold evidence.
 - Comparative benchmark tooling for maintainers (`ui_clone.comparative_bench`
   scorer and aggregator, `docs/comparative-benchmark-run-procedure.md`): a
@@ -172,9 +411,9 @@
 
 - Removed the legacy strict pipeline and its gate driver, continuation/goal
   state, verification-plan dispatcher, strict-only hooks, formal models,
-  subagents, docs, and tests. The final retained source is tagged
-  `strict-pipeline-final`; the supported product flow is now fast recon,
-  measured per-section construction, compositing, and one final QA.
+  subagents, docs, and tests. The pre-removal implementation remains available
+  in Git history; the supported product flow is now fast recon, measured
+  per-section construction, compositing, and one final QA.
 - Removed the orphaned strict ref-vs-ref CI script, whose deleted check targets
   made it unusable after the pipeline removal.
 
@@ -186,15 +425,6 @@
   reference loads so a theme that varies per load is sampled; palette parity
   clusters reference samples (Lab join distance 50) and applies the tolerance
   per cluster, so a blue/orange reference no longer lets a pink clone pass.
-- Decision-contract bypasses are denied: launching a host CLI or scheduling a
-  prompt with a `ui-clone decide` line, and scripts that import the
-  clonability recorder and write. The contract targets a non-adversarial agent.
-- `wget -P impl/… <asset>` single-asset downloads are no longer taken for a
-  site mirror; a non-UTF-8 `pipeline-state.json` is quarantined like corrupt
-  JSON; an unreadable state file is not overwritten; a script under a cache
-  directory (`__pycache__`, `*.pyc`) is never exempt as shipped; report
-  decisions are written under a file lock.
-
 - A dynamic (ref-varying) section now also gates on dominant-color palette
   parity (`ui_clone.section_palette`, k=6 Lab colors; fail when impl's
   distance to the nearest ref sample exceeds 3x the ref-vs-ref spread + 15).

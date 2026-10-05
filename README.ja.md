@@ -17,7 +17,7 @@
   <a href="README.md">🇺🇸 English</a> | <a href="README.ko.md">🇰🇷 한국어</a> | <strong>🇯🇵 日本語</strong> | <a href="README.zh-cn.md">🇨🇳 简体中文</a>
 </p>
 
-<!-- README-CANONICAL-REVISION: sha256=55f1223059002273a70775e8aceaeed755781f53a09ba59cad6e4c7eb48ae08b; bytes=exact-README.md-UTF-8; translation-quality=not-attested -->
+<!-- README-CANONICAL-REVISION: sha256=168f6ddada0f5ecb1316e810c99f3c52943a2a8e3a4ee539d3b3cc0b044187f7; bytes=exact-README.md-UTF-8; translation-quality=not-attested -->
 
 `ui-clone-skills` は、公開中のWebサイトを根拠に基づく React + Tailwind 実装へ変換します。レンダリングされたページをキャプチャし、実際の CSS とアセットをダウンロードし、レスポンシブスタイルと計算済みスタイルを読み取り、JavaScript バンドルからアニメーションのパラメータを復元したうえで、複数のビューポートとインタラクション状態にわたって結果を検証します。
 
@@ -35,11 +35,11 @@
 プラグインをインストールし、コーディングエージェントに公開URL、対象、出力先ディレクトリを指定します。
 
 ```text
-Clone the hero and pricing sections from https://example.com into React + Tailwind.
-Preserve the responsive layout, scroll reveals, and hover motion. Output to ./out/.
+Clone the full page at https://example.com into React + Tailwind.
+Preserve its responsive layout, scroll reveals, and hover motion. Output to ./out/.
 ```
 
-まず `ui-reverse-engineering` を使います。既存の実行を検出し、最後に実証されたパイプライン状態から再開して、利用可能な証拠を破棄することなく、キャプチャ、抽出、生成、検証、差異診断のいずれかへ処理を振り分けます。
+まず `ui-reverse-engineering` を使います。計測中心の調査を実行し、各セクションを DOM または GPU トラックへ振り分け、得られた仕様から構築して、最後に一度だけ検証します。利用可能な証拠は破棄しません。
 
 ## 何が違うのか
 
@@ -90,7 +90,7 @@ JavaScript バンドル内に隠れたアニメーションパラメータが重
 - 絶対誤差（AE）、SSIM、セクション単位のビジュアル比較
 - スクロール終端、表示トリガー、ホバー、クリック、トランジション状態の比較
 - キャプチャしたスクロール、ホバー、クリック、トランジション状態のペア比較
-- 抽出済みモーション項目と実装フックの静的カバレッジ
+- 使用中のキーフレーム、スクロール表示、ホバー状態、稼働中の GPU サーフェスのランタイムチェック
 
 通常の比較では、すべてのスクリーンショットをモデルに判定させるのではなく、決定論的なスクリプトを使用します。画像の目視確認は、メトリクスと計算済みスタイルだけで差異を説明できない場合に限定します。
 
@@ -128,7 +128,7 @@ Claude Code と Codex は、同じ三つの公開スキルを提供します。�
 tmp=$(mktemp) && curl -LsSf -o "$tmp" https://raw.githubusercontent.com/voidmatcha/ui-clone-skills/main/install.sh && bash "$tmp" && rm -f "$tmp"
 ```
 
-ホストを一つに限定するには `--claude-only` または `--codex-only` を使います。Claude Code にはプラグインとライフサイクルフックが導入されます。Codex には三つの公開スキルが導入され、ワークスペースで `ui-reverse-engineering` を初めて実行したときにプロジェクトローカルのフックが有効になります。
+ホストを一つに限定するには `--claude-only` または `--codex-only` を使います。Claude Code にはプラグインとライフサイクルフックが導入されます。Codex には三つの公開スキルが導入され、標準ワークフローではプロジェクトローカルのフックは不要です。
 
 インストールまたは更新後は Claude Code を再起動し、通常の `claude` セッションを開始してください。`--plugin-dir` を追加すると、開発用コピーが重複して読み込まれます。インストーラーは配布元の内容とインストール済みキャッシュを比較し、同じバージョンの古いファイルが残っていれば、更新成功とせずに報告します。
 
