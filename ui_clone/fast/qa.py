@@ -1367,6 +1367,25 @@ def _image_observed_screenshot(session: str, path: Path) -> tuple[bool, dict[str
     return captured, normalization, {"before": before, "after": after}
 
 
+def _image_pair_signatures(images: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Image state keyed by asset file name instead of the full source URL.
+
+    A clone serves its own copy of each asset, so the origin and path prefix of
+    the reference and implementation URLs differ by design. Pairing compares the
+    file name (query and fragment stripped) plus kind, opacity, transform and
+    bounds; a different file name stays unverified.
+    """
+    signatures = []
+    for image in images:
+        source = str(image.get("source") or "")
+        match = re.search(r"url\(\s*[\"']?([^\"')]+)", source)
+        url = match.group(1) if match else source
+        name = url.split("#", 1)[0].split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+        signatures.append({**{key: value for key, value in image.items() if key not in ("source", "sourceTruncated")},
+                           "asset": name or source})
+    return signatures
+
+
 def _image_phase_receipt(
     ref: dict[str, Any], refcal: dict[str, Any], impl: dict[str, Any],
 ) -> dict[str, Any]:
@@ -1381,7 +1400,7 @@ def _image_phase_receipt(
         status, reason = "attribution-unverified", "visible image state changed during capture"
     elif ref["after"]["images"] != refcal["before"]["images"]:
         status, reason = "attribution-unverified", "reference image state changed before self-calibration"
-    elif ref["before"]["images"] != impl["before"]["images"]:
+    elif _image_pair_signatures(ref["before"]["images"]) != _image_pair_signatures(impl["before"]["images"]):
         status, reason = "attribution-unverified", "paired visible image state differs"
     elif not ref["before"]["images"]:
         status, reason = "no-observed-image", "no image observed within probe scope"

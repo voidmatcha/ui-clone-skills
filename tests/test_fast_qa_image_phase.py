@@ -38,6 +38,23 @@ def test_equal_source_receipts_do_not_certify_active_slide_or_pixels() -> None:
     assert "do not certify" in receipt["reason"]
 
 
+def test_same_asset_served_from_a_different_origin_is_the_same_observed_state() -> None:
+    ref = state("https://cdn.example.com/a/1b2c_logo.svg?v=3", bounds={"x": 18, "y": 14})
+    impl = state("http://127.0.0.1:8700/assets/1b2c_logo.svg", bounds={"x": 18, "y": 14})
+    receipt = qa._image_phase_receipt(shot(ref), shot(ref), shot(impl))
+    assert receipt["status"] == "observed-state-equal"
+
+
+def test_background_url_and_other_asset_or_geometry_stay_unverified() -> None:
+    ref = state('url("https://cdn.example.com/hero.jpg")', bounds={"x": 0})
+    same = state('url("http://127.0.0.1:8700/img/hero.jpg")', bounds={"x": 0})
+    assert qa._image_phase_receipt(shot(ref), shot(ref), shot(same))["status"] == "observed-state-equal"
+    other_file = state('url("http://127.0.0.1:8700/img/hero-2.jpg")', bounds={"x": 0})
+    moved = state('url("http://127.0.0.1:8700/img/hero.jpg")', bounds={"x": 40})
+    for impl in (other_file, moved):
+        assert qa._image_phase_receipt(shot(ref), shot(ref), shot(impl))["status"] == "attribution-unverified"
+
+
 @pytest.mark.parametrize("incomplete", [
     {"status": "captured", "images": [], "truncated": True},
     state(sourceTruncated=True),
