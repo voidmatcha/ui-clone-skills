@@ -51,6 +51,8 @@ still create GPU surfaces or screenshots. For repeated comparative benchmark
 runs, follow `docs/comparative-benchmark-run-procedure.md` and run its exclusive
 browser guard before and after every serial replicate. Do not use that global
 reap during an ordinary clone while unrelated `agent-browser` work may exist.
+For skill-improvement campaigns, freeze the distribution per site using that
+guide's "Before you start" section; version/cache path alone is insufficient.
 
 ## Security
 

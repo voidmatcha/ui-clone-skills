@@ -182,16 +182,14 @@ grep -o "querySelector('[^']*')\|querySelector(\"[^\"]*\")" public/js/*.min.js \
 **Run this separately after computed-diff when indicators look wrong:**
 
 ```bash
-agent-browser --session <s> eval "
-var sel = '[class*=tab_item], [class*=nav_item], [role=tab], [aria-selected]';
-var els = Array.from(document.querySelectorAll(sel)).slice(0, 3);
-JSON.stringify(els.map(function(el) {
-  return ['::before', '::after'].map(function(pseudo) {
-    var s = window.getComputedStyle(el, pseudo);
-    return { el: el.className.slice(0,30), pseudo: pseudo, content: s.content, h: s.height, bg: s.backgroundColor, position: s.position, bottom: s.bottom };
-  });
-}));
-"
+agent-browser --session <s> eval "(() => {
+  const sel = '[class*=tab_item], [class*=nav_item], [role=tab], [aria-selected]';
+  const els = Array.from(document.querySelectorAll(sel)).slice(0, 3);
+  return JSON.stringify(els.map((el) => ['::before', '::after'].map((pseudo) => {
+    const s = window.getComputedStyle(el, pseudo);
+    return { el: String(el.className).slice(0, 30), pseudo, content: s.content, h: s.height, bg: s.backgroundColor, position: s.position, bottom: s.bottom };
+  })));
+})()"
 ```
 
 **Skip if:** `content: none` or `display: none` — pseudo-element is not rendered.

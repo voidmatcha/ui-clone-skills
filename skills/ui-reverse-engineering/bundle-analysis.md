@@ -17,7 +17,7 @@ agent-browser --session <s> eval "(() => {
     .filter(e => e.initiatorType === 'script' && e.name.endsWith('.js'))
     .map(e => e.name)
     .filter(n => !n.includes('cloudflare') && !n.includes('analytics') && !n.includes('gtag'));
-  return JSON.stringify(scripts);
+  return scripts;
 })()"
 
 mkdir -p tmp/ref/<component>/bundles
@@ -32,6 +32,13 @@ everything the eval above returns, not just the obvious one.
 same fetch loop with dedup and a first-pass library/selector scan, if you want
 one call instead of a curl per URL; it needs only the URL list, nothing from
 the removed gated driver.
+Its JSON result is `pass` only when every retained URL downloads. On any
+failure, inspect `data.failedUrls` and the retained `data.attemptDir`; do not
+use the previous canonical `bundles/` as evidence for that attempt. A fully
+successful rerun archives the prior canonical bundle set under
+`bundle-attempts/previous-*` before publishing the new set. Optional analyzer
+outputs listed in `data.unavailableArtifacts` were not validated and must not
+be inferred from archived files.
 
 Bundle analysis is read-only. Never execute a downloaded file with `node` or
 `eval` — grep only. Scan each file first for
@@ -73,9 +80,9 @@ animation call, then extract its parameters:
 grep -oE '"[.#][a-zA-Z][^"]{2,40}"[^;]{0,200}(duration|ease|stagger|yPercent|opacity)' \
   tmp/ref/<c>/bundles/*.js | head -30
 
-# Hover-specific: GSAP/whileHover tied to mouseenter/pointerenter
-grep -B3 -A10 'mouseenter\|pointerenter' tmp/ref/<c>/bundles/*.js | \
-  grep -E 'gsap\.(to|from|fromTo)|duration|ease|stagger|whileHover'
+# Hover call sites, bounded even in a minified single-line bundle
+bash "$UI_CLONE_ROOT/scripts/extract/bundle-grep.sh" tmp/ref/<c> 'mouseenter'
+bash "$UI_CLONE_ROOT/scripts/extract/bundle-grep.sh" tmp/ref/<c> 'pointerenter'
 ```
 
 Write each finding as a `motion.json` row with the real numbers — `scrub:
@@ -99,9 +106,11 @@ When a later comparison shows drift and you need to re-ground a fix in what
 the site actually does:
 
 ```bash
-bash scripts/extract/bundle-grep.sh tmp/ref/<c> '<pattern>'
+bash "$UI_CLONE_ROOT/scripts/extract/bundle-grep.sh" tmp/ref/<c> '<pattern>'
 ```
 
-Searches `tmp/ref/<c>/{bundles,html,css}/` and prints `file:line:snippet`.
-Empty output means the pattern was never captured — re-check the selector or
-whether a chunk was missed at download time.
+Searches captured bundles, HTML, and CSS with a literal pattern. By default it
+prints 20 bounded excerpts with file, line, and column; stderr reports total
+matches and omissions. Use `--limit` and `--context` to expand a selected search,
+not `cat` or line-based grep on an entire minified file. Sources stay untouched.
+Empty stdout means no match, not missing behavior: check the selector or chunk.

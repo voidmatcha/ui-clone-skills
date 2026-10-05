@@ -25,6 +25,12 @@ metadata:
 Explain why an implementation differs from its reference and name the fix,
 using deterministic comparisons first and images last.
 
+- **Use when:** a clone exists and a `fast-qa.json` row fails or the user reports a mismatch.
+- **Input:** `tmp/ref/<component>/` evidence plus the implementation URL.
+- **Output:** per failing row, the diagnosis and re-verify command (below).
+- **First command:** read `tmp/ref/<component>/fast-qa.md`; see
+  [Route from the QA report](#route-from-the-qa-report).
+
 ## Boundary and return contract
 
 - Use this skill when a clone already exists: a failing `fast-qa.json` row, or
@@ -42,11 +48,14 @@ using deterministic comparisons first and images last.
 
 - Measure before looking. Use the tools below; open a diff image only when the
   tools do not explain the row.
-- Never weaken a threshold, add a mask, or edit a checker to clear a failure.
+- Never weaken a threshold, mask the measured subject, or edit a checker to clear a failure.
+  An explicitly masked splash comparison is diagnostic-only, not acceptance.
   When the checker itself is wrong (e.g. it fails the reference against
   itself), report it with a reproducer.
 - Classify before editing, fix one root cause at a time, and re-run only the
   affected check before the full QA.
+- Read compact verdicts first; fetch only the failing target's artifact rows.
+  Preserve full logs and truncation flags. A summary is not new acceptance.
 - Every `agent-browser` command uses `--session <name>`, every eval is an
   IIFE, large output goes to files, and you close each session you opened
   (never `close --all`).
@@ -83,6 +92,12 @@ rows it names. If there is no report yet, run the QA first
 | `runtime-image-validity` | Fix the listed `src` paths or the asset copy step |
 | `keyframes-diff` / `reveal-trigger` / `transition-fires` | `keyframes-diff.sh`, `hover-tree-diff.sh`, or a scroll-through comparison of the listed elements; reveals must start hidden and appear on scroll |
 | Motion scripts from final QA | Their own result files under the ref dir name the failing target |
+
+Before editing for a slice or motion row, check whether the reference switched
+render paths under QA load (fps-driven tier downgrades, persisted session
+locks): port such guards instead of forcing either side. A real-progress loader
+that finishes earlier on locally served assets is environment timing; never add
+delays to match it.
 
 Exact commands and the other diagnostics are in [tool-routing.md](tool-routing.md);
 domain selector sets are in [common-selectors.md](common-selectors.md).

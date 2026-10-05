@@ -73,7 +73,7 @@ the exact evidence paths in `artifacts`. After capture, run:
 bash "$PLUGIN_ROOT/skills/visual-debug/scripts/capture-artifact-inventory-check.sh" "$OUT_DIR"
 ```
 
-With `<local-url>`, capture identical sequences, run verification Phase D only,
+With `<local-url>`, capture identical sequences, run the paired comparison only,
 and build `compare.html`. `result: pass` plus zero mismatches returns to the
 caller. Otherwise return `pixel-perfect-diff.json`, clips, and the
 comparison page to `visual-debug`; do not change the implementation here.

@@ -1,9 +1,9 @@
 # Agent-readable CLI
 
-The supported workflow has two primary commands: capture measured evidence,
-then run one final QA after the implementation is assembled. Focused GPU and
-repair-plan helpers do not introduce a resumable gate driver, goal card, or
-strict mode.
+The supported workflow has two primary commands: capture measured evidence
+(`recon`), then run one final QA (`qa`) after the implementation is assembled.
+The focused `gpu` preflight and `repair-plan` helpers do not introduce a
+resumable gate driver, goal card, or strict mode.
 
 ## Run from a checkout
 
@@ -13,8 +13,10 @@ Use the in-checkout Python module while npm publishing is paused:
 python -m ui_clone.fast --help
 ```
 
-The wrapper uses the same two subcommands when they are exposed by a linked
-checkout. Do not use an unlinked registry copy to validate checkout changes.
+The wrapper exposes the same four subcommands (`recon`, `gpu`, `qa`,
+`repair-plan`) as `node bin/ui-clone <subcommand> ...`. Do not use an unlinked
+registry copy (`npx ui-clone-cli`) to validate checkout changes. Completion
+hooks recognize the module, `node bin/ui-clone`, and `npx ui-clone-cli` forms.
 
 ## Recon
 
@@ -24,10 +26,26 @@ python -m ui_clone.fast recon <url> <component> <session> \
   [--intent clone|capture|decode]
 ```
 
-Recon resets its owned browser session, waits out intro overlays, and writes
+Recon resets its owned browser session, records bounded pre-settle overlay
+markup and lifecycle in `load-lifecycle.json`, waits out intro overlays, and writes
 `tmp/ref/<component>/recon.json` plus the surface map, motion evidence, design
 tokens, viewport sweeps, and per-section specs that the index names. Read the
-index and `motion-summary.json` before opening larger artifacts.
+index, `motion-summary.json`, and `load-lifecycle-summary.json` before opening
+larger artifacts. The lifecycle summary names its raw artifact and reports
+missing, invalid, or truncated fields; it is capture metadata, not acceptance.
+`dynamicSectionStates` names bounded extra specs in `dynamic-states/<width>/`
+when a section gains substantial markup during the sweep; inspect them before
+scaffolding a settled state. `scanLimited`, an invalid dynamic spec, or a probe
+error leaves recon partial instead of silently omitting the state.
+Viewport sweeps use the active native, element-backed Lenis, or Locomotive
+scroll driver. A sweep that cannot reach its requested offset fails as
+unmeasurable rather than saving repeated first-viewport images.
+Open only the needed overlay's raw markup when rebuilding transient UI.
+`opaqueFrameInspections` retains each cross-origin iframe as an unresolved
+inspection obligation even when `gpuSurfaces` is empty. Classify content versus
+auxiliary from frame evidence before treating an empty parent GPU list as complete.
+Fast QA gates recorded unresolved obligations in `opaqueFrames`; it validates
+evidence fields, not the embedded frame's actual pixels or runtime.
 
 The component argument names the run directory. `--intent clone` is the
 default and participates in the clone completion hook; capture-only and
@@ -37,7 +55,8 @@ builds, so report those as scoped and `INCOMPLETE`.
 
 Exit 0 means every required capture step recorded `ok: true`. A nonzero exit
 means at least one `captureStatus` entry failed; inspect that entry's `error`
-before retrying. Do not replace a failed canonical step with unrelated evidence.
+before retrying. If `agent-browser` is not installed, recon exits cleanly with
+a `captureStatus` error entry instead of a traceback. Do not replace a failed canonical step with unrelated evidence.
 
 ## Final QA
 
@@ -53,11 +72,18 @@ QA checks runtime health and height first, then compares viewport slices at the
 requested widths with two isolated width workers by default. It separates the DOM layer from canvas/GPU regions, checks
 live GPU contexts, and writes `fast-qa.json` plus the compact `fast-qa.md`
 report under the run directory for an unscoped final sweep.
+QA reads the same scroll driver as recon and marks unreachable offsets
+unmeasurable; a changed driver coordinate alone does not prove visual parity.
 
-A final sweep with no width options includes 1440, 768, 390, 1024, 1280, and
-1600. A repair retry with `--widths 390` runs only 390 and writes
+QA always writes its report, including after a crash; read `fast-qa.md` before
+rerunning. A final sweep with no width options includes 1440, 768, 390, 1024,
+1280, and 1600. Final-sweep eligibility is judged on the effective width set, so
+passing the default `--widths 1440,768,390` explicitly stays eligible. A repair retry with `--widths 390` runs only 390 and writes
 `fast-qa-iteration.json`/`.md` without replacing final evidence; pass
 `--band-widths ...` explicitly if a targeted retry also needs desktop bands.
+Each attempt keeps its own screenshots, health evidence, and report copy under
+`qa-attempts/<id>/`. The top-level report files remain the latest-run entrypoints;
+use their `scope.artifactRoot` or per-row paths to inspect retained evidence.
 
 After compositing, a focused preflight catches dead or replaced GPU contexts
 without paying for the full width sweep:
@@ -68,7 +94,8 @@ python -m ui_clone.fast gpu <impl-url> <component> <session> --ref-root tmp/ref
 
 Start diagnosis from `fast-qa.md`. A run is complete only when every in-scope
 width and every applicable motion check named by
-`skills/ui-reverse-engineering/final-qa.md` passes. A build, HTTP 200 response,
+`skills/ui-reverse-engineering/final-qa.md` passes, and any opaque-frame
+inspection obligations are reconciled. A build, HTTP 200 response,
 or source-string match is not completion evidence.
 
 ## Repair plan
@@ -116,7 +143,12 @@ single-clone cleanup command.
 
 There is no separate status database. Use the artifacts themselves:
 
-- `recon.json`: capture steps, output paths, routing inputs, and errors.
+Video comparison stdout shows at most ten frame rows while retaining aggregate
+verdicts and the full `result.txt`. Set `UI_CLONE_VERBOSE_RESULTS=1` for all
+terminal frame rows. This changes presentation, not thresholds or exit status.
+
+- `recon.json`: capture steps, output paths, routing inputs, opaque-frame
+  inspection obligations, and errors.
 - `ROUTING.md`: DOM/GPU ownership and builder plan.
 - `TEARDOWN.md`: readable decode output and evidence labels.
 - `fast-qa.md`: compact final-QA verdict and next failing rows.

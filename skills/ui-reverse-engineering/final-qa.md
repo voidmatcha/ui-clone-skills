@@ -1,7 +1,12 @@
 # Final QA — Step 5
 
-The single verification pass of the default mode in [SKILL.md](SKILL.md). Do
-not declare done by looking at a screenshot.
+Final verification for [SKILL.md](SKILL.md); screenshots alone cannot certify completion.
+
+Before visual closeout, inspect source: the default output needs a React entry,
+authored UI components, and Tailwind use without source-CSS conflict. Static
+HTML driven only by TypeScript, or a React root wrapping one page-sized HTML
+string, is not a React component rebuild. Label captured markup; a stack
+mismatch stays `INCOMPLETE` unless the user requested that alternative.
 
 ## 1. Visual QA
 
@@ -9,61 +14,94 @@ not declare done by looking at a screenshot.
 python -m ui_clone.fast qa <url> <impl-url> <component> <session> --impl-root impl
 ```
 
-Serve the implementation from a production build or a dev server, whichever the
-project uses; do not wait for network idle against a Vite dev server. The
-command runs health checks (reachable, fresh build, imports, blank viewport,
-console and hydration errors, mobile overflow), waits out intros, then per
-width (1440/768/390; 1024/1280/1600 for heights and the DOM layer only):
+Serve the build without waiting for Vite network idle. QA checks health, intro
+settling, and six widths (1440/768/390 fully; 1024/1280/1600 for height/DOM):
 
-1. **Heights first** — document and section heights. A height mismatch shifts
-   every later slice, so fix it before reading pixel numbers.
-2. **Theme variants** — when recon saw the reference render different themes
-   on different loads, the reference is reloaded until it shows the clone's
-   theme. If it never does, palette parity is recorded as inconclusive rather
-   than failed.
-3. **Slices, two layers** — viewport slices at identical scroll offsets. The
-   DOM layer is captured with every canvas hidden and diffed strictly (fuzzed
-   AE plus SSIM). Every slice records the reference twice first; the bounded
-   ref-vs-ref noise floor can relax a noisy capture, while a wildly unstable
-   reference becomes unmeasurable instead of falsely failing the clone. Where a canvas is on screen, the rendered slice is also
-   checked loosely (SSIM and palette), because canvas-drawn content such as a
-   WebGL hero would otherwise go unchecked and animation keeps two captures
-   from matching exactly.
-4. **GPU surfaces** — the clone must run a live WebGL/WebGPU context over
-   each reference WebGL/WebGPU region (checked with the recon probes
-   preloaded; a static image, CSS gradient, 2D canvas, or dead captured canvas
-   fails), then about six frames over two seconds of the same region on both
-   sides: renders, animates, and matches the reference palette.
+1. **Heights first** — fix document/section drift before pixel differences.
+2. **Theme variants** — reload varying references for a matching theme;
+   otherwise palette parity is inconclusive.
+3. **Slices, two layers** — compare matching viewport offsets: strict DOM
+   (canvases hidden, AE/SSIM) and loose rendered canvas (SSIM/palette).
+   Bounded ref-vs-ref calibration separates noisy or unstable references.
+   Unreachable/repeated slices are `UNMEASURABLE`. If recorded content sections
+   exceed the reachable driver range, retain top-slice metrics but mark whole-page
+   coverage `UNMEASURABLE`; check lower states with source-observed input.
+4. **GPU surfaces** — require a live WebGL/WebGPU context and about six frames
+   over two seconds from the matching region on both sides. Static substitutes
+   fail. Offscreen targets remain incomplete; inspect requested/observed scroll
+   offsets and live rect. Context liveness alone does not prove scene parity.
 
-Each main width also checks typography and images; 1440 adds keyframes,
-scroll reveals, and hover transitions that must fire. It writes `fast-qa.json`
-and `fast-qa.md` (worst slices with ref/impl/diff
-paths) and exits 0 only when every row passes.
+Main widths check typography/images; 1440 adds keyframes, reveals, and hover.
+After QA, read `<ref-root>/<component>/fast-qa.md` (`tmp/ref` by default),
+then failing JSON rows. Targeted `--widths` runs write
+`fast-qa-iteration.md`. Exit 0 requires all rows to pass.
 
-Widths run through two isolated browser-worker pairs by default (`--jobs 2`;
-use `--jobs 1` on a constrained machine). At 1440px the report also attributes
-existing slice evidence to each recon section as a quick first repair target.
-During repair, `--widths <w>` runs only that width unless `--band-widths` is
-explicitly supplied and writes `fast-qa-iteration.json`/`.md`; it never
-replaces canonical final evidence. The final command without `--widths` still
-runs all six widths and writes `fast-qa.json`/`.md`.
+Reconcile every `opaqueFrameInspections` row with `ROUTING.md`, even without GPU.
+Unknown/malformed rows are `INCOMPLETE`; auxiliary frames need
+`classificationEvidence`, content frames also need `evidenceStatus: verified`
+and `verificationEvidence` for layout/assets, motion, interactions, and renderer.
+A parent canvas cannot certify embedded content. Older manifests use
+`surface-map.json`; unknown never means no frames.
+
+Default `--jobs 2` isolates browser pairs; use `--jobs 1` under pressure.
+Run applicable video/click/hover recorders sequentially with Fast QA.
+`--widths <w>` writes iteration-only reports; omit it for final six-width QA.
 
 ## 2. Motion QA
 
-Pixel slices at rest do not prove motion. Run the checks that apply to what
-`motion.json` and the sweep found, from `skills/visual-debug/scripts/`:
+Select `skills/visual-debug/scripts/` checks by reference behavior.
+Record `APPLICABLE` with results, evidenced `NOT_APPLICABLE`, or `UNMEASURABLE`
+in `ROUTING.md`. If absence, media phase, or raw IO/WAAPI signals are ambiguous,
+read [media-phase.md](media-phase.md) before skipping or attributing checks.
+Resampling cannot certify native timing; unsupported capture cadence remains
+unmeasurable, with raw recordings retained.
+
+Reconcile `ROUTING.md` interactions with fresh checks. Missing applicable
+results or behavior remain incomplete even when the repair queue is empty.
+For gated or virtual-scroll pages, verify post-unlock states with the input
+that reaches them; use [stateful experiences](stateful-experience.md) when
+recon found substantial gated states. Zero physical scroll range makes the
+settled-position pre-filter inapplicable, not wheel/pointer-driven progress
+verified. Name the sampled state for each pass.
 
 | Found in recon | Check |
 | --- | --- |
+| Initial-load splash or disappearing overlay | `video-motion-compare.sh <url> <impl-url> <session> <ref-dir>` plus fresh-navigation appearance, active behavior, exit, and page-readiness checks |
 | CSS transitions | `transition-compare.sh <url> <impl-url> <session>` |
 | Hover states | `hover-state-compare.sh <url> <impl-url> <session> <ref-dir>` |
 | Click states (tabs, accordions, menus) | `click-state-compare.sh <url> <impl-url> <session> <ref-dir>` |
 | Scroll-driven motion, pins, reveals | `video-motion-compare.sh <url> <impl-url> <session> <ref-dir>` |
 | Custom or variable fonts | `font-parity-check.sh <session> <url> <impl-url> <ref-dir>` |
 
-These scripts work from recon artifacts alone: hover and click targets are
-discovered live, and scroll/splash/reveal signals come from `motion.json`. A 60 fps video compare takes several minutes; do not
-wrap it in a short timeout.
+When `transition-spec.json` declares observed controls, use
+`MAX_CLICK_TARGETS=0` or `MAX_HOVER_TARGETS=0` for the corresponding check:
+declarations still run without speculative discovery. Check other controls
+separately only when recon shows they apply.
+
+A failed or missing hover-discovery artifact is `UNMEASURABLE`, not proof of no hover. Scroll mode
+compares settled positions and pin/sticky intervals; splash uses timed video.
+Zero verified observed/declared hover targets are `INCOMPLETE`; validated
+discovery plus a no-hover sweep supports `NOT_APPLICABLE`. Splash distribution
+similarity cannot certify failed temporal SSIM; report `UNMEASURABLE`.
+If splash timing or masking is ambiguous, follow [media-phase.md](media-phase.md).
+For observed scroll motion absent from `motion.json`, set
+`UI_CLONE_OBSERVED_SCROLL=1`. Missing/malformed `motion.json` is `INCOMPLETE`.
+
+Transient lifecycle overlays schedule splash even without WAAPI; for an intro
+missed by the probe, set `UI_CLONE_OBSERVED_SPLASH=1`. In matched fresh
+contexts, verify loader appearance, animation, exit, and control release.
+Unclassified IO/WAAPI candidates remain `INCOMPLETE`. Calibrate random physics
+against repeated references; structural parity does not prove matching random
+trajectories.
+
+Test reversible controls in both directions and dependent state. For wheel/drag
+mismatches, align post-intro baselines and compare event timing, capture/cancel,
+deltas, duration, and transforms; coordinates miss velocity. Separate capture
+drift from runtime defects before tuning; unstable evidence remains unmeasurable.
+
+A trigger ROI does not certify its panel. For page-wide effects, measure
+`VIDEO_COMPARE_AFFECTED_SELECTOR=body` and retain trigger results separately.
+A panel hidden before the action cannot serve as its pre-action measurement ROI.
 
 ## 3. Repair loop
 
@@ -74,14 +112,12 @@ repair queue:
 python -m ui_clone.fast repair-plan <url> <impl-url> <component> <session> --impl-root impl
 ```
 
-It writes schema-v2 `repair-plan.json` with the failing width, click target id, or scroll
-sample; the relevant diff; an automatic diagnosis command where available;
-and the smallest rerun command. `queueEmpty` means only that no routed failure
-remains; `needsFullVerification` stays true. Follow `nextCommand`, fix that source defect,
-then rebuild the plan. A click rerun uses `CLICK_TARGET_IDS` so one failed tab
-does not record every click target again. This is repair routing, not an
-acceptance shortcut: run the full Fast QA and every applicable motion check
-once after the queue is empty.
+It writes schema-v2 `repair-plan.json` with failing widths/states, capture
+errors, evidence, diagnosis, and rerun commands. `queueEmpty` means no routed
+failure remains; `needsFullVerification` stays true. Follow `nextCommand`, fix
+the source defect, and rebuild the plan. Use `CLICK_TARGET_IDS` for targeted
+click reruns. This is routing, not acceptance: rerun full Fast QA and applicable
+motion checks after the queue empties.
 
 For every failing row, decide before editing:
 
@@ -92,7 +128,11 @@ For every failing row, decide before editing:
 - **Checker or measurement wrong** — e.g. a capture taken under an overlay:
   report it with a reproducer instead of changing the clone to satisfy it.
 
-Fix at the source, never with a compensating offset. Rerun only the failing
-width or check while iterating, then the full QA once at the end. When a
-failure stays unexplained after two attempts, follow
+Fix the source, then rerun only the affected check. Unchanged retries add no
+evidence. Keep raw logs on disk; inspect verdicts and selected failing rows,
+not every frame. Run full QA at the end. If two attempts leave a failure unexplained, follow
 [visual-debug](../visual-debug/SKILL.md).
+When a resource limit interrupts verification, retain the partial attempt and
+report the last completed phase, remaining checks as `NOTRUN` or `UNMEASURABLE`,
+and the next focused command. Do not treat interrupted motion as a pass or
+discard existing captures to make a retry fit.

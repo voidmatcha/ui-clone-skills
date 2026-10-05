@@ -1,4 +1,4 @@
-# Transition Capture — Phase 2B–2E
+# Transition Capture
 
 Capture each region from `regions.json`. Apply trigger type to choose the correct activation method.
 
@@ -196,8 +196,8 @@ false-native trace.
 Calibrate splash/layout readiness before recording and pass the measured wait:
 
 ```bash
-bash scripts/extract/capture-replay-track.sh \
-  "$REF_URL" '<selector>' "$OUT_DIR/clip/ref/<name>-replay-track.json" \
+bash "$PLUGIN_ROOT/scripts/extract/capture-replay-track.sh" \
+  "$URL" '<selector>' "$OUT_DIR/clip/ref/<name>-replay-track.json" \
   <start-px> <end-px> \
   --mode scroll-progress \
   --transport lenis-wheel \
@@ -206,7 +206,7 @@ bash scripts/extract/capture-replay-track.sh \
 
 The wait is persisted as `trigger.readyWaitMs`, propagated to implementation
 capture, and compared exactly. Do not increase it speculatively: use the
-splash calibration from Phase 1.
+the splash calibration from `references/manual-capture.md`.
 
 Replay-track v1 covers translateX/translateY, opacity, clip-path,
 background-color, height, CSS position, and the bounding box. Rotation, scale,
@@ -256,8 +256,8 @@ selector/trigger pairs, drives both real CDP hover and JavaScript hover events,
 and records only non-identical PNG pairs:
 
 ```bash
-python3 scripts/extract/capture-region-artifacts.py \
-  <reference-url> <project> "$OUT_DIR"
+python3 "$PLUGIN_ROOT/scripts/extract/capture-region-artifacts.py" \
+  "$URL" "$SESSION" "$OUT_DIR"
 ```
 
 The bridge uses the current `agent-browser --session <s> screenshot [selector] [path]`
@@ -379,8 +379,8 @@ When `motion-summary.json` or the surface map reports a live Swiper, capture the
 live runtime instance instead of treating library detection as sufficient:
 
 ```bash
-python3 scripts/extract/capture-swiper-artifacts.py \
-  <reference-url> <project> "$OUT_DIR"
+python3 "$PLUGIN_ROOT/scripts/extract/capture-swiper-artifacts.py" \
+  "$URL" "$SESSION" "$OUT_DIR"
 ```
 
 The bridge owns and closes `<project>-swiper-artifacts`, discovers visible

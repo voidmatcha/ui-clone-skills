@@ -1,4 +1,4 @@
-# Comparison Page — Phase 4B
+# Comparison Page
 
 Generate `$OUT_DIR/compare.html` for side-by-side human review of original vs clone.
 
@@ -6,7 +6,7 @@ Generate `$OUT_DIR/compare.html` for side-by-side human review of original vs cl
 
 Run `python -m ui_clone.fast qa` for the page-level comparison. For an extra
 state that QA does not capture, use the applicable paired motion script named
-in `ui-reverse-engineering/final-qa.md`.
+in `../ui-reverse-engineering/final-qa.md`.
 
 For each section in `regions.json` plus any static-only sections (header, footer, hero):
 1. Record the corresponding `fast-qa.json` slice row or paired-state result.
@@ -145,7 +145,7 @@ For each `css-hover`, `js-class` region — show idle and active states as paire
 
 ## Scroll-Driven States section
 
-For each `scroll-driven` region — show before / mid / after states as paired screenshots (from Phase 2B-2 clip verification):
+For each `scroll-driven` region — show before / mid / after states as paired screenshots (from the clip verification):
 
 ```html
 <!-- before state (above trigger point) -->
@@ -188,7 +188,7 @@ For each `scroll-driven` region — show before / mid / after states as paired s
 </div>
 ```
 
-> `mid` state is the easing-curve canary: if before/after both pass but mid fails, the easing function is wrong (e.g., `linear` vs `ease-in-out`). The exploration video (Phase 2B-1) is what tells you the correct `mid_y`.
+> `mid` state is the easing-curve canary: if before/after both pass but mid fails, the easing function is wrong (e.g., `linear` vs `ease-in-out`). The exploration video is what tells you the correct `mid_y`.
 
 ---
 
@@ -221,7 +221,7 @@ cp -r "$OUT_DIR" public/ui-capture-compare
 npx serve "$OUT_DIR" -p 3002
 ```
 
-Present URL to user and wait for feedback (interactive mode) or check the embedded Phase D table (autonomous mode: every D1 pair passes and `computed-diff.sh` exited 0). Then return to the caller per `references/manual-capture.md` → Transition and comparison contract.
+Present URL to user and wait for feedback (interactive mode) or check the embedded pair table (autonomous mode: every state pair passes and `computed-diff.sh` exited 0). Then return to the caller per `references/manual-capture.md` → Transition and comparison contract.
 
 ---
 

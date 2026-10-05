@@ -21,6 +21,13 @@ Capture reference screenshots and motion evidence from a live URL. Optionally
 capture the same states from a local implementation. Use `visual-debug` to
 diagnose mismatches and `ui-reverse-engineering` to build or repair a clone.
 
+- **Use when:** reference artifacts are needed before implementation or comparison.
+- **Input:** `<reference-url>`; optional `[local-url] [component]`.
+- **Output:** `tmp/ref/<component>/` (or `tmp/ref/capture/`) with `recon.json`
+  as the index; a status line naming that directory.
+- **First command:** the [Deterministic default](#deterministic-default) recon
+  below. A successful reference-only run is the stop point.
+
 ## Scope and evidence
 
 A ban on consulting the original repository does not ban the public live page's
@@ -73,10 +80,8 @@ Example: ui-capture https://example.com http://localhost:3000 example-main
 
 Choose one route and read only its linked material:
 
-1. **Fresh baseline or standalone capture:** read
-   [references/standalone-driver.md](references/standalone-driver.md). Run the
-   deterministic driver before manual probes. A successful reference-only run
-   is terminal for this skill.
+1. **Fresh baseline or standalone capture:** run the deterministic default
+   below before manual probes.
 2. **The caller names extra evidence recon does not take (transition video,
    scroll trajectory, hover inventory, click states), a named recon step
    failed, or `<local-url>` requires a matching capture:** read
@@ -95,6 +100,15 @@ so the shared hook environment can import the installed plugin from any caller
 workspace. Run this command without modification:
 
 ```bash
+missing=""
+for tool in agent-browser node uv; do
+  command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+done
+if [ -n "$missing" ]; then
+  printf 'Missing capture dependencies:%s\nRun the repository install.sh, then retry.\n' "$missing" >&2
+  exit 2
+fi
+
 UI_CLONE_ROOT="${PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-${UI_CLONE_ROOT:-}}}}"
 if [ -z "$UI_CLONE_ROOT" ]; then
   UI_CLONE_ROOT="$(cat "$HOME/.config/ui-clone-skills/root" 2>/dev/null || true)"
@@ -124,11 +138,12 @@ fi
 ```
 
 Use `uv run --project`, never `uv run --directory`. Resolve later helpers as
-`"$PLUGIN_ROOT/scripts/..."`, not relative to the caller's cwd.
+`"$PLUGIN_ROOT/scripts/..."`, not relative to the caller's cwd. Sub-docs reuse
+`$URL`, `$SESSION`, `$COMPONENT`, `$PLUGIN_ROOT`, and
+`OUT_DIR=tmp/ref/$COMPONENT` (`tmp/ref/capture` when standalone).
 
 Do not append `| tail`, `| tee`, or
-another pipeline: it can turn a failed capture into exit 0. Preserve the driver
-status in `CAPTURE_STATUS` exactly as shown.
+another pipeline: it can turn a failed capture into exit 0.
 
 **Standalone success is terminal.** Do not run
 the manual capture commands or open another agent-browser session after a
@@ -136,7 +151,8 @@ successful reference-only run. Report the canonical ref directory and stop.
 
 ## Capture contract
 
-The recon driver owns session reset, viewport-before-navigation, intro-settle
+The recon driver requires only `agent-browser`, Node.js, and `uv`; optional
+recording evidence additionally needs `ffmpeg`. It owns session reset, viewport-before-navigation, intro-settle
 calibration, per-width design tokens, GPU/motion surface probing, and the
 per-section spec sweep; it writes `tmp/ref/<component>/recon.json` as its
 index with a per-step `captureStatus`. A nonzero exit means `recon.json` has at
@@ -156,9 +172,8 @@ do not infer filenames. Validate the inventory with
 
 ## Manual and comparison work
 
-Manual capture is conditional, not the fresh-capture default. Only when route 2
-applies, read the single phase document routed from
-`references/manual-capture.md`.
+Manual capture is conditional (route 2): read only the document that
+`references/manual-capture.md` routes to.
 
 Scroll controller signals such as `window.scrollTo`, `scrollYProgress`,
 `setTimeout`, `velocity`, or a guard ref require settle/return artifacts in the

@@ -8,13 +8,13 @@ typography from class names and URLs.
 ## Inputs
 
 - **REF clip PNG**: visual screenshot of one section, captured at extraction time
-- **Section metadata**: tag/className/id/top/height from Phase 2 DOM extraction
+- **Section metadata**: tag/className/id/top/height from the recon DOM extraction
 - **Direct text** (when present): textContent extracted from this section's DOM
 - **Asset list** (when present): downloaded images/fonts/videos visible in this section
 
 ## Goal
 
-Produce a JSON spec a Phase-4 generator can paste-translate into Tailwind/JSX
+Produce a JSON spec a builder can paste-translate into Tailwind/JSX
 without further guessing. The spec captures **what is visible in the REF** —
 verbatim text, observed hex colors, measured typographic scale, layout
 pattern, enumerated elements. **No interpretation. No invention.**
@@ -138,7 +138,7 @@ pattern, enumerated elements. **No interpretation. No invention.**
 
 ## Calibration
 
-A good spec lets a frontend engineer (or a Phase-4 generator) produce the
+A good spec lets a frontend engineer (or a builder agent) produce the
 section's TSX without looking at the REF again. Test: can the reader produce
 exactly this section's HTML + Tailwind from your spec alone? If not, add
 more concrete detail.

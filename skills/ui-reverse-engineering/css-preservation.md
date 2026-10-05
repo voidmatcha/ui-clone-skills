@@ -1,9 +1,8 @@
 # CSS Preservation — Step 3
 
 The preferred DOM strategy of the default mode in [SKILL.md](SKILL.md) whenever
-the target ships scope-attributed or authored CSS. Reusing the site's own
-stylesheets reached 0.02–0.06% pixel diff in one pass on a real run, where a
-rebuild from measured values lands at 1–3% after several fix rounds.
+the target ships scope-attributed or authored CSS. It preserves cascade and
+responsive behavior that a measured rebuild would otherwise need to recreate.
 
 ## When it applies
 
@@ -19,24 +18,53 @@ user wants a maintainable rebuild or a specific stack.
 1. **Post-hydration markup** — after a full settle scroll, save
    `document.documentElement.outerHTML` to a file (not view-source; the served
    HTML lacks client-rendered state).
-2. **Stylesheets** — download every `<link rel=stylesheet>` in document order
-   and keep that order; cascade order is load order.
-3. **Rewrite paths** in markup and CSS: site URLs, CDN images (drop query
-   strings, keep deterministic names), fonts, `url(...)`. Grep the result for
+2. **Stylesheets** — preserve every `<link rel=stylesheet>` and `<style>` in
+   captured `<head>` order. Download linked stylesheets and retain the text of
+   inline style blocks, including custom properties, media rules, and loader
+   styles. Cascade order is source order across both forms; importing only the
+   links can silently remove the theme and startup layout. Do not substitute
+   one viewport's computed values for responsive rules. The asset metadata
+   extractor records that order in `head.json` → `cssSources` and writes inline
+   blocks to `css/inline-*.css`; use those files when assembling the clone.
+3. **Rewrite paths** in markup and CSS after fetching exact source URLs,
+   including image-transform query strings. Use query-aware deterministic
+   local names for CDN images, fonts and `url(...)`. Grep the result for
    `https?://`; remaining hits should be outbound links only.
+   Keep local SVG fragment references such as `url(#clip)` intact. For an
+   external `sprite.svg#symbol`, fetch the SVG resource and retain the fragment
+   in the rewritten URL. Reject an HTML response where an asset was expected.
+   A matching URL or filename does not prove matching image pixels: CDNs may
+   negotiate codecs using `Accept` and `User-Agent`. Preserve observed browser
+   response bytes when available. The asset downloader accepts optional
+   `image-response-evidence.json` under the reference directory for exact-URL
+   raster-image evidence; use captured bodies and checksums, or observed
+   image request headers. Never forward cookies or authorization, and do not
+   apply image negotiation headers to scripts, stylesheets, fonts or SVG.
+   When using this artifact, read its [schema](observed-image-evidence.md).
 4. **Render the markup** — either split it per section from `ROUTING.md` into
    components (class names, scope attributes, and inline styles kept), or
    inject the whole captured markup as one string (the captured-markup fast path).
    Both are allowed; the second must be reported as **captured markup**, never
-   as a component rebuild. Import the stylesheets from the entrypoint,
-   including resets and globals. Remove every original `<script>` and preload
+   as a component rebuild. By itself it does not meet the default React +
+   Tailwind deliverable; use it as preservation evidence or report a
+   user-requested alternative. Apply the linked and inline styles in their captured
+   order, including resets and globals. Remove every original `<script>` and preload
    link; do not load or proxy the original runtime.
+   If the implementation also uses Tailwind, isolate its utility selectors
+   from captured class names and avoid a second global reset. Check computed
+   layout and type at desktop and mobile widths before a long QA sweep: a
+   utility such as `.col-4` can silently override an authored grid class.
+   Verify the rendered tree after insertion, not only the captured string:
+   DOM-created animation wrappers can contain block nodes inside paragraphs
+   that an HTML parser reparents. Preserve legal grouping before insertion,
+   and rebuild width-dependent text splits rather than retaining desktop line
+   wrappers on mobile. Do not hide orphaned content with compensating CSS.
 
    For a deterministic component starting point instead of whole-page string
    injection, run:
 
    ```bash
-   bash scripts/extract-components.sh \
+   bash skills/ui-reverse-engineering/scripts/extract-components.sh \
      <url> <component> <session> <impl-dir> --ref-root tmp/ref
    ```
 
@@ -45,7 +73,9 @@ user wants a maintainable rebuild or a specific stack.
    transpiler release responsive and stateful properties back to the original
    cascade instead of baking the 1440px computed value inline. Treat the output
    as generated source: preserve its text and structure while wiring state and
-   motion in authored code.
+   motion in authored code. Compare the generated section order and document
+   height against recon before proceeding: a pinned section's sticky child and
+   decorative siblings must remain in the same scroll-range container.
 5. **Dead canvases** — captured `<canvas>` elements are empty: nothing draws
    into them once the original scripts are gone. Every surface recon listed in
    `gpuSurfaces` still goes through [gpu-track.md](gpu-track.md); a CSS
@@ -54,9 +84,16 @@ user wants a maintainable rebuild or a specific stack.
 6. **Hidden states** — frameworks render only the active state. Drive the live
    site through each tab, dropdown, and dialog, save each state's markup, and
    render those states from your own components.
+   Settled markup also omits loaders removed after startup. Read
+   `load-lifecycle.json`, capture missing initial states, and rebuild the intro
+   and its exit/handoff separately; retaining loader CSS alone is not an intro.
 7. **Capture-time inline state** — elements mid-animation carry inline
    `opacity`/`transform` from the moment of capture. Your behavior code owns
-   their initial state explicitly.
+   their initial state explicitly. Also inspect pixel-sized inline dimensions
+   on dialogs and other responsive wrappers: a captured desktop height can
+   clip mobile controls even when the preserved CSS is correct. Clear runtime
+   dimensions for mobile; match SSR styles by node identity, never tag/class
+   ordinal (hydration interleaves nodes).
 8. **Rebuild behaviors only** — smooth scroll, GPU mounts, state machines,
    toggles, from `motion.json` numbers. CSS-driven effects (keyframes,
    transitions, scroll timelines) arrived with the stylesheets; do not
@@ -65,27 +102,18 @@ user wants a maintainable rebuild or a specific stack.
 ## Trigger drift
 
 Scroll triggers computed at load go stale when lazy images and fonts shift
-layout. Refresh them when the document height changes:
-
-```js
-let lastH = 0, t = 0;
-new ResizeObserver(() => {
-  const h = document.documentElement.scrollHeight;
-  if (h === lastH) return; lastH = h;
-  clearTimeout(t); t = setTimeout(() => ScrollTrigger.refresh(), 120);
-}).observe(document.body);
-```
-
-When a computed style reads a CSS variable (`color-mix(... var(--x-progress)
-...)`), the site's JS writes that variable; toggling a class changes nothing.
+layout. Recompute them after the page's actual font, image, and responsive
+layout lifecycle settles. When a computed value changes through a CSS custom
+property, determine whether authored CSS, a class/state change, or JavaScript
+writes it; do not infer the writer from the computed value alone.
+On breakpoint changes, also clear or recompute only the inline properties and
+state owned by the rebuilt behavior, so the preserved responsive CSS regains
+control. Verify a fresh mobile load and desktop → mobile → desktop resize;
+restarting scroll triggers alone does not reset a desktop-assigned width.
 
 ## Known GPU libraries
 
-Before sending a canvas to the GPU track, grep the bundles for
-`data-paper-shader` / `@paper-design`, `unicorn.studio`, `spline-viewer`,
-`rive`, `lottie`, `@react-three`, `ogl`. An off-the-shelf component usually
-carries its props verbatim in the bundle: install the same package with the same
-props (SOURCE fidelity) and copy the site's render gate (reduced motion,
-pointer, width, GPU checks), because the fallback is part of the look. When the
-original mounts the wrapper conditionally, keep the mount element visually
-inert and put the styling on the mounted component.
+Identify canvas libraries and parameters with
+[canvas-webgl-extraction.md](canvas-webgl-extraction.md), then follow
+[gpu-track.md](gpu-track.md). Preserve the original render gate and fallback;
+they are part of the observed behavior.

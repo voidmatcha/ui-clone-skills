@@ -1,10 +1,8 @@
 # GPU Track — Step 3
 
-The GPU track of the default mode in [SKILL.md](SKILL.md): capture one
-GPU-rendered surface and rebuild it as a verified, runnable local module.
-Evidence before implementation — match what the page's GPU pipeline actually
-does (shaders, uniforms, pass order, textures, timing) instead of hand-tuning a
-lookalike.
+The GPU track in [SKILL.md](SKILL.md): rebuild each captured surface as a
+verified local module, matching shaders, uniforms, pass order, textures, and
+timing rather than hand-tuning a lookalike.
 
 ## Intake
 
@@ -16,9 +14,10 @@ selector, bounding box, context type, and guessed driver from
 1. Lock the surface selector, viewport, context type, driver, and baseline
    frame. When the driver or capture method is still unclear, read
    [canvas-webgl-extraction.md](canvas-webgl-extraction.md).
-2. If the bundle identifies a supported rendering library, install the same
-   major version and port the measured scene graph, uniforms, textures, camera,
-   timing, and resize behavior.
+2. If the bundle identifies a supported rendering library, pin its observed
+   version/revision before porting the scene graph, uniforms, textures, camera,
+   timing, and resize behavior. Matching only the major version is insufficient
+   for pre-1.0 renderers; if the exact revision is unknown, record that gap.
 3. Otherwise capture a WebGL1/2 frame with Spector.js or a WebGPU frame with
    WebGPU Inspector. Save the command stream, shader sources, resources, and
    uniform values beside the baseline.
@@ -28,12 +27,10 @@ selector, bounding box, context type, and guessed driver from
 5. If replay is impossible because evidence is blocked or incomplete, emit a
    poster plus an explicit known gap. Do not fabricate missing shader logic.
 
-Do not substitute a CSS gradient, image, or 2D canvas for a WebGL/WebGPU
-surface to save time. QA checks that the clone runs a live WebGL/WebGPU context
-over each such region and fails it otherwise. When the bundle already names the
-engine (a `data-engine="three.js r163"` attribute, a three.js scene with its
-geometry, textures, and uniforms), port that scene with the same library and
-values; that is usually faster than a lookalike and it is SOURCE fidelity.
+QA requires live WebGL/WebGPU over each corresponding region; gradients,
+images, and 2D canvases fail. When source identifies the engine (e.g.
+`data-engine="three.js r163"`) and scene, port its library, geometry, textures,
+uniforms, and values for SOURCE fidelity.
 
 ## Non-negotiables
 

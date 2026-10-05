@@ -29,7 +29,15 @@ bash "$SCRIPTS_DIR/breakpoint-collision-check.sh" <session> <impl>
 bash "$SCRIPTS_DIR/batch-scroll.sh" <orig> <impl> <session> <dir>
 bash "$SCRIPTS_DIR/batch-compare.sh" <dir>
 bash "$SCRIPTS_DIR/dssim-compare.sh" <dir>
+
+# Reclaim disk: dry-run by default, --apply deletes only recomputable
+# *-delta-frames / *-delta-timing-frames PNGs whose source frames exist
+bash "$SCRIPTS_DIR/transition-frames-clean.sh" --root <root> <transitions-dir> [--apply]
 ```
+
+Transition recording estimates PNG space up front (fps x duration x resolution,
+about 121 KB per frame at 1440x900, source plus delta sets) and stops before
+recording with the bytes to free; `UI_CLONE_VMC_ESTIMATE_BLOCK=0` makes it advisory.
 
 Before comparing, remove implementation-only chrome (dev banners, badges,
 overlays) with the implementation's own hide flag; it is an invalid input,

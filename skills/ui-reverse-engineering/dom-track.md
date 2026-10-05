@@ -1,9 +1,6 @@
 # DOM Track — Step 3
 
-The DOM/CSS track of the default mode in [SKILL.md](SKILL.md). The gap between
-a clone that reads as pixel-perfect and one that reads as generic is almost
-entirely whether spacing, type scale, and colors are the site's real computed
-values. The method removes guessing.
+The DOM/CSS track in [SKILL.md](SKILL.md): match measured values, not guesses.
 
 ## 1. Foundation (sequential, before any section)
 
@@ -20,26 +17,36 @@ values. The method removes guessing.
 ## 2. One spec per section
 
 Recon wrote `specs/<nn>-<slug>.json` for each section: the element tree,
-non-default computed styles, verbatim text, and asset URLs. Read that JSON
-directly. Write a concise `.spec.md` only when a human or delegated-agent
+non-default computed styles, verbatim text, and asset URLs. Inspect the needed
+section rows, not a full-page DOM dump. Write a concise `.spec.md` only when a human or delegated-agent
 handoff needs a smaller brief; do not duplicate the artifact by default. The
 working brief must still identify the target component, interaction model,
 responsive evidence, exact motion rows, assets, and GPU mounts. If a builder
 would have to invent a fidelity-critical value, measure it or label the gap.
 
-Capture every state, not only the default: click each tab and accordion, record
-per-state content, and record hover and scroll-triggered before/after styles
-with duration, easing, and trigger. A section that only reproduces its
-load-time state breaks the moment someone interacts with it.
+Merge any `dynamicSectionStates.captures` into the scaffold; rebuild their
+triggers and controls without original scripts.
+
+Capture each tab and accordion's content, plus hover and scroll-triggered
+before/after styles with duration, easing, and trigger. Load-time state alone
+does not establish interaction fidelity.
+
+For reversible overlays, preserve opening, open, closing, and closed states,
+including dependent header classes, scroll locks, and interrupted reopening.
+Do not remove an open class at close onset unless the reference does so.
+Consent preferences dismissal is distinct from accept/reject: observe the
+native close control, resulting banner visibility, and reload persistence.
+Pointer effects also need entry initialization, idle/leave reset, media-layer
+motion, and input-modality guards, not only tween duration and easing.
 
 ## 3. Build
 
-Build cohesive sections together when they share layout or runtime state.
-Delegate only genuinely independent pieces (distinct card variants, separate
-widgets); over-splitting adds merge cost with no fidelity gain. Parallel builders
-that may touch shared files work in separate subtrees or worktrees. Each builder
-verifies typecheck/build before finishing. GPU surfaces get only a positioned
-empty mount with the surface map's id, size, z-index, and pointer-events.
+Group sections sharing layout or runtime state. Prove risky load/input/navigation
+behavior early; verify interactions during implementation and prioritize missing
+behavior over settled pixels. Delegate independent pieces only; isolate builders
+touching shared files in separate subtrees/worktrees. Each verifies typecheck/build.
+GPU surfaces receive only positioned empty mounts with the surface map's id,
+size, z-index, and pointer-events.
 
 ## Interaction models
 

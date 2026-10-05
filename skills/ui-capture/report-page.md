@@ -1,4 +1,4 @@
-# Report Page — Phase R (Overlay Mode)
+# Report Page (Overlay Mode)
 
 Generate `$OUT_DIR/report.html` — fullpage screenshot with interactive transition overlays. In standalone mode with no component, `$OUT_DIR` is `tmp/ref/capture`.
 
