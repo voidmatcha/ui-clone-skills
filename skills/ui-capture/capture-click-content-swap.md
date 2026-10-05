@@ -1,6 +1,6 @@
 # Click-Content-Swap Transition Capture — Step 2C-swap
 
-Read this sub-doc when a click interaction **swaps page content** (e.g., masonry grid → search results, gallery → detail view). Otherwise skip — toggle/cycle clicks are handled by Steps 2C-toggle / 2C-cycle in `capture-transitions.md`.
+Read this sub-doc when a click interaction **swaps page content** (e.g., masonry grid → search results, gallery → detail view). Otherwise skip — toggle/cycle clicks are handled by Steps 2C-toggle / 2C-cycle in `references/capture-click.md`.
 
 Unlike click-toggle (show/hide a panel) or click-cycle (switch between tabs), content-swap replaces the main content area entirely with an animated transition.
 
