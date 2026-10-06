@@ -8,6 +8,7 @@ coordinate system on sites with virtual scrolling.
 from __future__ import annotations
 
 import json
+from typing import Any
 
 _LOCOMOTIVE = (
     "const locomotiveRoot = Array.from(document.querySelectorAll('*')).find(el => "
@@ -19,6 +20,34 @@ _ELEMENT_ROOT = (
     "const root = Array.from(document.querySelectorAll('.lenis, [data-scroll-container]'))"
     ".find(el => el.scrollHeight > el.clientHeight + 2 && "
     "getComputedStyle(el).overflowY !== 'clip');"
+)
+# Dominant-scroller fallback. Reached only after lenis/Locomotive returned, so
+# it never competes with them. It applies only when the document itself cannot
+# scroll and no `.lenis`/`[data-scroll-container]` root matched. The size
+# thresholds keep carousels, menus, and modals from outranking the main
+# scroller; the widest scrollable extent wins and DOM order breaks ties.
+_DOMINANT = (
+    "const docScrollable = Math.max(document.documentElement.scrollHeight, "
+    "document.body.scrollHeight) > innerHeight + 2;"
+    " const dominant = (() => { if (root || docScrollable) return null;"
+    " let best = null; let bestExtent = 0;"
+    " for (const el of Array.from(document.querySelectorAll('*'))) {"
+    " const cs = getComputedStyle(el);"
+    " if (cs.overflowY !== 'auto' && cs.overflowY !== 'scroll') continue;"
+    " if (cs.display === 'none') continue;"
+    " if (!(el.scrollHeight > el.clientHeight + 2)) continue;"
+    " if (!(el.clientHeight >= 0.6 * innerHeight && el.clientWidth >= 0.6 * innerWidth)) continue;"
+    " const extent = el.scrollHeight - el.clientHeight;"
+    " if (extent > bestExtent) { best = el; bestExtent = extent; } }"
+    " return best; })();"
+    " const scroller = root || dominant;"
+)
+_DESCRIBE = (
+    "const describe = el => ({tag: String(el.tagName || '').toLowerCase(),"
+    " dataSlot: (el.getAttribute && el.getAttribute('data-slot')) || '',"
+    " id: el.id || '',"
+    " classes: String(el.className || '').split(/\\s+/).filter(Boolean).slice(0, 3).join(' '),"
+    " scrollHeight: el.scrollHeight, clientHeight: el.clientHeight});"
 )
 
 
@@ -32,8 +61,8 @@ def height_script() -> str:
         " ? l.limit + innerHeight : nativeHeight;"
         f" {_LOCOMOTIVE}"
         " if (locomotive) return locomotive.scroll.instance.limit.y + innerHeight;"
-        f" {_ELEMENT_ROOT}"
-        " return root ? root.scrollHeight : nativeHeight; })()"
+        f" {_ELEMENT_ROOT} {_DOMINANT}"
+        " return scroller ? scroller.scrollHeight : nativeHeight; })()"
     )
 
 
@@ -46,8 +75,8 @@ def scroll_script(offset: float) -> str:
         " window.lenis.scrollTo(y, { immediate: true, force: true }); return y; }"
         f" {_LOCOMOTIVE}"
         " if (locomotive) { locomotive.scrollTo(y, { duration: 0, disableLerp: true }); return y; }"
-        f" {_ELEMENT_ROOT}"
-        " if (root) { root.scrollTop = y; return root.scrollTop; }"
+        f" {_ELEMENT_ROOT} {_DOMINANT}"
+        " if (scroller) { scroller.scrollTop = y; return scroller.scrollTop; }"
         " window.scrollTo({top: y, behavior: 'instant'}); return y; })()"
     )
 
@@ -60,8 +89,8 @@ def position_script() -> str:
         " ? l.scroll : window.scrollY || 0;"
         f" {_LOCOMOTIVE}"
         " if (locomotive) return Number(locomotive.scroll.instance.scroll.y) || 0;"
-        f" {_ELEMENT_ROOT}"
-        " if (root) return root.scrollTop || 0;"
+        f" {_ELEMENT_ROOT} {_DOMINANT}"
+        " if (scroller) return scroller.scrollTop || 0;"
         " return window.scrollY || 0; })()"
     )
 
@@ -75,7 +104,83 @@ def diagnostic_script() -> str:
         f" {_LOCOMOTIVE}"
         " if (locomotive) return JSON.stringify({driver: 'locomotive',"
         " offset: Number(locomotive.scroll.instance.scroll.y) || 0});"
-        f" {_ELEMENT_ROOT}"
-        " if (root) return JSON.stringify({driver: 'element', offset: root.scrollTop || 0});"
+        f" {_ELEMENT_ROOT} {_DOMINANT}"
+        " if (scroller) return JSON.stringify({driver: 'element', offset: scroller.scrollTop || 0});"
         " return JSON.stringify({driver: 'native', offset: window.scrollY || 0}); })()"
     )
+
+
+def driver_script() -> str:
+    """Return a JSON receipt of the chosen driver and a stable element descriptor.
+
+    ``via`` is ``root`` for a ``.lenis``/``[data-scroll-container]`` element,
+    ``dominant`` for the fallback inner scroller, and empty otherwise.
+    """
+    return (
+        "(() => { const l = window.lenis;"
+        " if (l && typeof l.scrollTo === 'function') return JSON.stringify({driver: 'lenis'});"
+        f" {_LOCOMOTIVE}"
+        " if (locomotive) return JSON.stringify({driver: 'locomotive'});"
+        f" {_ELEMENT_ROOT} {_DOMINANT} {_DESCRIBE}"
+        " if (scroller) return JSON.stringify({driver: 'element', via: root ? 'root' : 'dominant',"
+        " descriptor: describe(scroller)});"
+        " return JSON.stringify({driver: 'native'}); })()"
+    )
+
+
+def parse_driver(raw: object) -> dict[str, Any] | None:
+    """Parse a ``driver_script`` result; None when it is not a driver receipt."""
+    value: object = raw
+    for _ in range(2):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return None
+    if isinstance(value, dict) and isinstance(value.get("driver"), str):
+        return value
+    return None
+
+
+def _descriptor_identity(desc: object) -> tuple[str, str, str, str]:
+    d = desc if isinstance(desc, dict) else {}
+    tag, slot, ident = str(d.get("tag") or ""), str(d.get("dataSlot") or ""), str(d.get("id") or "")
+    # Class names are compared only when no data-slot or id identifies the element.
+    classes = "" if slot or ident else str(d.get("classes") or "")
+    return tag, slot, ident, classes
+
+
+def driver_mismatch(ref: dict[str, Any] | None, impl: dict[str, Any] | None) -> str | None:
+    """Reason the two sides scroll different things, or None when comparable.
+
+    Only fires when a side uses the dominant-scroller fallback, so pages that
+    already measured under lenis, Locomotive, a root element, or the document
+    keep today's behavior. A side that could not report a receipt is not judged.
+    """
+    if not ref or not impl:
+        return None
+    if ref.get("via") != "dominant" and impl.get("via") != "dominant":
+        return None
+    if ref.get("driver") != impl.get("driver") or ref.get("via") != impl.get("via"):
+        return (
+            "reference and implementation scroll different drivers "
+            f"(reference={_label(ref)}, implementation={_label(impl)}); "
+            "scroll comparison would mix coordinate systems"
+        )
+    if _descriptor_identity(ref.get("descriptor")) != _descriptor_identity(impl.get("descriptor")):
+        return (
+            "reference and implementation scroll different inner elements "
+            f"(reference={_label(ref)}, implementation={_label(impl)})"
+        )
+    return None
+
+
+def _label(receipt: dict[str, Any]) -> str:
+    desc = receipt.get("descriptor")
+    if not isinstance(desc, dict):
+        return str(receipt.get("driver"))
+    slot = f"[data-slot={desc['dataSlot']}]" if desc.get("dataSlot") else ""
+    ident = f"#{desc['id']}" if desc.get("id") else ""
+    classes = f".{desc['classes'].replace(' ', '.')}" if desc.get("classes") else ""
+    via = receipt.get("via") or "element"
+    return f"{via}:{desc.get('tag')}{ident}{slot}{classes}"

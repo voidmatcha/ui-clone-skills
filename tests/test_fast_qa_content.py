@@ -268,6 +268,7 @@ def test_image_validity_background_url_form_matches_by_asset_name() -> None:
 def test_image_check_unwraps_failed_reference_probe_to_absolute(monkeypatch: pytest.MonkeyPatch) -> None:
     from ui_clone.fast import qa as _qa
 
+    monkeypatch.setattr(qa_content.time, "sleep", lambda s: None)
     monkeypatch.setattr(_qa, "_doc_height", lambda s: 1000.0)
     monkeypatch.setattr(_qa, "_scroll_to", lambda s, y: None)
     monkeypatch.setattr(_qa, "_eval_text", lambda s, js: s)
@@ -344,6 +345,8 @@ def test_image_sampler_respects_rendered_visibility(case: dict[str, Any], visibl
 
 def test_run_content_checks_returns_two_rows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from ui_clone.fast import qa as _qa
+
+    monkeypatch.setattr(qa_content.time, "sleep", lambda s: None)
 
     typography_payload = json.dumps([_el("h1", "title")])
     images_payload = json.dumps([_img("/a.png")])
@@ -458,3 +461,70 @@ def test_image_validity_bounds_never_create_a_pair() -> None:
     ref = [{**_bad("https://r/a.jpg"), "bounds": [555, 2026, 34, 34]}]
     row = qa_content.evaluate_image_validity(impl, ref)
     assert row["pass"] is False and row["clone_only_broken"] == 1
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, d: float) -> None:
+        self.t += d
+
+
+def test_settle_stable_immediately_returns_after_window_only() -> None:
+    clk = _Clock()
+    res = qa_content.settle_image_state(lambda: (1, 2), clock=clk.now, sleep=clk.sleep)
+    assert res == {"capped": False, "waited": 1.5}
+
+
+def test_settle_changes_then_stabilizes() -> None:
+    clk = _Clock()
+    seq = iter([(8, 66), (12, 50), (19, 35), (19, 35), (19, 35), (19, 35), (19, 35), (19, 35), (19, 35)])
+    last: list[Any] = []
+
+    def sample() -> Any:
+        last.append(next(seq, (19, 35)))
+        return last[-1]
+
+    res = qa_content.settle_image_state(sample, clock=clk.now, sleep=clk.sleep)
+    assert res["capped"] is False and 1.5 < res["waited"] < 8.0
+
+
+def test_settle_never_stabilizes_is_capped() -> None:
+    clk = _Clock()
+    n = [0]
+
+    def sample() -> Any:
+        n[0] += 1
+        return n[0]
+
+    res = qa_content.settle_image_state(sample, clock=clk.now, sleep=clk.sleep)
+    assert res["capped"] is True and res["waited"] >= 8.0
+
+
+def test_image_check_samples_after_settling_and_records_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ui_clone.fast import qa as _qa
+
+    clk = _Clock()
+    monkeypatch.setattr(qa_content.time, "sleep", clk.sleep)
+    monkeypatch.setattr(qa_content.time, "monotonic", clk.now)
+    monkeypatch.setattr(_qa, "_doc_height", lambda s: 1000.0)
+    monkeypatch.setattr(_qa, "_scroll_to", lambda s, y: None)
+    polls = {"ref": 0}
+
+    def fake_eval(session: str, js: str) -> str:
+        if session == "ref":
+            polls["ref"] += 1
+            # Reference breakage grows for the first polls, then settles.
+            n = min(polls["ref"], 4)
+            return json.dumps([_bad(f"https://r/a{i}.jpg") for i in range(n)])
+        return json.dumps([_bad(f"/a{i}.jpg") for i in range(4)])
+
+    monkeypatch.setattr(_qa, "_eval_text", fake_eval)
+    monkeypatch.setattr(_qa, "_unwrap_eval_json", lambda raw: json.loads(raw))
+    row = qa_content._image_check("ref", "impl")
+    assert row["pass"] is True and row["also_broken_in_reference"] == 4
+    assert row["settle_capped"] is False and row["settle_waited_s"] >= 1.5

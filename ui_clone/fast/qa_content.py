@@ -14,6 +14,8 @@ scroll position to 0 before returning.
 from __future__ import annotations
 
 import re
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -365,6 +367,53 @@ def evaluate_image_validity(
     }
 
 
+_SETTLE_INTERVAL_S = 0.5
+_SETTLE_STABLE_S = 1.5
+_SETTLE_CAP_S = 8.0
+
+
+def _image_counts(raw: Any) -> tuple[int, int] | None:
+    """(visible broken, visible incomplete) from a parsed sample; None when the
+    probe did not return a list."""
+    if not isinstance(raw, list):
+        return None
+    visible = [img for img in raw if isinstance(img, dict) and img.get("visible")]
+    return (
+        sum(1 for img in visible if _is_broken(img)),
+        sum(1 for img in visible if not img.get("complete")),
+    )
+
+
+def settle_image_state(
+    sample: Callable[[], Any],
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    interval: float = _SETTLE_INTERVAL_S,
+    stable_for: float = _SETTLE_STABLE_S,
+    cap: float = _SETTLE_CAP_S,
+) -> dict[str, Any]:
+    """Poll `sample` (a cheap hashable snapshot, e.g. broken/incomplete counts
+    for both sessions) until it is unchanged for `stable_for` seconds. External
+    404s take seconds to land while local ones are immediate, so sampling right
+    after scrolling undercounts reference breakage. Stops at `cap` seconds and
+    reports capped=True. Never waits for every image to complete: lazy or
+    offscreen images legitimately stay incomplete."""
+    start = clock()
+    last = sample()
+    stable_since = clock()
+    while True:
+        now = clock()
+        if now - stable_since >= stable_for:
+            return {"capped": False, "waited": round(now - start, 2)}
+        if now - start >= cap:
+            return {"capped": True, "waited": round(now - start, 2)}
+        sleep(interval)
+        current = sample()
+        if current != last:
+            last, stable_since = current, clock()
+
+
 def _image_check(ref_session: str, impl_session: str) -> dict[str, Any]:
     from ui_clone.fast import qa as _qa
 
@@ -374,6 +423,11 @@ def _image_check(ref_session: str, impl_session: str) -> dict[str, Any]:
     _qa._scroll_to(ref_session, doc_h / 2)
     _qa._scroll_to(impl_session, doc_h)
     _qa._scroll_to(ref_session, doc_h)
+
+    def counts(session: str) -> tuple[int, int] | None:
+        return _image_counts(_qa._unwrap_eval_json(_qa._eval_text(session, _IMAGES_JS)))
+
+    settle = settle_image_state(lambda: (counts(ref_session), counts(impl_session)))
 
     ref_raw = _qa._eval_text(ref_session, _IMAGES_JS)
     impl_raw = _qa._eval_text(impl_session, _IMAGES_JS)
@@ -387,7 +441,12 @@ def _image_check(ref_session: str, impl_session: str) -> dict[str, Any]:
         return {"name": "runtime-image-validity", "pass": False, "detail": "failed to extract impl images"}
     # None (probe failed) keeps the absolute judgment instead of guessing.
     ref_list = ref_data if isinstance(ref_data, list) else None
-    return evaluate_image_validity(impl_data, ref_list)
+    row = evaluate_image_validity(impl_data, ref_list)
+    row["settle_capped"] = settle["capped"]
+    row["settle_waited_s"] = settle["waited"]
+    if settle["capped"]:
+        row["detail"] += f"; image state did not settle within {settle['waited']}s (settle_capped)"
+    return row
 
 
 # --------------------------------------------------------------------------

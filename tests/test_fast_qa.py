@@ -220,10 +220,10 @@ def test_element_scroll_driver_is_used_without_lenis_scrollto(monkeypatch: pytes
 
     monkeypatch.setattr(qa, "_eval_text", record_eval)
     qa._scroll_to("page", 1800)
-    assert "root.scrollTop = y" in scripts[0]
+    assert "scroller.scrollTop = y" in scripts[0]
     assert "el.scrollHeight > el.clientHeight" in scripts[0]
     assert qa._scroll_position("page") == 1800
-    assert "return root.scrollTop" in scripts[1]
+    assert "return scroller.scrollTop" in scripts[1]
 
 
 def test_doc_height_considers_virtual_scroll_container(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -235,7 +235,7 @@ def test_doc_height_considers_virtual_scroll_container(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(qa, "_eval_text", record_eval)
     assert qa._doc_height("page") == 42936
-    assert "root ? root.scrollHeight : nativeHeight" in scripts[0]
+    assert "scroller ? scroller.scrollHeight : nativeHeight" in scripts[0]
     assert "locomotive.scroll.instance.limit.y" in scripts[0]
 
 

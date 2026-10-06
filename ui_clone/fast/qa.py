@@ -224,6 +224,14 @@ def _doc_height(session: str) -> float:
         return 0.0
 
 
+def _scroll_driver(session: str) -> dict[str, Any] | None:
+    """Receipt of the scroll driver this session chose, or None if unreadable."""
+    try:
+        return scroll_driver.parse_driver(_unwrap_eval_json(_eval_text(session, scroll_driver.driver_script())))
+    except Exception:  # noqa: BLE001 - a missing receipt must not break QA
+        return None
+
+
 def _scroll_position(session: str) -> float:
     """Observed offset from the active native, element, or virtual driver."""
     raw = _eval_text(session, scroll_driver.position_script())
@@ -2120,6 +2128,10 @@ def run_width(
     for label, value in viewport_widths.items():
         if not value:
             measurement_issues.append(f"{label} inner width is unmeasurable ({value!r})")
+    scroll_drivers = {"ref": _scroll_driver(ref_session), "impl": _scroll_driver(impl_session)}
+    driver_issue = scroll_driver.driver_mismatch(scroll_drivers["ref"], scroll_drivers["impl"])
+    if driver_issue:
+        measurement_issues.append(driver_issue)
 
     scroll_coverage = (
         observed_section_extent(ref_session, recon["sections"], ref_h)
@@ -2286,6 +2298,7 @@ def run_width(
         "slices": slices,
         "scrollStatus": "unmeasurable" if scroll_issue else "measured",
         "scrollIssue": scroll_issue,
+        "scrollDriver": scroll_drivers,
         "scrollCoverage": scroll_coverage,
         "sectionQuick": section_quick,
         "pass": width_pass,

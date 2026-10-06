@@ -137,6 +137,11 @@ live GPU contexts, and writes `fast-qa.json` plus the compact `fast-qa.md`
 report under the run directory for an unscoped final sweep.
 QA reads the same scroll driver as recon and marks unreachable offsets
 unmeasurable; a changed driver coordinate alone does not prove visual parity.
+When the document cannot scroll and no lenis/Locomotive/`.lenis` root applies, the
+driver falls back to the dominant inner scroller (`overflow-y` auto/scroll, at least
+60% of the viewport in both axes, widest scrollable extent, DOM order on ties). QA
+records `scrollDriver` per width and marks scroll `UNMEASURABLE` when reference and
+clone chose different drivers or different inner elements (tag, `data-slot`, id).
 
 QA always writes its report, including after a crash; read `fast-qa.md` before
 rerunning. A final sweep with no width options includes 1440, 768, 390, 1024,
