@@ -35,9 +35,8 @@ bash "$SCRIPTS_DIR/dssim-compare.sh" <dir>
 bash "$SCRIPTS_DIR/transition-frames-clean.sh" --root <root> <transitions-dir> [--apply]
 ```
 
-Transition recording estimates PNG space up front (fps x duration x resolution,
-about 121 KB per frame at 1440x900, source plus delta sets) and stops before
-recording with the bytes to free; `UI_CLONE_VMC_ESTIMATE_BLOCK=0` makes it advisory.
+Transition recording estimates PNG space up front (about 121 KB/frame at 1440x900) and stops with the bytes to free; `UI_CLONE_VMC_ESTIMATE_BLOCK=0` makes it advisory.
+Random timing (source shows random primitives): `transition-envelope.sh --source-root <ref-src> <orig> <impl> <out> <action>` repeats the compare 3+ times; range-consistent, never a pass.
 
 Before comparing, remove implementation-only chrome (dev banners, badges,
 overlays) with the implementation's own hide flag; it is an invalid input,

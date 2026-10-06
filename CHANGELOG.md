@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Opt-in `skills/visual-debug/scripts/transition-envelope.sh` and `ui_clone/transition_envelope.py`: for transitions whose source shows randomness, repeat the video compare N>=3 times per side and compare onset/duration spread (`envelope-consistent` / `envelope-exceeded` / `unmeasurable`; range-consistent, not frame-equal, not a pass; provisional margins). Default flows unchanged.
 - Fast scroll driver adds a dominant inner-scroller fallback for pages whose document cannot scroll (for example content inside a fixed `overflow-y-auto` container): recon and QA height/scroll/position share one selection rule, QA records `scrollDriver` per width, and a reference/clone driver mismatch is reported `UNMEASURABLE` instead of compared.
 - Fast QA `runtime-image-validity` is reference-relative: clone-broken images that are also broken in the reference (same asset name and width, matched one-to-one) are reported as faithful and no longer fail; clone-only breakage still fails, and an unavailable reference probe falls back to the absolute judgment.
 - Fast QA adds `stochastic.sourceCompare`: a deterministic comparison of the

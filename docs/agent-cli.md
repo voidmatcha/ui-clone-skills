@@ -85,7 +85,10 @@ intervals or under half parseable). Deterministic, so stable between runs, but
 only source evidence: never a pass, no exit-code or `acceptanceEligible` effect;
 covered means the intervals exist somewhere in the clone, not that they drive the
 same behavior. Non-literal arguments (a `jitter(20)` parameter, `* r`) are not
-resolved: they appear in `implUnparsed` and can cause false `refOnly`. The report
+resolved: they appear in `implUnparsed` and can cause false `refOnly`. A `refOnly` interval can also
+belong to a route that was not captured (a bundle holds code for every page: a gift-page intro keyed on
+`[data-hero-gift]` was `refOnly` although that selector never occurs in the captured DOM), so check the
+selector against the captured markup before treating it as a defect of the captured page. The report
 and stderr print the status; the repair plan lists one `source-range-gap` issue
 (`refOnly` file/line/interval) after repairable widths and before checker limits.
 With `UI_CLONE_QA_ENVELOPE=1` (default off: the status flipped between real runs
@@ -101,8 +104,10 @@ within min(0.75, 2/(K+1)). Status: `envelope-consistent`, `envelope-exceeded`
 Consistent is range-consistent, not frame-equal, not a pass: rows keep their
 status, the width fails, `acceptanceEligible` is false, exit is non-zero. Repair
 plans list one `checker-limit-stochastic` issue; exceeded widths come first.
-Not implemented: random transition/video timing (planned: N reference vs N clone
-recordings, compare duration, first-change and last-change distributions).
+Random transition timing: opt-in `transition-envelope.sh` (visual-debug) repeats `video-transition-compare.sh` N>=3 times; `ui_clone/transition_envelope.py` checks clone onset/duration min..max within reference +/- max(2 frames, 15% spread), never a pass. Experimental: margins are provisional and one real run (3 repeats of a menu click) showed
+original onset varying 26-33 frames, a single clone outlier deciding `envelope-exceeded`, duration 0 on every
+recording (first and last change coincide), and onset not load-relative (`.baseline-frame` is never written), so
+treat the verdict as a hint, not evidence of a defect.
 Open only the needed overlay's raw markup when rebuilding transient UI.
 `opaqueFrameInspections` retains each cross-origin iframe as an unresolved
 inspection obligation even when `gpuSurfaces` is empty. Classify content versus

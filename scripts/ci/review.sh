@@ -284,7 +284,7 @@ fi
 # Lower SUBPROCESS_NO_TIMEOUT_BASELINE as call-sites are fixed. Opt-in
 # integration tests carry their own generous timeouts and are excluded.
 section "Subprocess timeouts"
-SUBPROCESS_NO_TIMEOUT_BASELINE=223
+SUBPROCESS_NO_TIMEOUT_BASELINE=117
 NO_TIMEOUT_COUNT=$(python3 scripts/ci/review_checks.py count-subprocess-without-timeout 2>/dev/null || echo "ERR")
 if [ "$NO_TIMEOUT_COUNT" = "ERR" ]; then
   warn "could not scan tests for un-timed subprocess.run (python3 failed)"
