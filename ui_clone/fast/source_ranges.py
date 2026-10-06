@@ -56,6 +56,23 @@ _CONTEXT_ALIASES = {"rotate": "rotation", "r": "rotation", "xpercent": "x", "ype
                     "xoffset": "x", "opacity": "opacity", "autoalpha": "opacity"}
 _CONTEXT_SUBSTRINGS = ("rotat", "scale", "delay", "duration", "opacity", "stagger")
 _WINDOW = 160
+# Selector strings near a primitive: querySelector(All) and gsap target arguments.
+_SELECTOR_CALL = re.compile(
+    r"""(?:querySelector(?:All)?|gsap\.(?:to|from|fromTo|set|quickTo|utils\.toArray|utils\.selector))"""
+    r"""\s*\(\s*(["'`])((?:(?!\1)[^\\\n]){1,200})\1""")
+_SEL_TOKEN = re.compile(r"""\[\s*([A-Za-z_][\w:-]*)|(?<![\w-])([.#])(-?[A-Za-z_][\w-]*)""")
+_SCAN = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`|[{}]""", re.S)
+_CALL_HEAD = re.compile(
+    r"""(?<![\w$])(?:[\w$]+\??\.)*(?:set|to|from|fromTo)\s*\(\s*([^,(){}]+?|"[^"]*"|'[^']*')\s*$""")
+_IDENT = re.compile(r"[A-Za-z_$][\w$]*")
+_RECEIVER = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\??\.")
+_ARG_IDENT = re.compile(r"\(\s*([A-Za-z_$][\w$]*)\s*[,)]")
+_ALIAS = re.compile(r"^\s*([A-Za-z_$][\w$]*)\s*$")
+RESOLVE_DEPTH = 3
+MAX_SCOPE_LEVELS = 8
+MAX_SCOPE_CHARS = 600_000
+_DEFINITION_CHARS = 400
 
 Interval = tuple[float, float]
 
@@ -121,9 +138,127 @@ def parse_interval(text: str, pos: int) -> tuple[str, Interval | None, float | N
     return kind, _ordered(float(found.group(1)), float(found.group(2))), float(step.group(1)) if step else None
 
 
+def selector_tokens(selector: str) -> list[str]:
+    """Attribute names, class names and ids of a CSS selector; empty when it has none (tag-only, dynamic)."""
+    if "${" in selector:
+        return []
+    return [m.group(1) or m.group(3) for m in _SEL_TOKEN.finditer(selector)]
+
+
+class _BlockIndex:
+    """Brace-matched block structure of one source text (string and comment aware)."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.opens: list[int] = []
+        self.closes: list[int] = []
+        self.parents: list[int] = []
+        self.open_of_close: dict[int, int] = {}
+        stack: list[int] = []
+        for match in _SCAN.finditer(text):
+            ch = match.group()
+            if ch == "{":
+                self.parents.append(stack[-1] if stack else -1)
+                self.opens.append(match.start())
+                self.closes.append(len(text))
+                stack.append(len(self.opens) - 1)
+            elif ch == "}" and stack:
+                idx = stack.pop()
+                self.closes[idx] = match.start()
+                self.open_of_close[match.start()] = self.opens[idx]
+
+    def enclosing(self, pos: int) -> list[int]:
+        """Indexes of blocks containing ``pos``, innermost first."""
+        idx = bisect.bisect_left(self.opens, pos) - 1
+        while idx >= 0 and self.closes[idx] <= pos:
+            idx = self.parents[idx]
+        out: list[int] = []
+        while idx >= 0:
+            out.append(idx)
+            idx = self.parents[idx]
+        return out
+
+
+def _call_target(index: _BlockIndex, open_pos: int) -> str | None:
+    """First argument of the gsap-style call whose object argument opens at ``open_pos``."""
+    text, j = index.text, open_pos
+    for _ in range(3):  # fromTo(target, {from}, {to}): hop over earlier sibling objects
+        k = j
+        while k > 0 and text[k - 1].isspace():
+            k -= 1
+        if k == 0 or text[k - 1] != ",":
+            return None
+        k -= 1
+        while k > 0 and text[k - 1].isspace():
+            k -= 1
+        if k > 0 and text[k - 1] == "}" and (k - 1) in index.open_of_close:
+            j = index.open_of_close[k - 1]
+            continue
+        found = _CALL_HEAD.search(text[max(0, k - 300):k])
+        return found.group(1).strip() if found else None
+    return None
+
+
+def _definition(index: _BlockIndex, scopes: list[int], name: str) -> str | None:
+    """Right-hand side of ``const|let|var name = ...`` in the innermost enclosing block that defines it."""
+    pattern = re.compile(rf"(?<![\w$.])(?:const|let|var)\s+{re.escape(name)}\s*=(?!=)\s*")
+    for idx in scopes[:MAX_SCOPE_LEVELS]:
+        lo, hi = index.opens[idx], index.closes[idx]
+        if hi - lo > MAX_SCOPE_CHARS:
+            continue
+        found = pattern.search(index.text, lo, hi)
+        if found:
+            return index.text[found.end():found.end() + _DEFINITION_CHARS].split(";", 1)[0]
+    return None
+
+
+def _query_selectors(expr: str) -> list[str]:
+    return [m.group(2).strip() for m in _SELECTOR_CALL.finditer(expr) if selector_tokens(m.group(2))]
+
+
+def resolve_target_selectors(index: _BlockIndex, pos: int) -> list[str]:
+    """Selectors that locate the element targeted by the gsap call enclosing ``pos`` (empty when unresolved)."""
+    scopes = index.enclosing(pos)
+    arg: str | None = None
+    for idx in scopes[:MAX_SCOPE_LEVELS]:
+        arg = _call_target(index, index.opens[idx])
+        if arg:
+            break
+    if not arg:
+        return []
+    if arg[0] in "\"'":
+        return [arg[1:-1]] if selector_tokens(arg[1:-1]) else []
+    first = _IDENT.match(arg)
+    if not first:
+        return []
+    found: list[str] = []
+    visited: set[str] = set()
+    queue = [(first.group(), 0)]
+    while queue:
+        name, depth = queue.pop(0)
+        if name in visited or depth > RESOLVE_DEPTH:
+            continue
+        visited.add(name)
+        expr = _definition(index, scopes, name)
+        if expr is None:
+            continue
+        found.extend(s for s in _query_selectors(expr) if s not in found)
+        queue.extend((m.group(1), depth + 1) for pat in (_RECEIVER, _ARG_IDENT, _ALIAS) for m in pat.finditer(expr))
+    return found
+
+
+def selector_in_dom(selector: str, dom_text: str) -> bool:
+    """True when any token of ``selector`` occurs in the captured DOM text (conservative: a hit anywhere counts)."""
+    for token in selector_tokens(selector):
+        if re.search(rf"(?<![\w-]){re.escape(token)}(?![\w-])", dom_text):
+            return True
+    return False
+
+
 def primitives_in_text(text: str, rel_file: str) -> list[dict[str, Any]]:
     """One normalized record per randomness primitive in ``text``."""
     newlines = [m.start() for m in re.finditer("\n", text)]
+    index: _BlockIndex | None = None
     records: list[dict[str, Any]] = []
     for match in RANDOM_PRIMITIVES.finditer(text):
         kind, interval, step = parse_interval(text, match.start())
@@ -134,6 +269,9 @@ def primitives_in_text(text: str, rel_file: str) -> list[dict[str, Any]]:
         }
         if step is not None:
             record["step"] = step
+        if interval:
+            index = index or _BlockIndex(text)
+            record["targetSelectors"] = resolve_target_selectors(index, match.start())
         records.append(record)
     return records
 
@@ -175,7 +313,28 @@ def _brief(record: dict[str, Any]) -> dict[str, Any]:
     return {k: record[k] for k in ("file", "line", "kind", "interval", "context") if k in record}
 
 
-def compare_records(ref: list[dict[str, Any]], impl: list[dict[str, Any]], *, impl_scanned: bool = True) -> dict[str, Any]:
+def _annotate_route_gated(record: dict[str, Any], dom_text: str | None) -> dict[str, Any]:
+    """Brief record plus a route-gate verdict from the selectors that locate the randomized element.
+
+    ``routeGatedLikely`` is set only when the resolved target selectors are non-empty and every one is
+    absent from the captured DOM; ``routeGateReason`` says why a record was left unmarked.
+    """
+    brief = _brief(record)
+    if dom_text is None or "targetSelectors" not in record:
+        return brief
+    selectors = record["targetSelectors"]
+    if not selectors:
+        brief["routeGateReason"] = "unresolved-target"
+    elif any(selector_in_dom(sel, dom_text) for sel in selectors):
+        brief["routeGateReason"] = "target-present-in-dom"
+    else:
+        brief.update({"routeGatedLikely": True, "absentSelectors": list(selectors),
+                      "routeGateReason": "target-selectors-absent"})
+    return brief
+
+
+def compare_records(ref: list[dict[str, Any]], impl: list[dict[str, Any]], *, impl_scanned: bool = True,
+                    dom_text: str | None = None) -> dict[str, Any]:
     """Compare reference and clone primitives; deterministic, evidence only."""
     ref_p = [r for r in ref if r.get("interval")]
     impl_p = [r for r in impl if r.get("interval")]
@@ -214,7 +373,7 @@ def compare_records(ref: list[dict[str, Any]], impl: list[dict[str, Any]], *, im
         "refParseRatio": round(ref_ratio, 3), "implParseRatio": round(impl_ratio, 3),
         "matched": len(matched), "contextMatched": sum(1 for _, _, how in matched if how == "context"),
         "multisetMatched": len(used), "coverage": round(coverage, 3),
-        "refOnly": [_brief(r) for r in ref_only[:MAX_LISTED]],
+        "refOnly": [_annotate_route_gated(r, dom_text) for r in ref_only[:MAX_LISTED]],
         "implOnly": [_brief(r) for r in impl_only[:MAX_LISTED]],
         "refOnlyCount": len(ref_only), "implOnlyCount": len(impl_only),
         "implUnparsed": [_brief(r) for r in impl if not r.get("interval")][:MAX_LISTED],

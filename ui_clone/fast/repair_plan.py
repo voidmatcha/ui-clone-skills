@@ -321,6 +321,12 @@ def _source_range_gap_issue(qa: dict[str, Any], *, component: str, qa_path: Path
             and compare.get("status") == "ranges-missing"):
         return None
     ref_only = [r for r in compare.get("refOnly", []) if isinstance(r, dict)]
+    gated = sum(1 for r in ref_only if r.get("routeGatedLikely"))
+    gated_note = (
+        f" {gated} of them sit next to selectors absent from the captured DOM (routeGatedLikely): likely tied to "
+        "a route the clone does not capture; run `python -m ui_clone.fast routes <ref-url> <impl-url> "
+        "<component> <session>` to list reference routes the clone lacks (evidence only)."
+    ) if gated else ""
     return {
         "kind": "source-range-gap",
         "target": component,
@@ -328,7 +334,7 @@ def _source_range_gap_issue(qa: dict[str, Any], *, component: str, qa_path: Path
             f"{len(ref_only)} reference random interval(s) have no counterpart in the clone source "
             f"(coverage {compare.get('coverage')}); these random behaviors were not reproduced. Deterministic "
             "source evidence, not a pixel measurement: a listed range may be reproduced with non-literal "
-            "arguments (see implUnparsed), so confirm in the clone source before editing"
+            "arguments (see implUnparsed), so confirm in the clone source before editing." + gated_note
         ),
         "evidence": str(qa_path),
         "refOnly": ref_only,

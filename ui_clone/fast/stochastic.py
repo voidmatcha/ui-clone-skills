@@ -96,7 +96,28 @@ def source_compare(ref_root: Path | None, impl_root: Path | None) -> dict[str, A
             root, suffixes=SCAN_SUFFIXES, skip_dirs=SCAN_SKIP_DIRS, max_files=SCAN_MAX_FILES,
             max_bytes=SCAN_MAX_BYTES)
     return source_ranges.compare_records(
-        collect(ref_root), collect(impl_root), impl_scanned=impl_root is not None and impl_root.is_dir())
+        collect(ref_root), collect(impl_root), impl_scanned=impl_root is not None and impl_root.is_dir(),
+        dom_text=captured_dom_text(ref_root))
+
+
+DOM_ARTIFACTS = ("dom-scaffold.json", "structure.json", "served.html",
+                 "capture/served.html")
+DOM_MAX_BYTES = 20_000_000
+
+
+def captured_dom_text(ref_root: Path | None) -> str | None:
+    """Concatenated captured DOM artifacts in the ref root; None when none exist (annotation then stays off)."""
+    if ref_root is None or not ref_root.is_dir():
+        return None
+    parts: list[str] = []
+    for name in DOM_ARTIFACTS:
+        path = ref_root / name
+        try:
+            if path.is_file() and path.stat().st_size <= DOM_MAX_BYTES:
+                parts.append(path.read_text(errors="ignore"))
+        except OSError:
+            continue
+    return "\n".join(parts) if parts else None
 
 
 def _reload_diffs(row: dict[str, Any], *, graded_only: bool = False) -> list[float]:

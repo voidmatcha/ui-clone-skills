@@ -172,3 +172,98 @@ def test_repair_plan_has_no_gap_when_covered_or_not_stochastic(tmp_path: Path) -
     assert "source-range-gap" not in [i["kind"] for i in plan({"1280": wr}, tmp_path)]
     wr = {**width(1280), "stochastic": {"stochastic": False, "sourceCompare": COMPARE}}
     assert "source-range-gap" not in [i["kind"] for i in plan({"1280": wr}, tmp_path)]
+
+
+# Trimmed from the real Aardvark bundle: definitions near the top of the function, the gsap call far below.
+HERO_JS = """function runPageOnceAnimation(next) {
+  const introBookCta = document.querySelector("[data-hero-book-cta]");
+
+  const introGift = document.querySelector("[data-hero-gift]");
+  const introGiftBg = introGift?.querySelector("[data-hero-gift-bg]");
+  const introGiftOverlayPaths = introGift?.querySelectorAll("[data-hero-gift-svg-overlay] path");
+  const cta = introBookCta;
+
+  function later() {
+    if (next) { console.log("x"); }
+  }
+
+  const tl = gsap.timeline();
+  tl.set(introGiftOverlayPaths, {
+    transformOrigin: "50% 50%",
+    scale: 0,
+    rotate: "random(-40, 40)",
+    yPercent: -100,
+  });
+  tl.set(cta, { rotate: "random(-5, 5)" });
+  tl.set(unknownThing.words, { rotate: "random(-7, 7)" });
+  gsap.fromTo(".lit-target", { opacity: 0 }, { rotate: "random(-3, 3)" });
+}
+"""
+CYCLE_JS = """function f() {
+  const a = b.querySelector(".x-a");
+  const b = a.querySelector(".x-b");
+  gsap.set(a, { rotate: "random(-9, 9)" });
+}
+"""
+
+
+def real_refs(tmp_path: Path, js: str, dom: str | None, sub: str = "ref") -> dict[tuple[float, float], dict[str, Any]]:
+    ref = tmp_path / sub
+    ref.mkdir()
+    (ref / "bundle.js").write_text(js)
+    if dom is not None:
+        (ref / "dom-scaffold.json").write_text(dom)
+    out = stochastic.source_compare(ref, None)
+    return {(r["interval"][0], r["interval"][1]): r for r in out["refOnly"]}
+
+
+def test_route_gated_resolves_target_through_identifier_chain(tmp_path: Path) -> None:
+    refs = real_refs(tmp_path, HERO_JS, '{"html": "<a data-hero-book-cta></a><i data-benefits-item></i>"}')
+    gift = refs[(-40.0, 40.0)]
+    assert gift["routeGatedLikely"] is True and gift["routeGateReason"] == "target-selectors-absent"
+    assert gift["absentSelectors"] == ["[data-hero-gift-svg-overlay] path", "[data-hero-gift]"]
+    # Target resolves through `cta` -> introBookCta to a selector that is in the DOM.
+    present = refs[(-5.0, 5.0)]
+    assert "routeGatedLikely" not in present and present["routeGateReason"] == "target-present-in-dom"
+    # Unresolvable identifier: unmarked with a reason.
+    unknown = refs[(-7.0, 7.0)]
+    assert "routeGatedLikely" not in unknown and unknown["routeGateReason"] == "unresolved-target"
+    # fromTo with a literal selector target (random sits in the third argument).
+    assert refs[(-3.0, 3.0)]["absentSelectors"] == [".lit-target"]
+
+
+def test_route_gated_cycles_terminate_and_no_dom_means_no_annotation(tmp_path: Path) -> None:
+    refs = real_refs(tmp_path, CYCLE_JS, '{"x": 1}')
+    assert refs[(-9.0, 9.0)]["absentSelectors"] == [".x-a", ".x-b"]
+    bare = real_refs(tmp_path, HERO_JS, None, "nodom")
+    assert all("routeGateReason" not in r and "routeGatedLikely" not in r for r in bare.values())
+
+
+def test_math_random_target_resolves_from_enclosing_function(tmp_path: Path) -> None:
+    js = """function initCallout() {
+  const cards = element.querySelectorAll("[data-call-out-item]");
+  function resetPortion(index) {
+    gsap.to(cards[index], {
+      xPercent: 1,
+      rotation: (Math.random() - 0.5) * 20,
+      scale: 1,
+    });
+  }
+}
+"""
+    refs = real_refs(tmp_path, js, '{"html": "data-call-out-item"}')
+    assert refs[(-10.0, 10.0)]["routeGateReason"] == "target-present-in-dom"
+    refs = real_refs(tmp_path, js, '{"html": "other"}', "other")
+    assert refs[(-10.0, 10.0)]["absentSelectors"] == ["[data-call-out-item]"]
+    assert source_ranges.selector_tokens("div") == [] and source_ranges.selector_tokens("[data-a='${x}']") == []
+
+
+def test_repair_plan_mentions_routes_command_for_route_gated(tmp_path: Path) -> None:
+    first: dict[str, Any] = COMPARE["refOnly"][0]  # type: ignore[index]
+    gated = {**first, "routeGatedLikely": True, "absentSelectors": ["[data-hero-gift]"]}
+    wr = width(1280)
+    wr["stochastic"]["sourceCompare"] = {**COMPARE, "refOnly": [gated]}
+    gap = next(i for i in plan({"1280": wr}, tmp_path) if i["kind"] == "source-range-gap")
+    assert "routeGatedLikely" in gap["detail"] and "ui_clone.fast routes" in gap["detail"]
+    plain = next(i for i in plan({"1280": width(1280)}, tmp_path) if i["kind"] == "source-range-gap")
+    assert "ui_clone.fast routes" not in plain["detail"]

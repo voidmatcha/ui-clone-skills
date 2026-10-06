@@ -3220,6 +3220,13 @@ def run_qa(
         if isinstance(report["stochastic"].get("sourceCompare"), dict):
             print(f"qa: {source_compare_line(report['stochastic']['sourceCompare'])}", file=sys.stderr)
 
+    try:  # evidence from a prior `routes` run; printed only, never affects the report or exit code
+        routes_summary = json.loads((out_root / "routes.json").read_text(encoding="utf-8")).get("summary")
+        if isinstance(routes_summary, str):
+            print(f"qa: {routes_summary}", file=sys.stderr)
+    except (OSError, ValueError, AttributeError):
+        pass
+
     return 0 if report["pass"] else 1
 
 

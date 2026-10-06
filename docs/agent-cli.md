@@ -191,6 +191,32 @@ point `auto-diagnose.sh` at the failed sample. Exit 1 means the queue is not
 empty; it is not a new acceptance gate. After repairing the queue, rerun the
 full final QA and applicable motion checks.
 
+## Route coverage
+
+Fast QA certifies sampled rendered widths of one page; `requiresSeparateChecks`
+always lists `routes`. To see which reference routes the clone appears to lack:
+
+```bash
+python -m ui_clone.fast routes <ref-url> <impl-url> <component> <session> \
+  [--ref-root tmp/ref] [--max-routes 12]
+```
+
+It collects same-origin links from the reference home page only (depth 1; assets,
+mailto/tel/javascript, external hosts and `/admin`, `/login`, `/cart`,
+`/checkout`, `/account` are skipped), loads each route serially in the
+`<session>-ref` and `<session>-impl` sessions with about 1.5 s between loads, and
+compares a rendered fingerprint (final path, title, first heading, text length,
+link count, text hash). Classes: `match`, `differs` (fields listed),
+`clone-fallback` (the clone served its home for a path whose reference page
+differs from the reference home; a Vite preview returns 200 for every path, so
+status codes cannot show this), `reference-unreachable`, `unmeasurable`. It
+writes `<ref-root>/<component>/routes.json` and `routes.md`, exits 0 unless the
+tool itself fails (2), and is evidence only: never a pass signal, no effect on
+`fast-qa.json`, `acceptanceEligible` or `qa` exit codes (a later `qa` only echoes
+the summary line on stderr). Public sites only. The `source-range-gap` repair
+issue marks `refOnly` ranges whose nearby selectors are all absent from the
+captured DOM as `routeGatedLikely`, a hint that they belong to an uncaptured route.
+
 ## Browser identity and cleanup
 
 Every manual `agent-browser` command uses `--session <name>`, and every eval is
