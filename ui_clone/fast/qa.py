@@ -2269,7 +2269,11 @@ def run_width(
     return {
         "noiseBound": {"offsets": noise_offsets, "count": len(noise_offsets), "only": only_noise_bound},
         "independentReloads": reload_stats,
-        "stochastic": {**detection, "source": stochastic_source},
+        "stochastic": {
+            **detection,
+            "source": {k: v for k, v in stochastic_source.items() if k != "sourceCompare"} if stochastic_source else None,
+            "sourceCompare": (stochastic_source or {}).get("sourceCompare"),
+        },
         "envelope": envelope,
         "width": width,
         "docHeightRef": ref_h,
@@ -2477,6 +2481,8 @@ def build_markdown(report: dict[str, Any]) -> str:
                "measurably outside reference reload variation." if statuses
                else f"Envelope verdict is off (set {ENVELOPE_ENV}=1; unstable across runs).")
         )
+    if stoch.get("widths") and isinstance(stoch.get("sourceCompare"), dict):
+        lines.append(source_compare_line(stoch["sourceCompare"]))
     frames = report.get("opaqueFrames")
     if isinstance(frames, dict):
         lines.append(f"opaque frames: {frames.get('status')} — {frames.get('reason', '')}")
@@ -2617,21 +2623,40 @@ def build_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def source_compare_line(compare: dict[str, Any]) -> str:
+    """One-line source-range evidence summary (never a pass, never an exit-code input)."""
+    counts = compare.get("counts") or {}
+    ref_only = [f"{r.get('file')}:{r.get('line')} {r.get('interval')}" for r in compare.get("refOnly", [])[:5]]
+    return (
+        f"stochastic source ranges: {compare.get('status')} (deterministic source evidence, not a pass); "
+        f"ref primitives {counts.get('refTotal')} ({counts.get('refParseable')} parseable), clone "
+        f"{counts.get('implTotal')} ({counts.get('implParseable')} parseable), coverage {compare.get('coverage')}"
+        + (f"; reference-only: {'; '.join(ref_only)}" if ref_only else "")
+        + (f" [{compare['reason']}]" if compare.get("reason") else "")
+    )
+
+
 def stochastic_summary(width_reports: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Widths classified stochastic and their envelope status (when enabled); never a pass."""
     by_status: dict[str, list[int]] = {}
     classified: set[int] = set()
+    source_compare: dict[str, Any] | None = None
     for key, report in width_reports.items():
         envelope = report.get("envelope")
         detection = report.get("stochastic")
+        if source_compare is None and isinstance(detection, dict) and isinstance(detection.get("sourceCompare"), dict):
+            source_compare = detection["sourceCompare"]
         number = int(report.get("width", key))
         if isinstance(envelope, dict) and envelope.get("status"):
             by_status.setdefault(str(envelope["status"]), []).append(number)
             classified.add(number)
         if isinstance(detection, dict) and detection.get("stochastic"):
             classified.add(number)
-    return {"widths": sorted(classified), **{status: sorted(ws) for status, ws in by_status.items()},
-            "note": "range-consistent, not frame-equal, not a pass"}
+    summary: dict[str, Any] = {"widths": sorted(classified), **{status: sorted(ws) for status, ws in by_status.items()},
+                               "note": "range-consistent, not frame-equal, not a pass"}
+    if source_compare is not None:
+        summary["sourceCompare"] = source_compare  # same for every width: one source tree per run
+    return summary
 
 
 def build_report(
@@ -3179,6 +3204,8 @@ def run_qa(
             "range-consistent, not frame-equal, not a pass, not acceptance-eligible",
             file=sys.stderr,
         )
+        if isinstance(report["stochastic"].get("sourceCompare"), dict):
+            print(f"qa: {source_compare_line(report['stochastic']['sourceCompare'])}", file=sys.stderr)
 
     return 0 if report["pass"] else 1
 

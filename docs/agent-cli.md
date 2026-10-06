@@ -62,6 +62,21 @@ judgement that never pretends frames match. A width is `stochastic` when 2/3
 (and 2+) of its reload-sampled rows have a worst reload diff >= 0.01 and >= 0.5x
 the clone diff; about-0 noise is not. `stochastic.source` lists randomness
 primitives and literal ranges in the ref root and `--impl-root`: evidence only.
+`stochastic.sourceCompare` (ui_clone/fast/source_ranges.py) normalizes each primitive
+(`gsap.utils.random(a, b[, step])`, `"random(a, b)"`, `Math.random() * N [+-M]`,
+`(Math.random() - c) * N`, rounded forms, `crypto.getRandomValues`) into kind,
+literal interval, context key (rotation, x, y, scale, ...) and file:line, and
+compares ref and clone intervals (tolerance 5% of width + 0.05; ref copies may
+share one clone primitive; same-context matches preferred). It reports counts
+with parse coverage, `refOnly`/`implOnly`, `coverage` and a status:
+`ranges-covered`, `ranges-missing` or `unparseable` (under 2 parseable ref
+intervals or under half parseable). Deterministic, so stable between runs, but
+only source evidence: never a pass, no exit-code or `acceptanceEligible` effect;
+covered means the intervals exist somewhere in the clone, not that they drive the
+same behavior. Non-literal arguments (a `jitter(20)` parameter, `* r`) are not
+resolved: they appear in `implUnparsed` and can cause false `refOnly`. The report
+and stderr print the status; the repair plan lists one `source-range-gap` issue
+(`refOnly` file/line/interval) after repairable widths and before checker limits.
 With `UI_CLONE_QA_ENVELOPE=1` (default off: the status flipped between real runs
 of one clone) such a width reloads the reference AND the clone K times at every slice (cap 40
 extra; `envelope.reloads`, `cloneReloads`, `envelopeWallSeconds`). The expected

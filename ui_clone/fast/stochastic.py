@@ -21,6 +21,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ui_clone.fast import source_ranges
+
 # Absolute envelope margin; equals qa.NOISE_BOUND_DIFF_MARGIN (a test pins this).
 NOISE_BOUND_DIFF_MARGIN = 0.005
 # A slice is active when clone-vs-ref or any reload-vs-ref diff exceeds this.
@@ -43,9 +45,7 @@ ENVELOPE_REL_MARGIN = 0.25
 # exchangeable clone the expected share is 1/(K+1); allow twice that, capped.
 EXCEED_SHARE_CAP = 0.75
 
-RANDOM_PRIMITIVES = re.compile(
-    r"Math\.random\s*\(|gsap\.utils\.random\s*\(|crypto\.getRandomValues|(?<![\w.$])random\s*\(",
-)
+RANDOM_PRIMITIVES = source_ranges.RANDOM_PRIMITIVES
 _RANGE_ARGS = re.compile(r"random\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)")
 SCAN_SUFFIXES = (".js", ".mjs", ".ts", ".tsx", ".jsx")
 SCAN_SKIP_DIRS = {"node_modules", "dist", "qa-attempts", "slices", "transitions", "_settle", ".git"}
@@ -86,7 +86,17 @@ def scan_random_sources(root: Path | None) -> dict[str, Any]:
 def stochastic_source(ref_root: Path | None, impl_root: Path | None) -> dict[str, Any]:
     """Evidence only: never alone enough to classify a width."""
     return {"ref": scan_random_sources(ref_root), "impl": scan_random_sources(impl_root),
-            "evidenceOnly": True}
+            "evidenceOnly": True, "sourceCompare": source_compare(ref_root, impl_root)}
+
+
+def source_compare(ref_root: Path | None, impl_root: Path | None) -> dict[str, Any]:
+    """Deterministic ref-vs-clone comparison of random primitives and literal ranges."""
+    def collect(root: Path | None) -> list[dict[str, Any]]:
+        return source_ranges.collect_primitives(
+            root, suffixes=SCAN_SUFFIXES, skip_dirs=SCAN_SKIP_DIRS, max_files=SCAN_MAX_FILES,
+            max_bytes=SCAN_MAX_BYTES)
+    return source_ranges.compare_records(
+        collect(ref_root), collect(impl_root), impl_scanned=impl_root is not None and impl_root.is_dir())
 
 
 def _reload_diffs(row: dict[str, Any], *, graded_only: bool = False) -> list[float]:

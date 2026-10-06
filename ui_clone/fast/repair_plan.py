@@ -275,6 +275,9 @@ def _failed_fast_qa(
     # envelope-exceeded widths are measurably outside reference variation: first.
     width_issues.sort(key=lambda item: str(item.get("target", "")).split("@")[-1] not in exceeded_widths)
     issues.extend(width_issues)
+    gap = _source_range_gap_issue(qa, component=component, qa_path=qa_path)
+    if gap:
+        issues.append(gap)  # repairable: after envelope-exceeded widths, before checker limits
     issues.extend(limit_issues)
     for index, gpu in enumerate(qa.get("gpu", [])):
         if isinstance(gpu, dict) and gpu.get("verdict") == "fail":
@@ -291,7 +294,7 @@ def _failed_fast_qa(
                     ),
                 }
             )
-    if qa.get("pass") is False and not issues:
+    if qa.get("pass") is False and not [i for i in issues if i["kind"] != "source-range-gap"]:
         rerun = (
             f"python -m ui_clone.fast qa {_q(ref_url)} {_q(impl_url)} "
             f"{_q(component)} {_q(session + '-repair-qa')} --ref-root {_q(ref_root)}"
@@ -308,6 +311,30 @@ def _failed_fast_qa(
             }
         )
     return issues
+
+
+def _source_range_gap_issue(qa: dict[str, Any], *, component: str, qa_path: Path) -> dict[str, Any] | None:
+    """Reference random intervals with no clone counterpart (stochastic components only)."""
+    stoch = qa.get("stochastic")
+    compare = stoch.get("sourceCompare") if isinstance(stoch, dict) else None
+    if not (isinstance(stoch, dict) and stoch.get("widths") and isinstance(compare, dict)
+            and compare.get("status") == "ranges-missing"):
+        return None
+    ref_only = [r for r in compare.get("refOnly", []) if isinstance(r, dict)]
+    return {
+        "kind": "source-range-gap",
+        "target": component,
+        "detail": (
+            f"{len(ref_only)} reference random interval(s) have no counterpart in the clone source "
+            f"(coverage {compare.get('coverage')}); these random behaviors were not reproduced. Deterministic "
+            "source evidence, not a pixel measurement: a listed range may be reproduced with non-literal "
+            "arguments (see implUnparsed), so confirm in the clone source before editing"
+        ),
+        "evidence": str(qa_path),
+        "refOnly": ref_only,
+        "implUnparsed": compare.get("implUnparsed", []),
+        "counts": compare.get("counts"),
+    }
 
 
 _CLICK_RESULT_RE = re.compile(

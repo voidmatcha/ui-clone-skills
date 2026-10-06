@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Fast QA adds `stochastic.sourceCompare`: a deterministic comparison of the
+  reference's random primitives and literal ranges against the clone source, with
+  parse coverage and `ranges-covered` / `ranges-missing` / `unparseable`; a
+  `source-range-gap` repair-plan issue lists reference-only ranges. Evidence only:
+  never a pass, no exit-code change.
 - Fast QA classifies reload-stochastic widths, records randomness-source evidence,
   and (opt-in via `UI_CLONE_QA_ENVELOPE=1`, off by default) judges them with a
   separate aggregate `envelope` (`envelope-consistent` is range-consistent, not a pass), with a
