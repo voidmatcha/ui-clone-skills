@@ -202,6 +202,80 @@ def test_evaluate_image_validity_no_ref_loads_flag_when_ref_also_broken() -> Non
     ref = [_img("https://ref.example/hero.png", complete=True, natural_width=0)]
     row = qa_content.evaluate_image_validity(impl, ref)
     assert "ref_loads" not in row["broken"][0]
+    assert row["pass"] is True
+
+
+def _bad(src: str, **kw: Any) -> dict[str, Any]:
+    return _img(src, natural_width=0, **kw)
+
+
+def test_image_validity_faithful_reference_breakage_passes_with_note() -> None:
+    impl = [_bad("/avatars/a.jpg"), _img("/ok.png")]
+    ref = [_bad("https://ref.example/avatars/a.jpg?v=1"), _img("https://ref.example/ok.png")]
+    row = qa_content.evaluate_image_validity(impl, ref)
+    assert row["pass"] is True
+    assert row["also_broken_in_reference"] == 1 and row["clone_only_broken"] == 0
+    assert row["broken"][0]["classification"] == "also-broken-in-reference"
+    assert "judged faithful" in row["detail"] and "a.jpg" in row["detail"]
+
+
+def test_image_validity_clone_only_breakage_fails() -> None:
+    row = qa_content.evaluate_image_validity([_bad("/a.jpg")], [_img("https://r/a.jpg")])
+    assert row["pass"] is False
+    assert row["broken"][0]["classification"] == "clone-only-broken"
+    assert "1/1 visible images broken: /a.jpg" in row["detail"]
+    # Absent from the reference entirely is also clone-only.
+    assert qa_content.evaluate_image_validity([_bad("/a.jpg")], [])["pass"] is False
+
+
+def test_image_validity_reference_broken_at_other_visibility_does_not_match() -> None:
+    row = qa_content.evaluate_image_validity([_bad("/a.jpg")], [_bad("https://r/a.jpg", visible=False)])
+    assert row["pass"] is False
+
+
+def test_image_validity_reference_only_broken_is_info() -> None:
+    row = qa_content.evaluate_image_validity([_img("/a.jpg")], [_bad("https://r/a.jpg")])
+    assert row["pass"] is True
+    assert row["reference_only_broken"] == [{"src": "a.jpg", "count": 1, "classification": "reference-only-broken"}]
+    assert "reference-only broken" in row["detail"]
+
+
+def test_image_validity_duplicate_names_match_one_to_one() -> None:
+    impl = [_bad("/x/a.jpg"), _bad("/y/a.jpg"), _bad("/z/a.jpg")]
+    ref = [_bad("https://r/a.jpg"), _bad("https://r/a.jpg")]
+    row = qa_content.evaluate_image_validity(impl, ref)
+    assert row["pass"] is False
+    assert row["also_broken_in_reference"] == 2 and row["clone_only_broken"] == 1
+    # Surplus reference breakage never cancels a clone-only break of another asset.
+    row = qa_content.evaluate_image_validity([_bad("/b.jpg")], [_bad("https://r/a.jpg"), _bad("https://r/a.jpg")])
+    assert row["pass"] is False and row["clone_only_broken"] == 1
+
+
+def test_image_validity_reference_unavailable_uses_absolute_judgment() -> None:
+    row = qa_content.evaluate_image_validity([_bad("/a.jpg")], None)
+    assert row["pass"] is False
+    assert row["reference_evaluated"] is False
+    assert "absolute judgment" in row["detail"]
+
+
+def test_image_validity_background_url_form_matches_by_asset_name() -> None:
+    impl = [_bad('url("https://clone/img/hero.jpg?x=1#f")')]
+    ref = [_bad("url(https://ref/assets/hero.jpg)")]
+    row = qa_content.evaluate_image_validity(impl, ref)
+    assert row["pass"] is True and row["also_broken_in_reference"] == 1
+
+
+def test_image_check_unwraps_failed_reference_probe_to_absolute(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ui_clone.fast import qa as _qa
+
+    monkeypatch.setattr(_qa, "_doc_height", lambda s: 1000.0)
+    monkeypatch.setattr(_qa, "_scroll_to", lambda s, y: None)
+    monkeypatch.setattr(_qa, "_eval_text", lambda s, js: s)
+    monkeypatch.setattr(
+        _qa, "_unwrap_eval_json", lambda raw: [_bad("/a.jpg")] if raw == "impl" else None
+    )
+    row = qa_content._image_check("ref", "impl")
+    assert row["pass"] is False and row["reference_evaluated"] is False
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required")
@@ -258,7 +332,7 @@ def test_image_sampler_respects_rendered_visibility(case: dict[str, Any], visibl
     images = json.loads(result.stdout)
     assert images[0]["visible"] is visible
     # Exercise the consumer too: visible empty/lazy/broken sources still fail.
-    row = qa_content.evaluate_image_validity(images, images)
+    row = qa_content.evaluate_image_validity(images)
     assert row["pass"] is (not visible)
     assert row["total"] == int(visible)
 
@@ -313,3 +387,74 @@ def test_image_check_handles_bad_impl_json(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(_qa, "_unwrap_eval_json", lambda raw: None)
     row = qa_content._image_check("ref", "impl")
     assert row["pass"] is False
+
+
+# Real motion-core strings: the clone flattened the id directory into the file name.
+_REF_AVATAR = "https://pbs.twimg.com/profile_images/2062751511625560064/rwPsw-V7_normal.jpg"
+_CLONE_AVATAR = "/avatars/2062751511625560064_rwPsw-V7_normal.jpg"
+
+
+def test_image_validity_flattened_parent_directory_pairs() -> None:
+    row = qa_content.evaluate_image_validity([_bad(_CLONE_AVATAR)], [_bad(_REF_AVATAR)])
+    assert row["pass"] is True
+    assert row["also_broken_in_reference"] == 1 and row["reference_only_broken"] == []
+
+
+def test_image_validity_flattened_name_needs_parent_segment_and_boundary() -> None:
+    other_id = "/avatars/2083104687117750272_rwPsw-V7_normal.jpg"
+    assert qa_content.evaluate_image_validity([_bad(other_id)], [_bad(_REF_AVATAR)])["pass"] is False
+    glued = "/avatars/2062751511625560064rwPsw-V7_normal.jpg"
+    assert qa_content.evaluate_image_validity([_bad(glued)], [_bad(_REF_AVATAR)])["pass"] is False
+    # Reference without a parent directory: a suffix alone never matches.
+    row = qa_content.evaluate_image_validity([_bad("/my_logo.svg")], [_bad("https://r.example/logo.svg")])
+    assert row["pass"] is False
+    row = qa_content.evaluate_image_validity([_bad("/my_logo.svg")], [_bad("https://r.example/x/logo.svg")])
+    assert row["pass"] is False
+
+
+def test_image_validity_flattened_name_clone_only_when_reference_loads() -> None:
+    row = qa_content.evaluate_image_validity([_bad(_CLONE_AVATAR)], [_img(_REF_AVATAR)])
+    assert row["pass"] is False
+    assert row["broken"][0].get("ref_loads") is True
+
+
+def test_image_validity_flattened_pairs_one_to_one() -> None:
+    row = qa_content.evaluate_image_validity([_bad(_CLONE_AVATAR), _bad(_CLONE_AVATAR)], [_bad(_REF_AVATAR)])
+    assert row["pass"] is False and row["clone_only_broken"] == 1
+
+
+def test_image_validity_real_motion_core_samples_pair_despite_y_offset() -> None:
+    ref = [
+        {**_bad("https://pbs.twimg.com/profile_images/2062751511625560064/rwPsw-V7_normal.jpg"),
+         "bounds": [555, 2026, 34, 34]},
+        {**_bad("https://pbs.twimg.com/profile_images/2083104687117750272/E1imAccB_normal.jpg"),
+         "bounds": [555, 2182, 34, 34]},
+    ]
+    impl = [
+        {**_bad("/avatars/2062751511625560064_rwPsw-V7_normal.jpg"), "bounds": [555, 2014, 34, 34]},
+        {**_bad("/avatars/2083104687117750272_E1imAccB_normal.jpg"), "bounds": [555, 2170, 34, 34]},
+    ]
+    row = qa_content.evaluate_image_validity(impl, ref)
+    assert row["pass"] is True
+    assert row["also_broken_in_reference"] == 2 and row["clone_only_broken"] == 0
+    assert row["reference_only_broken"] == []
+
+
+def test_image_validity_bounds_break_ties_between_same_name_candidates() -> None:
+    # Two reference candidates share a name; the clone image near the second
+    # takes it, leaving the first for the other clone image (order reversed).
+    ref = [{**_bad("https://r/a.jpg"), "bounds": [0, 100, 10, 10]},
+           {**_bad("https://r/a.jpg"), "bounds": [0, 900, 10, 10]}]
+    impl = [{**_bad("/a.jpg"), "bounds": [0, 905, 10, 10]}]
+    row = qa_content.evaluate_image_validity(impl, ref)
+    assert row["pass"] is True
+    assert row["reference_only_broken"] == [{"src": "a.jpg", "count": 1, "classification": "reference-only-broken"}]
+    # Bounds missing on one side: occurrence order, still pairs.
+    assert qa_content.evaluate_image_validity([_bad("/a.jpg")], ref)["pass"] is True
+
+
+def test_image_validity_bounds_never_create_a_pair() -> None:
+    impl = [{**_bad("/other.jpg"), "bounds": [555, 2026, 34, 34]}]
+    ref = [{**_bad("https://r/a.jpg"), "bounds": [555, 2026, 34, 34]}]
+    row = qa_content.evaluate_image_validity(impl, ref)
+    assert row["pass"] is False and row["clone_only_broken"] == 1

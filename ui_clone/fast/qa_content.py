@@ -13,8 +13,10 @@ scroll position to 0 before returning.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 # --------------------------------------------------------------------------
 # typography-parity
@@ -198,6 +200,12 @@ _IMAGES_JS = """(() => {
     src: img.getAttribute("src") || img.src || "",
     naturalWidth: img.naturalWidth,
     complete: img.complete,
+    bounds: (() => {
+      const r = img.getBoundingClientRect();
+      const sx = typeof scrollX === "number" ? scrollX : 0;
+      const sy = typeof scrollY === "number" ? scrollY : 0;
+      return [r.left + sx, r.top + sy, r.width, r.height].map((v) => Math.round(v));
+    })(),
     visible: (() => {
       const r = img.getBoundingClientRect();
       if (!(r.width > 1 && r.height > 1)) return false;
@@ -217,44 +225,143 @@ _IMAGES_JS = """(() => {
 
 
 def _basename(src: str) -> str:
-    return src.rsplit("/", 1)[-1].split("?", 1)[0]
+    """Asset file name with url(), query, and fragment stripped; same idea as
+    qa._image_pair_signatures so clone-hosted copies pair with the reference."""
+    match = re.search(r"url\(\s*[\"']?([^\"')]+)", src)
+    url = match.group(1) if match else src
+    name = url.split("#", 1)[0].split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+    return name or src
+
+
+def _is_broken(img: dict[str, Any]) -> bool:
+    return bool(img.get("visible")) and bool(img.get("complete")) and not img.get("naturalWidth")
+
+
+_NAME_SEPARATORS = ("_", "-", ".")
+
+
+def _url_of(src: str) -> str:
+    match = re.search(r"url\(\s*[\"']?([^\"')]+)", src)
+    return match.group(1) if match else src
+
+
+def _parent_segment(src: str) -> str:
+    """Directory segment directly above the file (an id directory such as
+    profile_images/<id>/name.jpg). Empty when the URL has none; a bare host is
+    not a parent."""
+    path = urlsplit(_url_of(src)).path
+    segments = [seg for seg in path.split("/") if seg]
+    return segments[-2] if len(segments) >= 2 else ""
+
+
+def _bounds_distance(a: dict[str, Any], b: dict[str, Any]) -> float:
+    """Tie-break only: never decides whether two images are the same asset."""
+    ba, bb = a.get("bounds"), b.get("bounds")
+    if not (isinstance(ba, list) and isinstance(bb, list) and len(ba) == 4 and len(bb) == 4):
+        return float("inf")
+    try:
+        return sum(abs(float(x) - float(y)) for x, y in zip(ba, bb, strict=True))
+    except (TypeError, ValueError):
+        return float("inf")
+
+
+def _same_asset(clone: dict[str, Any], ref: dict[str, Any]) -> bool:
+    """Exact normalized file name, or a clone file name that flattened the
+    reference's parent directory into the name: it ends with
+    <_|-|.><reference file name> and contains the reference's parent segment.
+    The boundary and the parent segment are both required (no fuzzy matching).
+    Bounds are never evidence here."""
+    csrc, rsrc = str(clone.get("src", "")), str(ref.get("src", ""))
+    cname, rname = _basename(csrc), _basename(rsrc)
+    if cname == rname:
+        return True
+    parent = _parent_segment(rsrc)
+    return bool(parent) and parent in cname and any(cname.endswith(sep + rname) for sep in _NAME_SEPARATORS)
 
 
 def evaluate_image_validity(
     impl_images: list[dict[str, Any]], ref_images: list[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
     """Pure evaluation: a visible impl image is broken when it reports
-    complete && naturalWidth == 0. Cross-checks against ref by filename when
-    ref_images is given, to flag impl-only breakage."""
-    ref_by_name: dict[str, dict[str, Any]] = {}
-    for img in ref_images or []:
-        if img.get("visible"):
-            ref_by_name.setdefault(_basename(str(img.get("src", ""))), img)
+    complete && naturalWidth == 0.
+
+    With ref_images (sampled at the same width), a clone-broken image that
+    pairs (see _same_asset) with a visible, broken reference image is a
+    faithful reproduction of upstream breakage, not a defect. Pairing is
+    one-to-one by occurrence, so N clone breaks need N reference breaks. Only
+    clone-only breakage fails. ref_images=None means the reference could not be
+    evaluated: absolute judgment applies.
+    """
+    ref_evaluated = ref_images is not None
+    ref_visible = [img for img in ref_images or [] if img.get("visible")]
+    ref_pool = [img for img in ref_visible if _is_broken(img)]
 
     broken: list[dict[str, Any]] = []
     for img in impl_images:
-        if not img.get("visible"):
+        if not _is_broken(img):
             continue
-        if img.get("complete") and not img.get("naturalWidth"):
-            entry = {"src": img.get("src"), "reason": "complete-zero-naturalWidth"}
-            ref_match = ref_by_name.get(_basename(str(img.get("src", ""))))
-            if ref_match is not None and ref_match.get("complete") and ref_match.get("naturalWidth"):
-                entry["ref_loads"] = True
-            broken.append(entry)
+        entry: dict[str, Any] = {"src": img.get("src"), "reason": "complete-zero-naturalWidth"}
+        if any(
+            ref.get("complete") and ref.get("naturalWidth") and _same_asset(img, ref) for ref in ref_visible
+        ):
+            entry["ref_loads"] = True
+        if ref_evaluated:
+            # Name rule decides eligibility; nearest bounds only picks among
+            # eligible candidates (occurrence order when bounds are missing).
+            candidates = [i for i, ref in enumerate(ref_pool) if _same_asset(img, ref)]
+            idx = min(candidates, key=lambda i: _bounds_distance(img, ref_pool[i])) if candidates else None
+            if idx is not None:
+                ref_pool.pop(idx)
+                entry["classification"] = "also-broken-in-reference"
+            else:
+                entry["classification"] = "clone-only-broken"
+        broken.append(entry)
 
-    ok = not broken
+    if ref_evaluated:
+        faithful = [b for b in broken if b["classification"] == "also-broken-in-reference"]
+        clone_only = [b for b in broken if b["classification"] == "clone-only-broken"]
+    else:
+        faithful, clone_only = [], broken
+    ref_only: list[dict[str, Any]] = []
+    for ref in ref_pool:
+        name = _basename(str(ref.get("src", "")))
+        existing = next((r for r in ref_only if r["src"] == name), None)
+        if existing:
+            existing["count"] += 1
+        else:
+            ref_only.append({"src": name, "count": 1, "classification": "reference-only-broken"})
+    ref_only_count = len(ref_pool)
+
+    ok = not clone_only
     total = sum(1 for img in impl_images if img.get("visible"))
-    detail = (
-        f"all {total} visible images loaded"
-        if ok
-        else f"{len(broken)}/{total} visible images broken: " + ", ".join(str(b["src"]) for b in broken[:10])
-    )
+    if clone_only:
+        detail = f"{len(clone_only)}/{total} visible images broken: " + ", ".join(
+            str(b["src"]) for b in clone_only[:10]
+        )
+    else:
+        detail = f"all {total} visible images loaded" if not faithful else f"no clone-only broken images among {total} visible"
+    if faithful:
+        detail += (
+            f"; {len(faithful)} broken image(s) matched reference breakage and judged faithful "
+            "because the reference is broken too: " + ", ".join(str(b["src"]) for b in faithful[:5])
+        )
+    if ref_only:
+        detail += (
+            f"; info: {ref_only_count} reference-only broken (not a failure): "
+            + ", ".join(str(r["src"]) for r in ref_only[:5])
+        )
+    if not ref_evaluated and broken:
+        detail += "; reference images unavailable, absolute judgment used"
     return {
         "name": "runtime-image-validity",
         "pass": ok,
         "detail": detail,
         "total": total,
         "broken": broken,
+        "reference_evaluated": ref_evaluated,
+        "also_broken_in_reference": len(faithful),
+        "clone_only_broken": len(clone_only),
+        "reference_only_broken": ref_only,
     }
 
 
@@ -278,7 +385,8 @@ def _image_check(ref_session: str, impl_session: str) -> dict[str, Any]:
     impl_data = _qa._unwrap_eval_json(impl_raw)
     if not isinstance(impl_data, list):
         return {"name": "runtime-image-validity", "pass": False, "detail": "failed to extract impl images"}
-    ref_list = ref_data if isinstance(ref_data, list) else []
+    # None (probe failed) keeps the absolute judgment instead of guessing.
+    ref_list = ref_data if isinstance(ref_data, list) else None
     return evaluate_image_validity(impl_data, ref_list)
 
 

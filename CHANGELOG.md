@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Fast QA `runtime-image-validity` is reference-relative: clone-broken images that are also broken in the reference (same asset name and width, matched one-to-one) are reported as faithful and no longer fail; clone-only breakage still fails, and an unavailable reference probe falls back to the absolute judgment.
 - Fast QA adds `stochastic.sourceCompare`: a deterministic comparison of the
   reference's random primitives and literal ranges against the clone source, with
   parse coverage and `ranges-covered` / `ranges-missing` / `unparseable`; a

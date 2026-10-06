@@ -57,6 +57,17 @@ criteria hold, the largest reload geometry delta is at least 2 px and the clone'
 delta is within it plus 2 px (`independentCalibration.geometry`). Ambiguous
 pairing keeps FAIL. Repair plans list checker limits last, aimed at a non-noise row.
 
+`runtime-image-validity` is reference-relative: a clone-broken visible image whose
+normalized asset name (query, fragment, `url()` stripped; or a clone name that
+flattens the reference's id directory as `<id>_<name>`, boundary and id both
+required; bounds only break ties between same-name candidates) is also broken and
+visible in the reference at the same width is `also-broken-in-reference`, a
+faithful reproduction that does not fail. Matching is one-to-one by occurrence;
+breakage that the reference loads or lacks is `clone-only-broken` and fails.
+`reference-only-broken` is informational. The detail always names the faithful
+matches; if the reference probe fails, the absolute judgment is used and says so.
+Only `<img>` elements are sampled, so a broken CSS background is not detected.
+
 Stochastic widths (per-load random tilt or scatter) get a separate aggregate
 judgement that never pretends frames match. A width is `stochastic` when 2/3
 (and 2+) of its reload-sampled rows have a worst reload diff >= 0.01 and >= 0.5x
