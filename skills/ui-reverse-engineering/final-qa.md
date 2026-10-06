@@ -23,10 +23,10 @@ settling, and six widths (1440/768/390 fully; 1024/1280/1600 for height/DOM):
 3. **Slices, two layers** — compare matching viewport offsets: strict DOM
    (canvases hidden, AE/SSIM) and loose rendered canvas (SSIM/palette).
    Bounded ref-vs-ref calibration separates noisy references. A failing row
-   within the worst of K independent reloads (default 3) is `noise-bound`: not
-   pass, not acceptance evidence. Margins are provisional (one site). Re-measure
-   any grading change on a real captured run before commit, recording
-   before/after counts and rows run; synthetic tests alone are not enough.
+   within the worst of K reloads (default 3) is `noise-bound`: not a pass.
+   Re-measure grading changes on a real run. Random-per-load widths are
+   `stochastic`; their opt-in `envelope` status flipped between real runs, so it
+   is a hint only; see `docs/agent-cli.md`.
    Unreachable/repeated slices are `UNMEASURABLE`. If recorded content sections
    exceed the reachable driver range, retain top-slice metrics but mark whole-page
    coverage `UNMEASURABLE`; check lower states with source-observed input.

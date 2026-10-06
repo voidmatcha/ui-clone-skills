@@ -49,7 +49,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from ui_clone import canvas_motion
-from ui_clone.fast import scroll_driver
+from ui_clone.fast import scroll_driver, stochastic
 from ui_clone.fast.recon import validate_component
 from ui_clone.metrics import multiscale_ssim
 
@@ -77,6 +77,21 @@ SELF_CAL_MIN_SSIM = 0.70
 RELOAD_SAMPLES_DEFAULT = 3
 NOISE_BOUND_DIFF_MARGIN = SELF_CAL_DIFF_MARGIN
 NOISE_BOUND_SSIM_MARGIN = SELF_CAL_SSIM_MARGIN
+# Stochastic widths (reference reload variance comparable to clone-vs-ref on a
+# clear majority of reload-measured rows) get a separate aggregate envelope
+# verdict. All its constants (active-slice floor, comparable ratio, majority,
+# quantiles, relative margin, exceed-share cap) live in ui_clone.fast.stochastic.
+# envelope-consistent is range-consistent, NOT frame-equal and NOT a pass.
+# Envelope reloads cover every non-candidate slice, capped per width.
+ENVELOPE_MAX_EXTRA_SLICES = 40
+# The envelope verdict is OFF by default: on four real runs of one clone its
+# status flipped between runs for the same width, so it is not stable enough to
+# gate or inform decisions. Detection and source evidence are always on.
+ENVELOPE_ENV = "UI_CLONE_QA_ENVELOPE"
+
+
+def envelope_enabled() -> bool:
+    return os.environ.get(ENVELOPE_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 # Geometry-only image-state differences (same asset names, bounds off by a few
 # px) are graded against the reload's own geometry variation. Bounds are
 # rounded to integer px per frame, so the margin covers one rounding step on
@@ -1946,16 +1961,51 @@ def run_independent_calibration(
     if not candidates:
         return 0
     requested = reload_sample_count()
-    captured_samples: list[list[tuple[Path, dict[str, Any] | None]]] = [[] for _ in candidates]
+    captured = capture_reload_frames(
+        ref_session, candidates, requested=requested, width=width, slice_dir=slice_dir, ref_root=ref_root,
+        gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms, stats=stats,
+    )
+    graded = 0
+    for row, shots in zip(candidates, captured):
+        if not shots:
+            row["independentCalibration"] = {"source": "independentReload", "measurable": False,
+                                             "reason": "reload capture failed",
+                                             "samples": {"count": 0, "requested": requested,
+                                                         "shortfall": requested, "items": []}}
+            continue
+        apply_independent_calibration_samples(
+            row, shots, slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
+            requested=requested,
+        )
+        graded += row.get("status") == "noise-bound"
+    return graded
+
+
+def capture_reload_frames(
+    ref_session: str,
+    rows: list[dict[str, Any]],
+    *,
+    requested: int,
+    width: int,
+    slice_dir: Path,
+    ref_root: Path,
+    gpu_selectors: list[str],
+    hidden: bool,
+    intro_settle_ms: int | None,
+    stats: dict[str, Any] | None,
+    tag_prefix: str = "ref-reload",
+) -> list[list[tuple[Image.Image, dict[str, Any] | None]]]:
+    """Reload the reference ``requested`` times; capture each row's offset per reload."""
+    captured: list[list[tuple[Path, dict[str, Any] | None]]] = [[] for _ in rows]
     for k in range(requested):
         _reload(ref_session)
         if stats is not None:
             stats["reloads"] += 1
             stats["requested"] = requested
-        tag = f"ref-reload{k + 1}"
+        tag = f"{tag_prefix}{k + 1}"
         wait_intro_settle(ref_session, ref_root / "_settle" / str(width) / tag, intro_settle_ms)
         reload_hidden = install_gpu_toggle(ref_session, gpu_selectors)
-        for index, row in enumerate(candidates):
+        for index, row in enumerate(rows):
             offset = int(row["offset"])
             _scroll_to(ref_session, offset)
             time.sleep(0.15)
@@ -1963,32 +2013,62 @@ def run_independent_calibration(
             shot = slice_dir / f"raw-{offset:06d}-reload{k + 1}.png"
             if hidden:
                 set_gpu_hidden(ref_session, True)
-            captured, normalization, reload_images = _image_observed_screenshot(ref_session, shot)
+            ok, normalization, reload_images = _image_observed_screenshot(ref_session, shot)
             if hidden:
                 set_gpu_hidden(ref_session, False)
-            if captured and normalization.get("ok") is not False:
-                captured_samples[index].append((shot, reload_images))
+            if ok and normalization.get("ok") is not False:
+                captured[index].append((shot, reload_images))
             else:
                 shot.unlink(missing_ok=True)
-    graded = 0
-    for row, shots in zip(candidates, captured_samples):
-        if not shots:
-            row["independentCalibration"] = {"source": "independentReload", "measurable": False,
-                                             "reason": "reload capture failed",
-                                             "samples": {"count": 0, "requested": requested,
-                                                         "shortfall": requested, "items": []}}
-            continue
+    frames_by_row: list[list[tuple[Image.Image, dict[str, Any] | None]]] = []
+    for shots in captured:
         frames: list[tuple[Image.Image, dict[str, Any] | None]] = []
         for shot, shot_images in shots:
             with Image.open(shot) as opened:
                 frames.append((opened.copy(), shot_images))
             shot.unlink(missing_ok=True)
-        apply_independent_calibration_samples(
-            row, frames, slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
-            requested=requested,
-        )
-        graded += row.get("status") == "noise-bound"
-    return graded
+        frames_by_row.append(frames)
+    return frames_by_row
+
+
+def record_envelope_reloads(row: dict[str, Any], frames: list[tuple[Image.Image, dict[str, Any] | None]]) -> None:
+    """Store ref-vs-reload diffs for a row that is not otherwise graded (evidence only)."""
+    rects = [tuple(int(v) for v in rect) for rect in row.get("maskRects") or []]
+    items: list[dict[str, float]] = []
+    with Image.open(Path(str(row["refPath"]))) as ref_masked:
+        ref_arr = np.asarray(ref_masked.convert("RGB"), dtype=np.float32) / 255.0
+        for frame, _images in frames:
+            masked = paint_mask(frame, rects)  # type: ignore[arg-type]
+            if masked.size != ref_masked.size:
+                masked = masked.resize(ref_masked.size, Image.Resampling.BICUBIC)
+            arr = np.asarray(masked.convert("RGB"), dtype=np.float32) / 255.0
+            items.append({"diffFraction": round(pixel_diff_fraction(ref_arr, arr), 4)})
+    row["reloadEnvelope"] = {"samples": {"count": len(items), "items": items}}
+
+
+def record_clone_reloads(row: dict[str, Any], frames: list[tuple[Image.Image, dict[str, Any] | None]]) -> None:
+    """Store clone-vs-clone diffs (original masked clone frame vs each clone reload)."""
+    rects = [tuple(int(v) for v in rect) for rect in row.get("maskRects") or []]
+    items: list[dict[str, float]] = []
+    with Image.open(Path(str(row["implPath"]))) as impl_masked:
+        impl_arr = np.asarray(impl_masked.convert("RGB"), dtype=np.float32) / 255.0
+        for frame, _images in frames:
+            masked = paint_mask(frame, rects)  # type: ignore[arg-type]
+            if masked.size != impl_masked.size:
+                masked = masked.resize(impl_masked.size, Image.Resampling.BICUBIC)
+            arr = np.asarray(masked.convert("RGB"), dtype=np.float32) / 255.0
+            items.append({"diffFraction": round(pixel_diff_fraction(impl_arr, arr), 4)})
+    row["cloneReload"] = {"samples": {"count": len(items), "items": items}}
+
+
+def envelope_candidates(slices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Slices with no reload data yet whose reference frame is usable."""
+    return [
+        row for row in slices
+        if not row.get("independentCalibration") and row.get("diffFraction") is not None
+        and not row.get("reason") and failed_reference_calibration(row) is None
+        and Path(str(row.get("refPath"))).is_file()
+    ][:ENVELOPE_MAX_EXTRA_SLICES]
 
 
 def run_width(
@@ -2005,6 +2085,7 @@ def run_width(
     ssim_threshold: float,
     band: bool = False,
     source_root: Path | None = None,
+    stochastic_source: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     _open_at_width(ref_session, ref_url, width)
     _open_at_width(impl_session, impl_url, width)
@@ -2118,6 +2199,46 @@ def run_width(
             slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
         )
 
+    # Stochastic widths: reload ALL remaining slices once more and judge the
+    # clone against the reference's own reload variation in aggregate.
+    detection = stochastic.detect_stochastic(slices)
+    envelope: dict[str, Any] | None = None
+    if scroll_issue is None and variant is None and detection["stochastic"] and envelope_enabled():
+        started = time.monotonic()
+        extra_stats: dict[str, Any] = {"reloads": 0, "requested": 0}
+        extra = envelope_candidates(slices)
+        if extra:
+            for row, frames in zip(extra, capture_reload_frames(
+                ref_session, extra, requested=reload_sample_count(), width=width, slice_dir=slice_dir,
+                ref_root=ref_root, gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms,
+                stats=extra_stats, tag_prefix="ref-envelope",
+            ), strict=True):
+                if frames:
+                    record_envelope_reloads(row, frames)
+        # The clone randomizes too: reload it at the same slices so its own
+        # per-load spread enters the judgement (clone-vs-clone).
+        clone_rows = [
+            r for r in slices
+            if (r.get("independentCalibration") or r.get("reloadEnvelope"))
+            and Path(str(r.get("implPath"))).is_file()
+        ]
+        clone_stats: dict[str, Any] = {"reloads": 0, "requested": 0}
+        if clone_rows:
+            for row, frames in zip(clone_rows, capture_reload_frames(
+                impl_session, clone_rows, requested=reload_sample_count(), width=width, slice_dir=slice_dir,
+                ref_root=ref_root, gpu_selectors=[], hidden=hidden, intro_settle_ms=intro_settle_ms,
+                stats=clone_stats, tag_prefix="impl-envelope",
+            ), strict=True):
+                if frames:
+                    record_clone_reloads(row, frames)
+        envelope = stochastic.envelope_verdict(slices, requested=reload_sample_count())
+        envelope.update({
+            "source": stochastic_source, "extraSlices": len(extra),
+            "reloads": reload_stats.get("reloads", 0) + extra_stats["reloads"],
+            "cloneReloads": clone_stats["reloads"], "cloneSlices": len(clone_rows),
+            "envelopeWallSeconds": round(time.monotonic() - started, 1),
+        })
+
     if scroll_coverage is not None:
         scroll_coverage["measuredOffsets"] = [row["offset"] for row in slices]
 
@@ -2148,6 +2269,8 @@ def run_width(
     return {
         "noiseBound": {"offsets": noise_offsets, "count": len(noise_offsets), "only": only_noise_bound},
         "independentReloads": reload_stats,
+        "stochastic": {**detection, "source": stochastic_source},
+        "envelope": envelope,
         "width": width,
         "docHeightRef": ref_h,
         "docHeightImpl": impl_h,
@@ -2344,6 +2467,16 @@ def build_markdown(report: dict[str, Any]) -> str:
             "from independent-reload reference noise. They are NOT a pass and NOT proof of a defect: "
             "the checker, not the implementation, is the limit. They do not support acceptance."
         )
+    stoch = report.get("stochastic") or {}
+    if stoch.get("widths"):
+        statuses = {k: v for k, v in stoch.items() if k.startswith("envelope-") or k == "unmeasurable"}
+        lines.append(
+            f"stochastic widths {stoch['widths']} (per-load randomness; row failures stay failures, "
+            "never a pass, no acceptance). "
+            + (f"Envelope {statuses}: consistent is range-consistent, not frame-equal, not a pass; exceeded is "
+               "measurably outside reference reload variation." if statuses
+               else f"Envelope verdict is off (set {ENVELOPE_ENV}=1; unstable across runs).")
+        )
     frames = report.get("opaqueFrames")
     if isinstance(frames, dict):
         lines.append(f"opaque frames: {frames.get('status')} — {frames.get('reason', '')}")
@@ -2389,6 +2522,16 @@ def build_markdown(report: dict[str, Any]) -> str:
             f"(docHeight ref={width_report.get('docHeightRef'):.0f} "
             f"impl={width_report.get('docHeightImpl'):.0f})"
         )
+        envelope = width_report.get("envelope")
+        if isinstance(envelope, dict):
+            quant = envelope.get("quantiles") or {}
+            lines.append(
+                f"stochastic envelope: {envelope.get('status')} (range-consistent, not frame-equal, not a pass); "
+                f"active slices={envelope.get('activeSlices')} reloads={envelope.get('reloads')} "
+                f"cloneReloads={envelope.get('cloneReloads')} wall={envelope.get('envelopeWallSeconds')}s "
+                + " ".join(f"{k} clone={v['clone']} expected={v['expected']} limit={v['limit']}" for k, v in quant.items())
+                + f" exceedWorstReload={envelope.get('exceedWorstReload')}"
+            )
         reloads = width_report.get("independentReloads") or {}
         if reloads.get("reloads"):
             lines.append(
@@ -2474,6 +2617,23 @@ def build_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def stochastic_summary(width_reports: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Widths classified stochastic and their envelope status (when enabled); never a pass."""
+    by_status: dict[str, list[int]] = {}
+    classified: set[int] = set()
+    for key, report in width_reports.items():
+        envelope = report.get("envelope")
+        detection = report.get("stochastic")
+        number = int(report.get("width", key))
+        if isinstance(envelope, dict) and envelope.get("status"):
+            by_status.setdefault(str(envelope["status"]), []).append(number)
+            classified.add(number)
+        if isinstance(detection, dict) and detection.get("stochastic"):
+            classified.add(number)
+    return {"widths": sorted(classified), **{status: sorted(ws) for status, ws in by_status.items()},
+            "note": "range-consistent, not frame-equal, not a pass"}
+
+
 def build_report(
     component: str,
     ref_url: str,
@@ -2504,6 +2664,7 @@ def build_report(
     report: dict[str, Any] = {
         "verdict": "PASS" if overall_pass else "NOISE-BOUND" if only_noise else "FAIL",
         "noiseBound": {"rows": noise_rows, "widths": sorted(noise_widths), "onlyNoiseBound": only_noise},
+        "stochastic": stochastic_summary(width_reports),
         "component": component,
         "refUrl": ref_url,
         "implUrl": impl_url,
@@ -2844,6 +3005,10 @@ def run_qa(
             # Noise-bound rows are checker-limited: they never support acceptance.
             report["scope"]["acceptanceEligible"] = False
             report["scope"]["noiseBoundRows"] = report["noiseBound"]["rows"]
+        if report["stochastic"]["widths"]:
+            # Envelope verdicts are aggregate range evidence: never acceptance.
+            report["scope"]["acceptanceEligible"] = False
+            report["scope"]["stochasticWidths"] = report["stochastic"]["widths"]
         if crash_error:
             report["scope"]["error"] = crash_error[0]
         report_json = json.dumps(report, indent=2) + "\n"
@@ -2875,6 +3040,7 @@ def run_qa(
             save_report()
             return 1
 
+        source_evidence = stochastic.stochastic_source(out_root, impl_root)
         sweep = [(w, False) for w in widths] + [(w, True) for w in (band_widths or []) if w not in widths]
         def run_one(item: tuple[int, bool]) -> tuple[int, dict[str, Any]]:
             width, band = item
@@ -2894,6 +3060,7 @@ def run_qa(
                     ssim_threshold=ssim_threshold,
                     band=band,
                     source_root=out_root,
+                    stochastic_source=source_evidence,
                 )
                 width_report["band"] = band
                 return width, width_report
@@ -3002,6 +3169,14 @@ def run_qa(
             f"qa: {report['verdict']}: {report['noiseBound']['rows']} slice row(s) are noise-bound "
             f"(widths {report['noiseBound']['widths']}); indistinguishable from reference reload noise, "
             "not a pass, not acceptance-eligible",
+            file=sys.stderr,
+        )
+
+    if report["stochastic"]["widths"]:
+        print(
+            f"qa: stochastic widths {report['stochastic']['widths']}: "
+            f"{ {k: v for k, v in report['stochastic'].items() if k.startswith('envelope') or k == 'unmeasurable'} }; "
+            "range-consistent, not frame-equal, not a pass, not acceptance-eligible",
             file=sys.stderr,
         )
 

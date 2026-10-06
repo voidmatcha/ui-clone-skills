@@ -140,6 +140,8 @@ def _failed_fast_qa(
     widths_value = qa.get("widths")
     widths: dict[str, Any] = widths_value if isinstance(widths_value, dict) else {}
     limit_issues: list[dict[str, Any]] = []  # noise-bound: listed after repairable rows
+    width_issues: list[dict[str, Any]] = []
+    exceeded_widths: set[str] = set()
     for width, report in widths.items():
         if not isinstance(report, dict) or report.get("pass") is not False:
             continue
@@ -157,6 +159,14 @@ def _failed_fast_qa(
         noise_slices = [
             row for row in failed_slices if slice_measurement_status(row) == "noise-bound"
         ]
+        envelope: dict[str, Any] = report["envelope"] if isinstance(report.get("envelope"), dict) else {}
+        envelope_status = envelope.get("status")
+        consistent = envelope_status == "envelope-consistent"
+        if envelope_status == "envelope-exceeded":
+            exceeded_widths.add(str(width))
+        if consistent:
+            # Range-consistent stochastic width: its rows are not repairable defects.
+            measurable_slices = []
         # Rows only geometry-noise-limited (and not judged worse than a reload)
         # are checker limits, not the first thing to repair: prefer any other.
         preferred = [row for row in measurable_slices if not is_geometry_noise_candidate(row)]
@@ -205,7 +215,24 @@ def _failed_fast_qa(
                     "rerunCommand": rerun,
                 }
             )
-        if not measurable_slices and (unstable_slices or noise_slices) and report.get("heightPass") is not False \
+        if consistent:
+            limit_issues.append(
+                {
+                    "kind": "checker-limit-stochastic",
+                    "target": str(width),
+                    "measurementStatus": "envelope-consistent",
+                    "detail": (
+                        f"{len(failed_slices)} failing slice row(s) are range-consistent with the reference's own "
+                        "reload variation (stochastic content): not frame-equal, not a pass, not acceptance "
+                        "evidence, and not a repairable pixel defect. Do not tune the clone against this noise; "
+                        "verify the randomness ranges in source instead"
+                    ),
+                    "evidence": str(qa_path),
+                    "envelope": envelope,
+                    "rerunCommand": rerun,
+                }
+            )
+        if not measurable_slices and (unstable_slices or noise_slices or consistent) and report.get("heightPass") is not False \
                 and not any(check.get("pass") is False for check in report.get("checks", []) if isinstance(check, dict)) \
                 and not any(section.get("status") not in ("pass", "skip", "missing")
                             for section in report.get("sections", []) if isinstance(section, dict)):
@@ -229,8 +256,10 @@ def _failed_fast_qa(
                 f"bash {_q(VISUAL_DEBUG_SCRIPTS / 'auto-diagnose.sh')} "
                 f"{_q(session + '-diag-' + str(width))} {_q(ref_url)} {_q(impl_url)} {_q(diff_path)}"
             )
-        issues.append(issue)
-        issues.extend(
+        if envelope_status:
+            issue["envelopeStatus"] = envelope_status
+        width_issues.append(issue)
+        width_issues.extend(
             _failed_width_rows(
                 report,
                 width=str(width),
@@ -243,6 +272,9 @@ def _failed_fast_qa(
             )
         )
 
+    # envelope-exceeded widths are measurably outside reference variation: first.
+    width_issues.sort(key=lambda item: str(item.get("target", "")).split("@")[-1] not in exceeded_widths)
+    issues.extend(width_issues)
     issues.extend(limit_issues)
     for index, gpu in enumerate(qa.get("gpu", [])):
         if isinstance(gpu, dict) and gpu.get("verdict") == "fail":

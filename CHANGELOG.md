@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Fast QA classifies reload-stochastic widths, records randomness-source evidence,
+  and (opt-in via `UI_CLONE_QA_ENVELOPE=1`, off by default) judges them with a
+  separate aggregate `envelope` (`envelope-consistent` is range-consistent, not a pass), with a
+  `checker-limit-stochastic` repair-plan issue; row grades and exit codes are unchanged.
 - Fast QA independent-reload calibration now takes K reloads per width (default 3,
   `UI_CLONE_QA_RELOAD_SAMPLES`) and judges rows against the worst sample, with
   per-sample records and the reload count in the report.
