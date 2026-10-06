@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Fast QA independent-reload calibration now takes K reloads per width (default 3,
+  `UI_CLONE_QA_RELOAD_SAMPLES`) and judges rows against the worst sample, with
+  per-sample records and the reload count in the report.
 - Fast QA independent-reload calibration now also covers rows whose only
   image-phase problem is a bounds-only difference (same assets, per-load
   scatter/tilt), graded against the reload's own image geometry delta; repair

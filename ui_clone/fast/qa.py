@@ -33,6 +33,7 @@ import argparse
 import concurrent.futures
 import json
 import math
+import os
 import re
 import subprocess  # noqa: S404 - fixed-arg agent-browser invocation, no shell
 import sys
@@ -72,6 +73,8 @@ SELF_CAL_MIN_SSIM = 0.70
 # "noise-bound" (neither pass nor fail) only when the clone differs from the
 # reference NO MORE than the reference differs from its own reload, within
 # these margins; anything worse stays a FAIL.
+# Independent reloads per width; rows are judged against the worst sample.
+RELOAD_SAMPLES_DEFAULT = 3
 NOISE_BOUND_DIFF_MARGIN = SELF_CAL_DIFF_MARGIN
 NOISE_BOUND_SSIM_MARGIN = SELF_CAL_SSIM_MARGIN
 # Geometry-only image-state differences (same asset names, bounds off by a few
@@ -1792,6 +1795,14 @@ def needs_independent_calibration(row: dict[str, Any], slice_threshold: float, s
     return not widened
 
 
+def reload_sample_count() -> int:
+    """Independent reloads per width (UI_CLONE_QA_RELOAD_SAMPLES, default 3, minimum 1)."""
+    try:
+        return max(1, int(os.environ.get("UI_CLONE_QA_RELOAD_SAMPLES", str(RELOAD_SAMPLES_DEFAULT))))
+    except ValueError:
+        return RELOAD_SAMPLES_DEFAULT
+
+
 def apply_independent_calibration(
     row: dict[str, Any],
     reload_image: Image.Image,
@@ -1800,52 +1811,86 @@ def apply_independent_calibration(
     ssim_threshold: float,
     reload_images: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Grade a failing row against a frame from an independently reloaded ref.
+    """Single-sample form of apply_independent_calibration_samples."""
+    return apply_independent_calibration_samples(
+        row, [(reload_image, reload_images)], slice_threshold=slice_threshold,
+        ssim_threshold=ssim_threshold,
+    )
 
-    The row stays a fail unless the reload measurably varies from the first
-    reference frame AND the clone is within the margins of that variation on
-    both diff and SSIM, in which case ``status`` becomes ``noise-bound``.
-    A geometry-only unverified row additionally needs the reload's own image
-    geometry to vary from the first reference frame and the clone's geometry
-    delta to stay within it plus NOISE_BOUND_GEOMETRY_MARGIN_PX.
-    ``pass`` is never set True here.
+
+def apply_independent_calibration_samples(
+    row: dict[str, Any],
+    samples: list[tuple[Image.Image, dict[str, Any] | None]],
+    *,
+    slice_threshold: float,
+    ssim_threshold: float,
+    requested: int | None = None,
+) -> dict[str, Any]:
+    """Grade a failing row against the WORST of several independently reloaded ref frames.
+
+    The row stays a fail unless every sample is measurable, the worst sample
+    measurably varies from the first reference frame, AND the clone is within
+    the margins of the worst variation on both diff and SSIM, in which case
+    ``status`` becomes ``noise-bound``. A geometry-only unverified row
+    additionally needs every sample's image pairing to be unambiguous, the
+    largest sample geometry delta to reach the minimum variation, and the
+    clone's delta to stay within it plus NOISE_BOUND_GEOMETRY_MARGIN_PX.
+    ``pass`` is never set True here. ``requested`` records the intended sample
+    count so a shortfall is auditable; grading needs at least one sample.
     """
     ref_path = Path(str(row["refPath"]))
     rects = [tuple(int(v) for v in rect) for rect in row.get("maskRects") or []]
-    with Image.open(ref_path) as ref_masked:
-        reload_masked = paint_mask(reload_image, rects)  # type: ignore[arg-type]
-        if reload_masked.size != ref_masked.size:
-            reload_masked = reload_masked.resize(ref_masked.size, Image.Resampling.BICUBIC)
-        ref_arr = np.asarray(ref_masked.convert("RGB"), dtype=np.float32) / 255.0
-        reload_arr = np.asarray(reload_masked.convert("RGB"), dtype=np.float32) / 255.0
-        cal_diff = pixel_diff_fraction(ref_arr, reload_arr)
-    cal_path = ref_path.with_name(ref_path.stem + "-reloadcal.png")
-    reload_masked.save(cal_path)
-    cal_ssim = multiscale_ssim(ref_path, cal_path)
     impl_diff = float(row["diffFraction"])
     impl_ssim = float(row["ssim"])
-    measurable = cal_diff <= SELF_CAL_MAX_DIFF and cal_ssim >= SELF_CAL_MIN_SSIM
-    informative = cal_diff > slice_threshold or cal_ssim < ssim_threshold
-    within_diff = impl_diff <= cal_diff + NOISE_BOUND_DIFF_MARGIN
-    within_ssim = impl_ssim >= cal_ssim - NOISE_BOUND_SSIM_MARGIN
+    impl_delta = geometry_only_delta(row)
+    items: list[dict[str, Any]] = []
+    paths: list[Path] = []
+    for index, (reload_image, reload_images) in enumerate(samples):
+        with Image.open(ref_path) as ref_masked:
+            reload_masked = paint_mask(reload_image, rects)  # type: ignore[arg-type]
+            if reload_masked.size != ref_masked.size:
+                reload_masked = reload_masked.resize(ref_masked.size, Image.Resampling.BICUBIC)
+            ref_arr = np.asarray(ref_masked.convert("RGB"), dtype=np.float32) / 255.0
+            reload_arr = np.asarray(reload_masked.convert("RGB"), dtype=np.float32) / 255.0
+            cal_diff = pixel_diff_fraction(ref_arr, reload_arr)
+        cal_path = ref_path.with_name(ref_path.stem + ("-reloadcal.png" if index == 0 else f"-reloadcal{index + 1}.png"))
+        reload_masked.save(cal_path)
+        paths.append(cal_path)
+        item: dict[str, Any] = {"diffFraction": round(cal_diff, 4), "ssim": round(multiscale_ssim(ref_path, cal_path), 4)}
+        if impl_delta is not None:
+            reload_delta = None
+            try:
+                before = (reload_images or {})["before"]
+                after = (reload_images or {})["after"]
+                usable = (before.get("status") == "captured" and after.get("status") == "captured"
+                          and not before.get("truncated") and before["images"] == after["images"])
+                pairs = _geometry_only_pairs(row["imagePhase"]["ref"]["before"]["images"],
+                                             before["images"]) if usable else None
+            except (KeyError, TypeError, AttributeError):
+                pairs = None
+            if pairs:
+                reload_delta = _geometry_delta(pairs)
+            item["reloadDelta"] = reload_delta
+        items.append(item)
+    count = len(items)
+    asked = max(requested or count, count)
+    worst_diff = max((i["diffFraction"] for i in items), default=1.0)
+    worst_ssim = min((i["ssim"] for i in items), default=0.0)
+    worst = max(range(count), key=lambda i: items[i]["diffFraction"]) if count else 0
+    measurable = count >= 1 and all(
+        i["diffFraction"] <= SELF_CAL_MAX_DIFF and i["ssim"] >= SELF_CAL_MIN_SSIM for i in items)
+    informative = worst_diff > slice_threshold or worst_ssim < ssim_threshold
+    within_diff = impl_diff <= worst_diff + NOISE_BOUND_DIFF_MARGIN
+    within_ssim = impl_ssim >= worst_ssim - NOISE_BOUND_SSIM_MARGIN
     geometry: dict[str, Any] | None = None
     geometry_ok = True
-    impl_delta = geometry_only_delta(row)
     if impl_delta is not None:
+        deltas = [i.get("reloadDelta") for i in items]
         geometry = {"implDelta": impl_delta, "reloadDelta": None, "margin": NOISE_BOUND_GEOMETRY_MARGIN_PX,
-                    "minVariation": NOISE_BOUND_GEOMETRY_MIN_VARIATION_PX, "measurable": False}
-        try:
-            before = (reload_images or {})["before"]
-            after = (reload_images or {})["after"]
-            usable = (before.get("status") == "captured" and after.get("status") == "captured"
-                      and not before.get("truncated") and before["images"] == after["images"])
-            pairs = _geometry_only_pairs(row["imagePhase"]["ref"]["before"]["images"],
-                                         before["images"]) if usable else None
-        except (KeyError, TypeError, AttributeError):
-            pairs = None
-        if pairs:
-            geometry["reloadDelta"] = _geometry_delta(pairs)
-            geometry["measurable"] = True
+                    "minVariation": NOISE_BOUND_GEOMETRY_MIN_VARIATION_PX,
+                    "measurable": bool(deltas) and all(d is not None for d in deltas)}
+        if geometry["measurable"]:
+            geometry["reloadDelta"] = max(d for d in deltas if d is not None)
         geometry_ok = bool(
             geometry["measurable"]
             and geometry["reloadDelta"] >= NOISE_BOUND_GEOMETRY_MIN_VARIATION_PX
@@ -1854,21 +1899,22 @@ def apply_independent_calibration(
     noise_bound = measurable and informative and within_diff and within_ssim and geometry_ok
     row["independentCalibration"] = {
         "source": "independentReload",
-        "diffFraction": round(cal_diff, 4),
-        "ssim": round(cal_ssim, 4),
+        "diffFraction": worst_diff,
+        "ssim": worst_ssim,
         "measurable": measurable,
         "informative": informative,
         "diffMargin": NOISE_BOUND_DIFF_MARGIN,
         "ssimMargin": NOISE_BOUND_SSIM_MARGIN,
-        "path": str(cal_path),
+        "path": str(paths[worst]) if paths else None,
+        "samples": {"count": count, "requested": asked, "shortfall": asked - count, "items": items},
         **({"geometry": geometry} if geometry is not None else {}),
     }
     if noise_bound:
         row["status"] = "noise-bound"
         row["noiseBoundReason"] = (
             f"clone differs from reference (diff={impl_diff:.4f} ssim={impl_ssim:.4f}) no more than "
-            f"the reference differs from an independent reload of itself "
-            f"(diff={cal_diff:.4f} ssim={cal_ssim:.4f}); the checker, not the implementation, is the limit"
+            f"the reference differs from the worst of {count} independent reload(s) of itself "
+            f"(diff={worst_diff:.4f} ssim={worst_ssim:.4f}); the checker, not the implementation, is the limit"
         )
     return row
 
@@ -1885,41 +1931,62 @@ def run_independent_calibration(
     intro_settle_ms: int | None,
     slice_threshold: float,
     ssim_threshold: float,
+    stats: dict[str, Any] | None = None,
 ) -> int:
-    """Reload the reference ONCE for this width and grade eligible failing rows.
+    """Reload the reference K times for this width and grade eligible failing rows.
 
-    Cost is bounded: no reload when no row needs it; one reload otherwise,
-    cached for every failing offset at this width. Returns the number of rows
-    graded noise-bound.
+    Cost is bounded: no reload when no row needs it; otherwise K reloads
+    (reload_sample_count()), each cached for every failing offset at this
+    width. Rows are judged against the worst sample. Returns the number of rows
+    graded noise-bound; ``stats`` receives the reload count.
     """
     candidates = [row for row in slices if needs_independent_calibration(row, slice_threshold, ssim_threshold)]
+    if stats is not None:
+        stats.update({"reloads": 0, "requested": 0, "rows": len(candidates)})
     if not candidates:
         return 0
-    _reload(ref_session)
-    wait_intro_settle(ref_session, ref_root / "_settle" / str(width) / "ref-reload", intro_settle_ms)
-    reload_hidden = install_gpu_toggle(ref_session, gpu_selectors)
+    requested = reload_sample_count()
+    captured_samples: list[list[tuple[Path, dict[str, Any] | None]]] = [[] for _ in candidates]
+    for k in range(requested):
+        _reload(ref_session)
+        if stats is not None:
+            stats["reloads"] += 1
+            stats["requested"] = requested
+        tag = f"ref-reload{k + 1}"
+        wait_intro_settle(ref_session, ref_root / "_settle" / str(width) / tag, intro_settle_ms)
+        reload_hidden = install_gpu_toggle(ref_session, gpu_selectors)
+        for index, row in enumerate(candidates):
+            offset = int(row["offset"])
+            _scroll_to(ref_session, offset)
+            time.sleep(0.15)
+            wait_slice_settled(ref_session, slice_dir / "_settle" / tag, hide_gpu=reload_hidden)
+            shot = slice_dir / f"raw-{offset:06d}-reload{k + 1}.png"
+            if hidden:
+                set_gpu_hidden(ref_session, True)
+            captured, normalization, reload_images = _image_observed_screenshot(ref_session, shot)
+            if hidden:
+                set_gpu_hidden(ref_session, False)
+            if captured and normalization.get("ok") is not False:
+                captured_samples[index].append((shot, reload_images))
+            else:
+                shot.unlink(missing_ok=True)
     graded = 0
-    for row in candidates:
-        offset = int(row["offset"])
-        _scroll_to(ref_session, offset)
-        time.sleep(0.15)
-        wait_slice_settled(ref_session, slice_dir / "_settle" / "ref-reload", hide_gpu=reload_hidden)
-        shot = slice_dir / f"raw-{offset:06d}-reload.png"
-        if hidden:
-            set_gpu_hidden(ref_session, True)
-        captured, normalization, reload_images = _image_observed_screenshot(ref_session, shot)
-        if hidden:
-            set_gpu_hidden(ref_session, False)
-        if not captured or normalization.get("ok") is False:
+    for row, shots in zip(candidates, captured_samples):
+        if not shots:
             row["independentCalibration"] = {"source": "independentReload", "measurable": False,
-                                             "reason": "reload capture failed"}
+                                             "reason": "reload capture failed",
+                                             "samples": {"count": 0, "requested": requested,
+                                                         "shortfall": requested, "items": []}}
             continue
-        with Image.open(shot) as reload_image:
-            apply_independent_calibration(
-                row, reload_image, slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
-                reload_images=reload_images,
-            )
-        shot.unlink(missing_ok=True)
+        frames: list[tuple[Image.Image, dict[str, Any] | None]] = []
+        for shot, shot_images in shots:
+            with Image.open(shot) as opened:
+                frames.append((opened.copy(), shot_images))
+            shot.unlink(missing_ok=True)
+        apply_independent_calibration_samples(
+            row, frames, slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
+            requested=requested,
+        )
         graded += row.get("status") == "noise-bound"
     return graded
 
@@ -2043,9 +2110,10 @@ def run_width(
     # Per-load randomness and time-based animation are invisible to the
     # same-session calibration. Reference variants already re-roll on reload
     # and are aligned separately, so they never take this path.
+    reload_stats: dict[str, Any] = {}
     if scroll_issue is None and variant is None:
         run_independent_calibration(
-            ref_session, slices, width=width, slice_dir=slice_dir, ref_root=ref_root,
+            ref_session, slices, stats=reload_stats, width=width, slice_dir=slice_dir, ref_root=ref_root,
             gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms,
             slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
         )
@@ -2079,6 +2147,7 @@ def run_width(
     )
     return {
         "noiseBound": {"offsets": noise_offsets, "count": len(noise_offsets), "only": only_noise_bound},
+        "independentReloads": reload_stats,
         "width": width,
         "docHeightRef": ref_h,
         "docHeightImpl": impl_h,
@@ -2320,6 +2389,12 @@ def build_markdown(report: dict[str, Any]) -> str:
             f"(docHeight ref={width_report.get('docHeightRef'):.0f} "
             f"impl={width_report.get('docHeightImpl'):.0f})"
         )
+        reloads = width_report.get("independentReloads") or {}
+        if reloads.get("reloads"):
+            lines.append(
+                f"independent reloads: {reloads['reloads']} of {reloads.get('requested')} requested "
+                f"for {reloads.get('rows')} eligible row(s)"
+            )
         if width_report.get("scrollIssue"):
             lines.append(f"  - scroll: UNMEASURABLE — {width_report['scrollIssue']}")
             coverage = width_report.get("scrollCoverage")
@@ -2364,7 +2439,7 @@ def build_markdown(report: dict[str, Any]) -> str:
                 independent = row.get("independentCalibration") or {}
                 lines.append(
                     f"  - slice offset={row.get('offset')}: NOISE-BOUND — {row.get('noiseBoundReason')} "
-                    f"(calibration source={independent.get('source')} path={independent.get('path')})"
+                    f"(calibration source={independent.get('source')} samples={(independent.get('samples') or {}).get('count')} path={independent.get('path')})"
                 )
             elif not row.get("pass") and (row.get("mediaPhase") or {}).get("status") == "visible-video-phase-unverified":
                 lines.append(

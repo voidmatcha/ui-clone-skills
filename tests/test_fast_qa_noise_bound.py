@@ -24,6 +24,11 @@ def no_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(qa, "_run_agent_browser", forbidden)
 
 
+@pytest.fixture(autouse=True)
+def single_reload_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("UI_CLONE_QA_RELOAD_SAMPLES", "1")
+
+
 def patched(box: tuple[int, int, int, int]) -> Image.Image:
     image = Image.new("RGB", (100, 100), (0, 0, 0))
     image.paste((255, 255, 255), box)
@@ -145,7 +150,7 @@ def run_cal(tmp_path: Path, rows: list[dict[str, Any]]) -> int:
     )
 
 
-def test_reload_happens_once_per_width_and_only_when_needed(
+def test_k1_reload_happens_once_per_width_and_only_when_needed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = stub_browser(monkeypatch, patched((60, 60, 80, 80)))
@@ -368,3 +373,126 @@ def test_repair_plan_targets_non_noise_row_first(tmp_path: Path) -> None:
     assert [issue["kind"] for issue in issues] == ["static-width", "static-noise-bound"]
     assert "SCROLL_Y=900" in issues[0]["diagnosisCommand"]
     assert "real.png" in issues[0]["diagnosisCommand"]
+
+
+def grade_samples(row: dict[str, Any], frames: list[Image.Image], requested: int | None = None) -> dict[str, Any]:
+    return qa.apply_independent_calibration_samples(
+        row, [(frame, None) for frame in frames], slice_threshold=qa.DEFAULT_SLICE_THRESHOLD,
+        ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD, requested=requested,
+    )
+
+
+def test_sample_count_env_defaults_to_three_and_floors_at_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("UI_CLONE_QA_RELOAD_SAMPLES")
+    assert qa.reload_sample_count() == 3
+    monkeypatch.setenv("UI_CLONE_QA_RELOAD_SAMPLES", "0")
+    assert qa.reload_sample_count() == 1
+    monkeypatch.setenv("UI_CLONE_QA_RELOAD_SAMPLES", "junk")
+    assert qa.reload_sample_count() == 3
+
+
+def test_single_sample_matches_old_result(tmp_path: Path) -> None:
+    one = failing_row(tmp_path / "a", patched((0, 0, 20, 20)))
+    many = failing_row(tmp_path / "b", patched((0, 0, 20, 20)))
+    grade(one, patched((60, 60, 80, 80)))
+    grade_samples(many, [patched((60, 60, 80, 80))])
+    assert one["status"] == many["status"] == "noise-bound"
+    for key in ("diffFraction", "ssim", "measurable", "informative"):
+        assert one["independentCalibration"][key] == many["independentCalibration"][key]
+    assert many["independentCalibration"]["samples"]["count"] == 1
+
+
+def test_row_failing_best_sample_but_within_worst_is_noise_bound(tmp_path: Path) -> None:
+    small, large = patched((60, 60, 70, 70)), patched((60, 60, 90, 90))
+    best_only = failing_row(tmp_path / "a", patched((0, 0, 25, 25)))
+    grade(best_only, small)
+    assert "status" not in best_only
+    row = failing_row(tmp_path / "b", patched((0, 0, 25, 25)))
+    grade_samples(row, [small, large, small], requested=3)
+    samples = row["independentCalibration"]["samples"]
+    assert row["status"] == "noise-bound" and row["pass"] is False
+    assert samples["count"] == 3 and samples["shortfall"] == 0 and len(samples["items"]) == 3
+    assert row["independentCalibration"]["diffFraction"] == max(i["diffFraction"] for i in samples["items"])
+
+
+def test_row_beyond_every_sample_stays_fail(tmp_path: Path) -> None:
+    row = failing_row(tmp_path, patched((0, 0, 60, 60)))
+    grade_samples(row, [patched((60, 60, 70, 70)), patched((60, 60, 90, 90))])
+    assert "status" not in row
+
+
+def test_unmeasurable_sample_blocks_grading(tmp_path: Path) -> None:
+    row = failing_row(tmp_path, patched((0, 0, 20, 20)))
+    grade_samples(row, [patched((60, 60, 80, 80)), Image.new("RGB", (100, 100), (255, 255, 255))])
+    assert row["independentCalibration"]["measurable"] is False
+    assert "status" not in row
+
+
+def test_geometry_uses_largest_sample_delta_and_ambiguity_blocks(tmp_path: Path) -> None:
+    row = geo_row(tmp_path, [img("a.png", 45, 689), img("b.png", 300, 100)])  # impl delta 12
+    small = reload_state([img("a.png", 46, 690), img("b.png", 300, 100)])  # delta 11
+    large = reload_state([img("a.png", 46, 675), img("b.png", 300, 100)])  # larger
+    ambiguous = reload_state([img("a.png", 46, 690)])
+    frame = patched((60, 60, 80, 80))
+    qa.apply_independent_calibration_samples(row, [(frame, small), (frame, large)], slice_threshold=0.03,
+                                             ssim_threshold=0.90)
+    geometry = row["independentCalibration"]["geometry"]
+    assert geometry["reloadDelta"] > 11 and row["status"] == "noise-bound"
+    row2 = geo_row(tmp_path / "x", [img("a.png", 45, 689), img("b.png", 300, 100)])
+    qa.apply_independent_calibration_samples(row2, [(frame, small), (frame, ambiguous)], slice_threshold=0.03,
+                                             ssim_threshold=0.90)
+    assert row2["independentCalibration"]["geometry"]["measurable"] is False
+    assert "status" not in row2
+
+
+def test_k3_reloads_three_times_and_records_samples(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("UI_CLONE_QA_RELOAD_SAMPLES", "3")
+    calls = stub_browser(monkeypatch, patched((60, 60, 80, 80)))
+    rows = [failing_row(tmp_path / "a", patched((0, 0, 20, 20)), offset=0),
+            failing_row(tmp_path / "b", patched((0, 0, 20, 20)), offset=900)]
+    stats: dict[str, Any] = {}
+    graded = qa.run_independent_calibration(
+        "ref", rows, width=1440, slice_dir=tmp_path, ref_root=tmp_path, gpu_selectors=[],
+        hidden=False, intro_settle_ms=None, slice_threshold=0.03, ssim_threshold=0.90, stats=stats)
+    assert graded == 2 and calls == {"reload": 3, "shots": 6}
+    assert stats == {"reloads": 3, "requested": 3, "rows": 2}
+    assert rows[0]["independentCalibration"]["samples"]["count"] == 3
+
+
+def test_one_failed_sample_grades_from_the_rest_and_records_shortfall(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("UI_CLONE_QA_RELOAD_SAMPLES", "3")
+    stub_browser(monkeypatch, patched((60, 60, 80, 80)))
+    seen = {"n": 0}
+
+    def shot(_session: str, path: Path) -> tuple[bool, dict[str, Any], dict[str, Any]]:
+        seen["n"] += 1
+        if seen["n"] == 2:
+            return False, {}, {}
+        patched((60, 60, 80, 80)).save(path)
+        return True, {"ok": True}, {}
+
+    monkeypatch.setattr(qa, "_image_observed_screenshot", shot)
+    row = failing_row(tmp_path, patched((0, 0, 20, 20)))
+    assert run_cal(tmp_path, [row]) == 1
+    samples = row["independentCalibration"]["samples"]
+    assert (samples["count"], samples["requested"], samples["shortfall"]) == (2, 3, 1)
+
+
+def test_all_samples_failing_fabricates_no_grade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("UI_CLONE_QA_RELOAD_SAMPLES", "3")
+    stub_browser(monkeypatch, patched((60, 60, 80, 80)))
+    monkeypatch.setattr(qa, "_image_observed_screenshot", lambda *_a: (False, {}, {}))
+    row = failing_row(tmp_path, patched((0, 0, 20, 20)))
+    assert run_cal(tmp_path, [row]) == 0
+    assert "status" not in row
+    assert row["independentCalibration"]["samples"]["shortfall"] == 3
+
+
+def test_markdown_reports_reload_count(tmp_path: Path) -> None:
+    row = failing_row(tmp_path, patched((0, 0, 20, 20)))
+    grade_samples(row, [patched((60, 60, 80, 80))] * 2, requested=2)
+    wr = {**width_report([row]), "independentReloads": {"reloads": 2, "requested": 2, "rows": 1}}
+    report = qa.build_report("c", "r", "i", {"1440": wr}, [], {"pass": True, "checks": []})
+    assert "independent reloads: 2 of 2 requested" in qa.build_markdown(report)

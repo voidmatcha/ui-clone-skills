@@ -22,9 +22,11 @@ settling, and six widths (1440/768/390 fully; 1024/1280/1600 for height/DOM):
    otherwise palette parity is inconclusive.
 3. **Slices, two layers** — compare matching viewport offsets: strict DOM
    (canvases hidden, AE/SSIM) and loose rendered canvas (SSIM/palette).
-   Bounded ref-vs-ref calibration separates noisy or unstable references. A
-   failing row within independent-reload reference noise is `noise-bound`: not
-   pass, not acceptance evidence.
+   Bounded ref-vs-ref calibration separates noisy references. A failing row
+   within the worst of K independent reloads (default 3) is `noise-bound`: not
+   pass, not acceptance evidence. Margins are provisional (one site). Re-measure
+   any grading change on a real captured run before commit, recording
+   before/after counts and rows run; synthetic tests alone are not enough.
    Unreachable/repeated slices are `UNMEASURABLE`. If recorded content sections
    exceed the reachable driver range, retain top-slice metrics but mark whole-page
    coverage `UNMEASURABLE`; check lower states with source-observed input.
@@ -55,16 +57,14 @@ Select `skills/visual-debug/scripts/` checks by reference behavior.
 Record `APPLICABLE` with results, evidenced `NOT_APPLICABLE`, or `UNMEASURABLE`
 in `ROUTING.md`. If absence, media phase, or raw IO/WAAPI signals are ambiguous,
 read [media-phase.md](media-phase.md) before skipping or attributing checks.
-Resampling cannot certify native timing; unsupported capture cadence remains
-unmeasurable, with raw recordings retained.
+Resampling cannot certify native timing; unsupported cadence stays unmeasurable.
 
 Reconcile `ROUTING.md` interactions with fresh checks. Missing applicable
 results or behavior remain incomplete even when the repair queue is empty.
 For gated or virtual-scroll pages, verify post-unlock states with the input
 that reaches them; use [stateful experiences](stateful-experience.md) when
 recon found substantial gated states. Zero physical scroll range makes the
-settled-position pre-filter inapplicable, not wheel/pointer-driven progress
-verified. Name the sampled state for each pass.
+settled-position pre-filter inapplicable. Name the sampled state for each pass.
 
 | Found in recon | Check |
 | --- | --- |
@@ -77,15 +77,14 @@ verified. Name the sampled state for each pass.
 
 When `transition-spec.json` declares observed controls, use
 `MAX_CLICK_TARGETS=0` or `MAX_HOVER_TARGETS=0` for the corresponding check:
-declarations still run without speculative discovery. Check other controls
-separately only when recon shows they apply.
+declarations still run without speculative discovery.
 
 A failed or missing hover-discovery artifact is `UNMEASURABLE`, not proof of no hover. Scroll mode
 compares settled positions and pin/sticky intervals; splash uses timed video.
 Zero verified observed/declared hover targets are `INCOMPLETE`; validated
 discovery plus a no-hover sweep supports `NOT_APPLICABLE`. Splash distribution
-similarity cannot certify failed temporal SSIM; report `UNMEASURABLE`.
-If splash timing or masking is ambiguous, follow [media-phase.md](media-phase.md).
+similarity cannot certify failed temporal SSIM (`UNMEASURABLE`).
+For ambiguous splash timing or masking, see [media-phase.md](media-phase.md).
 For observed scroll motion absent from `motion.json`, set
 `UI_CLONE_OBSERVED_SCROLL=1`. Missing/malformed `motion.json` is `INCOMPLETE`.
 
@@ -132,11 +131,9 @@ For every failing row, decide before editing:
 - **Checker or measurement wrong** — e.g. a capture taken under an overlay:
   report it with a reproducer instead of changing the clone to satisfy it.
 
-Fix the source, then rerun only the affected check. Unchanged retries add no
-evidence. Keep raw logs on disk; inspect verdicts and selected failing rows,
-not every frame. Run full QA at the end. If two attempts leave a failure unexplained, follow
+Fix the source, then rerun only the affected check; unchanged retries add no
+evidence. Keep raw logs on disk; inspect verdicts and failing rows. Run full QA at the end. If two attempts leave a failure unexplained, follow
 [visual-debug](../visual-debug/SKILL.md).
-When a resource limit interrupts verification, retain the partial attempt and
-report the last completed phase, remaining checks as `NOTRUN` or `UNMEASURABLE`,
-and the next focused command. Do not treat interrupted motion as a pass or
+When a resource limit interrupts verification, retain the partial attempt; report
+the last completed phase, remaining checks as `NOTRUN` or `UNMEASURABLE`, and the next command. Do not treat interrupted motion as a pass or
 discard existing captures to make a retry fit.

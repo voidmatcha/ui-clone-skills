@@ -42,9 +42,13 @@ scroll driver. A sweep that cannot reach its requested offset fails as
 unmeasurable rather than saving repeated first-viewport images.
 Fast QA calibrates each slice against a second same-session reference frame,
 which cannot see per-load randomness or time-based animation. A failing row
-that calibration left unwidened triggers one reference reload per width; if the
-clone differs no more than the reload does (diff within 0.005, SSIM within 0.01)
-the row is `noise-bound`: not pass, not fail. The report carries
+that calibration left unwidened triggers K reference reloads per width (default 3,
+`UI_CLONE_QA_RELOAD_SAMPLES`, minimum 1); if the clone differs no more than the
+worst sample does (diff within 0.005, SSIM within 0.01) the row is `noise-bound`:
+not pass, not fail. Every sample must be measurable; a failed capture is skipped
+and recorded in `independentCalibration.samples` (count, requested, shortfall,
+per-sample diff/ssim/geometry), and no sample means no grade. The report lists
+`independentReloads` per width. The report carries
 `verdict: NOISE-BOUND`, `noiseBound`, `acceptanceEligible: false`, a repair-plan
 issue, a stderr line, and exit 1. Reference-variant sites and worse-than-noise rows keep
 FAIL. `selfCalibration.source` and `independentCalibration.source` record the
@@ -53,9 +57,8 @@ A row whose only image-phase problem is `paired visible image state differs`
 with equal asset-name order, kind, opacity and near-equal transform (bounds
 alone differ) is also eligible; any other unverified reason stays ineligible.
 The reload's visible image state is captured too. Such a row is `noise-bound`
-only if the pixel criteria hold, the reload's image geometry moves at least 2 px
-from the first reference frame, and the clone's max bounds delta is within the
-reload's plus 2 px; both deltas are recorded in
+only if the pixel criteria hold, the largest reload image geometry delta is at least 2 px
+and the clone's max bounds delta is within it plus 2 px; both deltas are recorded in
 `independentCalibration.geometry`. Ambiguous pairing keeps FAIL. The repair plan
 lists checker-limit issues last and aims `diagnosisCommand` at a non-noise row.
 Open only the needed overlay's raw markup when rebuilding transient UI.
