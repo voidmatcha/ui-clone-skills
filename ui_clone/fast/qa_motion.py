@@ -97,13 +97,20 @@ def _extract_numbers(value: str) -> list[float]:
     return [float(match) for match in re.findall(r"-?\d+(?:\.\d+)?", value or "")]
 
 
-def _values_equivalent(ref_value: str, impl_value: str, prop: str, tol: float) -> bool:
+def values_equivalent(ref_value: str, impl_value: str, prop: str, tol: float) -> bool:
     """Exact match for most CSS properties; numeric-tolerant for the two
     properties keyframes almost always vary continuously (transform/opacity),
     where a clone re-authoring the same easing in slightly different units
     should not read as a content diff."""
     if ref_value == impl_value:
         return True
+    if prop == "stroke-dashoffset":
+        # SVG user units and px serialize differently but denote the same
+        # length here. Percentages, calc(), and other units need context.
+        number = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:px)?"
+        ref_length = re.fullmatch(number, ref_value.strip())
+        impl_length = re.fullmatch(number, impl_value.strip())
+        return bool(ref_length and impl_length and float(ref_length[1]) == float(impl_length[1]))
     if prop not in ("transform", "opacity"):
         return False
     ref_nums = _extract_numbers(ref_value)
@@ -145,7 +152,7 @@ def keyframe_step_diffs(
         for prop in sorted((set(ref_step) | set(impl_step)) - {"stop"}):
             ref_value = str(ref_step.get(prop, ""))
             impl_value = str(impl_step.get(prop, ""))
-            if not _values_equivalent(ref_value, impl_value, prop, tol):
+            if not values_equivalent(ref_value, impl_value, prop, tol):
                 diffs.append({"stop": stop, "prop": prop, "ref": ref_value, "impl": impl_value})
     return diffs
 
@@ -274,78 +281,51 @@ def _reveal_failure_category(reason: str) -> str:
 def match_reveal_by_text(
     ref_candidates: list[dict[str, Any]], impl_candidates: list[dict[str, Any]]
 ) -> dict[int, int]:
-    """Match ref reveal candidates to impl elements by normalized text — a
-    clone rarely keeps the original's selectors, so text is the stable join
-    key. Exact match only (loose fuzzy matching on short repeated labels like
-    "Learn more" produces wrong pairs more often than it finds right ones).
+    """Join exact text within semantic sections, refusing ambiguous pairs.
 
-    Within a shared text, matched by NEAREST BOUNDING-BOX SIZE (impl
-    candidates currently in a hidden-at-load state break a near-tie in the
-    ref candidate's favor), greedily consuming the closest still-unused impl
-    candidate for each ref candidate (processed in DOM order).
+    Section identity takes precedence over geometry. Size and reveal state
+    disambiguate wrapper/child duplicates only inside compatible sections.
+    DOM order is not evidence that repeated labels denote the same content.
+    """
 
-    Size alone is not always enough: a wrapper DIV and its only child (e.g. a
-    hidden section wrapper around a heading+paragraph pair) commonly share
-    BOTH the exact same text AND the exact same rendered size, and impl's
-    broader (not hidden-filtered) candidate scan collects both. A paragraph's
-    hidden wrapper can tie in size with an always-visible ancestor container
-    (1110x190) also carrying the same concatenated text; picking whichever
-    came first in DOM order landed on the always-visible ancestor and read as
-    "impl already shows it at load" — not a real defect. Preferring the
-    candidate that is ALSO hidden-at-this-moment resolves that tie correctly,
-    while still allowing a genuinely dead impl (nothing hidden at all for
-    this text) to fall through to a same-size candidate and be reported.
+    def compatible(ref: dict[str, Any], impl: dict[str, Any]) -> bool:
+        for field in ("sectionKey", "sectionHeading"):
+            left, right = normalize_text(ref.get(field)), normalize_text(impl.get(field))
+            if left and right:
+                return left == right
+        return not any(ref.get(field) or impl.get(field) for field in ("sectionKey", "sectionHeading"))
 
-    A short, generic label separately collides with an unrelated element
-    after normalization: a section heading
-    (normalized text "speaker a", 944x52) and a completely unrelated
-    tab-filter button/list item also labeled "Speaker" a few hundred px away
-    (116x37 / 88x25) both normalize to the same text. Plain ordinal pairing
-    (Nth ref occurrence -> Nth impl occurrence) picked the decoy tab button
-    first because it comes earlier in DOM order than the true duplicate
-    heading pair. Matching by closest size instead of DOM position correctly
-    prefers a same-size duplicate counterpart over a same-text, wrong-size
-    decoy. Candidates without size info (e.g. in tests) all compare equal
-    (distance 0 to everything), which reduces to plain ordinal-by-DOM-order
-    behavior."""
-    impl_by_text: dict[str, list[dict[str, Any]]] = {}
-    for candidate in impl_candidates:
-        text = normalize_text(candidate.get("text"))
-        if text:
-            impl_by_text.setdefault(text, []).append(candidate)
+    def score(ref: dict[str, Any], impl: dict[str, Any]) -> tuple[float, int, int]:
+        hidden = _is_hidden_style(impl.get("opacity"), impl.get("transform"))
+        return (
+            _size_distance(_candidate_size(ref), _candidate_size(impl)),
+            0 if hidden or impl.get("opacity") is None else 1,
+            int(ref.get("ariaHidden") != impl.get("ariaHidden")),
+        )
 
-    ref_by_text: dict[str, list[dict[str, Any]]] = {}
-    for candidate in ref_candidates:
-        text = normalize_text(candidate.get("text"))
-        if text:
-            ref_by_text.setdefault(text, []).append(candidate)
+    choices: dict[int, tuple[int, tuple[float, int, int]]] = {}
+    for ref in ref_candidates:
+        text = normalize_text(ref.get("text"))
+        pool = [
+            impl
+            for impl in impl_candidates
+            if text and normalize_text(impl.get("text")) == text and compatible(ref, impl)
+        ]
+        if not pool:
+            continue
+        best_score = min(score(ref, impl) for impl in pool)
+        best = [impl for impl in pool if score(ref, impl) == best_score]
+        if len(best) == 1:
+            choices[int(ref["idx"])] = (int(best[0]["idx"]), best_score)
 
     matches: dict[int, int] = {}
-    for text, ref_group in ref_by_text.items():
-        pool = list(impl_by_text.get(text, []))
-        for ref_candidate in sorted(ref_group, key=lambda c: int(c.get("idx", 0))):
-            if not pool:
-                break
-            ref_size = _candidate_size(ref_candidate)
-
-            def _score(i: int) -> tuple[float, int, int]:
-                candidate = pool[i]
-                hidden = _is_hidden_style(candidate.get("opacity"), candidate.get("transform"))
-                # A same-size-tier ancestor/descendant duplicate is only
-                # disambiguated by hidden state; a small fixed penalty (well
-                # below any real cross-element size gap) breaks that tie
-                # without overriding a genuinely closer size match elsewhere.
-                penalty = 0 if hidden or candidate.get("opacity") is None else 1
-                # aria-hidden is visual content too (decorative SVG/text often
-                # animates), so never discard it. Use the attribute only as a
-                # final duplicate tie-breaker after geometry and reveal state.
-                aria_penalty = int(
-                    ref_candidate.get("ariaHidden") != candidate.get("ariaHidden")
-                )
-                return _size_distance(ref_size, _candidate_size(candidate)), penalty, aria_penalty
-
-            best = min(range(len(pool)), key=_score)
-            matches[int(ref_candidate["idx"])] = int(pool.pop(best)["idx"])
+    for ref_idx, (impl_idx, best_score) in choices.items():
+        competitors = [(idx, value[1]) for idx, value in choices.items() if value[0] == impl_idx]
+        winners = [
+            idx for idx, value in competitors if value == min(value for _, value in competitors)
+        ]
+        if winners == [ref_idx]:
+            matches[ref_idx] = impl_idx
     return matches
 
 
@@ -386,10 +366,27 @@ def reveal_verdict(
 _REVEAL_CANDIDATE_SKIP_TAGS = "'SCRIPT','STYLE','META','LINK','HEAD','TITLE','NOSCRIPT','HTML','BODY'"
 
 
+_SECTION_IDENTITY_JS = (
+    " const sectionOf = (el) => { let section = el.closest('section,[role=region]');"
+    "  if (!section) { let node = el; while (node && node.parentElement) {"
+    "   if (node.parentElement.matches('main,[role=main]')) { section = node; break; }"
+    "   node = node.parentElement; } }"
+    "  if (!section) return {sectionKey: '', sectionHeading: ''};"
+    "  const classes = Array.from(section.classList).filter(c => /^section[_-]/.test(c)).sort();"
+    "  const heading = section.matches('h1,h2,h3') ? section : section.querySelector('h1,h2,h3');"
+    "  return {sectionKey: section.id || classes.join(' '),"
+    "   sectionHeading: heading ? (heading.textContent || '').trim().slice(0,160).toLowerCase() : ''}; };"
+)
+
+
 def _reveal_candidates_js(io_selectors: list[str], max_n: int = MAX_REVEAL_CANDIDATES) -> str:
     io_json = json.dumps(io_selectors[:40])
     return (
-        "(() => { const MAX = " + str(max_n) + "; const SKIP = new Set([" + _REVEAL_CANDIDATE_SKIP_TAGS + "]);"
+        "(() => { const MAX = "
+        + str(max_n)
+        + "; const SKIP = new Set(["
+        + _REVEAL_CANDIDATE_SKIP_TAGS
+        + "]);"
         " const out = []; const seen = new Set(); const textCounts = new Map(); let n = 0;"
         " const pathOf = (el) => { const parts = []; let node = el;"
         "  while (node && node.nodeType === 1) { let nth = 1;"
@@ -397,17 +394,23 @@ def _reveal_candidates_js(io_selectors: list[str], max_n: int = MAX_REVEAL_CANDI
         "    if (sib.tagName === node.tagName) nth++;"
         "   parts.push(node.tagName.toLowerCase() + ':nth-of-type(' + nth + ')'); node = node.parentElement; }"
         "  return parts.reverse().join('>'); };"
-        " const consider = (el) => { if (n >= MAX || seen.has(el)) return; seen.add(el);"
+        + _SECTION_IDENTITY_JS
+        + " const consider = (el) => { if (n >= MAX || seen.has(el)) return; seen.add(el);"
         "  if (SKIP.has(el.tagName)) return; const cs = getComputedStyle(el);"
         "  if (cs.display === 'none' || cs.visibility === 'hidden') return;"
         "  const r = el.getBoundingClientRect(); if (r.width < 4 || r.height < 4) return;"
         "  const opacity = parseFloat(cs.opacity); const transform = cs.transform;"
+        "  const plugins = (el.getAttribute('data-plugin') || '').split(/\\s+/);"
+        "  const parallaxOnly = plugins.includes('parallax') && !plugins.includes('reveal')"
+        "   && !plugins.includes('appear') && !el.hasAttribute('data-reveal');"
         "  const identity = !transform || transform === 'none' || transform === 'matrix(1, 0, 0, 1, 0, 0)';"
-        "  const hidden = opacity <= " + str(HIDDEN_OPACITY_THRESHOLD) + " || !identity; if (!hidden) return;"
-        "  const text = (el.innerText || '').trim().slice(0, 80).toLowerCase();"
+        "  const hidden = opacity <= "
+        + str(HIDDEN_OPACITY_THRESHOLD)
+        + " || !identity; if (!hidden) return;"
+        "  const text = (el.innerText || '').trim().slice(0, 80).toLowerCase(); if (!text) return;"
         "  const textOccurrence = textCounts.get(text) || 0; textCounts.set(text, textOccurrence + 1);"
         "  el.setAttribute('data-ui-clone-reveal-probe', String(n));"
-        "  out.push({ idx: n, text, textOccurrence, signature: pathOf(el), ariaHidden: el.getAttribute('aria-hidden'),"
+        "  out.push({ idx: n, text, textOccurrence, parallaxOnly, ...sectionOf(el), signature: pathOf(el), ariaHidden: el.getAttribute('aria-hidden'),"
         "    x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY),"
         "    opacity, transform, w: Math.round(r.width), h: Math.round(r.height) }); n++; };"
         " const ioSelectors = " + io_json + ";"
@@ -430,7 +433,8 @@ _REVEAL_CLEANUP_JS = (
 )
 
 _TEXT_CANDIDATES_JS = (
-    "(() => { const MAX = " + str(MAX_TEXT_CANDIDATES)
+    "(() => { const MAX = "
+    + str(MAX_TEXT_CANDIDATES)
     + "; const out = []; const textCounts = new Map(); let n = 0;"
     " const pathOf = (el) => { const parts = []; let node = el;"
     "  while (node && node.nodeType === 1) { let nth = 1;"
@@ -438,7 +442,8 @@ _TEXT_CANDIDATES_JS = (
     "    if (sib.tagName === node.tagName) nth++;"
     "   parts.push(node.tagName.toLowerCase() + ':nth-of-type(' + nth + ')'); node = node.parentElement; }"
     "  return parts.reverse().join('>'); };"
-    " for (const el of document.querySelectorAll('a,button,h1,h2,h3,h4,p,li,span,div,img')) {"
+    + _SECTION_IDENTITY_JS
+    + " for (const el of document.querySelectorAll('a,button,h1,h2,h3,h4,p,li,span,div,img')) {"
     "  if (n >= MAX) break;"
     "  const cs = getComputedStyle(el);"
     "  if (cs.display === 'none' || cs.visibility === 'hidden') continue;"
@@ -446,7 +451,7 @@ _TEXT_CANDIDATES_JS = (
     "  const text = (el.innerText || '').trim().slice(0, 80).toLowerCase(); if (!text) continue;"
     "  const textOccurrence = textCounts.get(text) || 0; textCounts.set(text, textOccurrence + 1);"
     "  el.setAttribute('data-ui-clone-reveal-impl', String(n));"
-    "  out.push({ idx: n, text, textOccurrence, signature: pathOf(el), ariaHidden: el.getAttribute('aria-hidden'),"
+    "  out.push({ idx: n, text, textOccurrence, ...sectionOf(el), signature: pathOf(el), ariaHidden: el.getAttribute('aria-hidden'),"
     "    x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY),"
     "    w: Math.round(r.width), h: Math.round(r.height),"
     "    opacity: parseFloat(cs.opacity), transform: cs.transform }); n++; }"
@@ -527,23 +532,37 @@ def _reveal_trigger_pass(
     ref_session: str, impl_session: str, motion: dict[str, Any] | None, qa: Any
 ) -> dict[str, Any]:
     """One full collect -> match -> scroll-sweep -> verdict pass. Returns
-    ``{"checked", "matched", "failures", "note"}``; ``note`` is set only for
+    ``{"checked", "matched", "failures", "outcomes", "note"}``; outcomes
+    retain every matched pair, including skipped or missing samples. ``note`` is set only for
     an early exit (no candidates / no matches) where there was nothing to
     verify. Kept separate from ``_run_reveal_trigger`` so a second,
     post-reload pass can be run to confirm a failure before it is reported
     (see that function's docstring)."""
     io_selectors = _io_selectors_from_motion(motion)
     qa._scroll_to(ref_session, 0)
-    ref_candidates = qa._unwrap_eval_json(qa._eval_text(ref_session, _reveal_candidates_js(io_selectors)))
+    ref_candidates = qa._unwrap_eval_json(
+        qa._eval_text(ref_session, _reveal_candidates_js(io_selectors))
+    )
     if not isinstance(ref_candidates, list) or not ref_candidates:
         qa._eval_text(ref_session, _REVEAL_CLEANUP_JS)
-        return {"checked": 0, "matched": 0, "failures": [], "note": "no hidden-at-load candidates found on ref"}
+        return {
+            "checked": 0,
+            "matched": 0,
+            "failures": [],
+            "outcomes": [],
+            "note": "no hidden-at-load candidates found on ref",
+        }
 
     qa._scroll_to(impl_session, 0)
     impl_candidates = qa._unwrap_eval_json(qa._eval_text(impl_session, _TEXT_CANDIDATES_JS))
     if not isinstance(impl_candidates, list):
         impl_candidates = []
     matches = match_reveal_by_text(ref_candidates, impl_candidates)
+    unresolved = [
+        {"text": candidate.get("text", ""), "reason": "no unambiguous semantic/text counterpart"}
+        for candidate in ref_candidates
+        if int(candidate["idx"]) not in matches
+    ]
     if not matches:
         qa._eval_text(ref_session, _REVEAL_CLEANUP_JS)
         qa._eval_text(impl_session, _TEXT_CLEANUP_JS)
@@ -551,7 +570,9 @@ def _reveal_trigger_pass(
             "checked": 0,
             "matched": 0,
             "failures": [],
-            "note": f"{len(ref_candidates)} ref reveal candidate(s) found, none matched to an impl element by text",
+            "outcomes": [],
+            "note": f"{len(ref_candidates)} ref reveal candidate(s) found, none matched unambiguously",
+            "unresolved": unresolved,
         }
 
     ref_h = qa._doc_height(ref_session)
@@ -575,36 +596,51 @@ def _reveal_trigger_pass(
 
     checked = 0
     failures: list[dict[str, Any]] = []
+    outcomes: list[dict[str, Any]] = []
     for ref_idx, impl_idx in matches.items():
+        ref_candidate: dict[str, Any] = next(
+            (c for c in ref_candidates if int(c.get("idx", -1)) == ref_idx), {}
+        )
+        impl_candidate: dict[str, Any] = next(
+            (c for c in impl_candidates if int(c.get("idx", -1)) == impl_idx), {}
+        )
+        identity = (
+            f"ref:{_candidate_identity(ref_candidate, ref_candidates)}"
+            f"|impl:{_candidate_identity(impl_candidate, impl_candidates)}"
+        )
         ref_seq = ref_samples.get(str(ref_idx))
         impl_seq = impl_samples.get(str(impl_idx))
-        if not ref_seq or not impl_seq:
+        if ref_candidate.get("parallaxOnly"):
+            status, reason = "routed", "parallax-only motion requires scroll-motion comparison"
+        elif not ref_seq or not impl_seq:
+            status, reason = "missing", "missing reveal state samples"
+        else:
+            status, reason = reveal_verdict(ref_seq, impl_seq)
+        outcome = {
+            "text": ref_candidate.get("text", ""),
+            "reason": reason,
+            "candidateId": identity,
+            "status": status,
+        }
+        outcomes.append(outcome)
+        if status in ("missing", "routed"):
+            unresolved.append(dict(outcome))
             continue
-        status, reason = reveal_verdict(ref_seq, impl_seq)
         if status == "skip":
             continue
         checked += 1
         if status == "fail":
-            ref_candidate: dict[str, Any] = next(
-                (c for c in ref_candidates if int(c.get("idx", -1)) == ref_idx), {}
-            )
-            impl_candidate: dict[str, Any] = next(
-                (c for c in impl_candidates if int(c.get("idx", -1)) == impl_idx), {}
-            )
-            identity = (
-                f"ref:{_candidate_identity(ref_candidate, ref_candidates)}"
-                f"|impl:{_candidate_identity(impl_candidate, impl_candidates)}"
-            )
-            failures.append(
-                {
-                    "text": ref_candidate.get("text", ""),
-                    "reason": reason,
-                    "category": _reveal_failure_category(reason),
-                    "candidateId": identity,
-                }
-            )
+            outcome["category"] = _reveal_failure_category(reason)
+            failures.append({key: value for key, value in outcome.items() if key != "status"})
 
-    return {"checked": checked, "matched": len(matches), "failures": failures, "note": None}
+    return {
+        "checked": checked,
+        "matched": len(matches),
+        "failures": failures,
+        "outcomes": outcomes,
+        "note": None,
+        "unresolved": unresolved,
+    }
 
 
 def _run_reveal_trigger(
@@ -614,6 +650,8 @@ def _run_reveal_trigger(
     both sessions, let them resettle (~5s), and run a second, independent
     pass. A pair is only reported as a real failure when the same stable
     ref/impl candidate identity fails in the same category on BOTH passes.
+    Dismissing an initial failure requires an explicit pass for that same pair;
+    absent, skipped, or differently failing confirmation evidence is unresolved.
 
     This exists because the check is sampled against wall-clock timing: an
     element that is in the initial viewport and reveals shortly after load
@@ -628,6 +666,16 @@ def _run_reveal_trigger(
     reliable without giving up on catching a real static-at-load regression.
     """
     first = _reveal_trigger_pass(ref_session, impl_session, motion, qa)
+    if first.get("unresolved") and not first["failures"]:
+        return {
+            "name": "reveal-trigger",
+            "pass": False,
+            "status": "unmeasurable",
+            "detail": f"{len(first['unresolved'])} reveal candidate(s) lack unambiguous comparison evidence",
+            "checked": first["checked"],
+            "failures": [],
+            "unresolved": first["unresolved"],
+        }
     if first["note"] is not None:
         return {"name": "reveal-trigger", "pass": True, "detail": first["note"]}
     if not first["failures"]:
@@ -656,6 +704,46 @@ def _run_reveal_trigger(
     ]
 
     checked = first["checked"]
+    unresolved = list(first.get("unresolved", []))
+    for entry in second.get("unresolved", []):
+        if entry not in unresolved:
+            unresolved.append(entry)
+    second_outcomes = {
+        outcome["candidateId"]: outcome for outcome in second.get("outcomes", [])
+    }
+    for failure in first["failures"]:
+        if (failure["candidateId"], failure["category"]) in second_failure_keys:
+            continue
+        outcome = second_outcomes.get(failure["candidateId"])
+        if second["note"] is None and outcome and outcome["status"] == "pass":
+            continue
+        if outcome and outcome["status"] == "fail":
+            reason = "confirmation pair failed in a different category without explicit recovery"
+        elif outcome:
+            reason = f"confirmation pair lacks comparable samples ({outcome['status']})"
+        else:
+            reason = "first failing pair absent from confirmation outcomes"
+        entry = {
+            "text": failure.get("text", ""),
+            "candidateId": failure["candidateId"],
+            "reason": reason,
+        }
+        if not any(item.get("candidateId") == failure["candidateId"] for item in unresolved):
+            unresolved.append(entry)
+    if unresolved:
+        return {
+            "name": "reveal-trigger",
+            "pass": False,
+            "status": "unmeasurable",
+            "detail": (
+                f"{len(confirmed)}/{checked} matched reveal(s) failed on two independent passes; "
+                f"{len(unresolved)} reveal comparison(s) unresolved"
+            ),
+            "checked": checked,
+            "failures": confirmed,
+            "observedFailures": first["failures"],
+            "unresolved": unresolved,
+        }
     ok = not confirmed
     if ok:
         flaky = len(first["failures"])
@@ -666,7 +754,13 @@ def _run_reveal_trigger(
     else:
         examples = "; ".join(f"{f['text']!r}: {f['reason']}" for f in confirmed[:5])
         detail = f"{len(confirmed)}/{checked} matched reveal(s) failed on two independent passes: {examples}"
-    return {"name": "reveal-trigger", "pass": ok, "detail": detail, "checked": checked, "failures": confirmed}
+    return {
+        "name": "reveal-trigger",
+        "pass": ok,
+        "detail": detail,
+        "checked": checked,
+        "failures": confirmed,
+    }
 
 
 # --------------------------------------------------------------------------
@@ -720,8 +814,8 @@ def select_transition_targets(
 def transition_fires_result(entries: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate per-entry outcomes into the check row. An entry is one of:
     "unmatched" (selector not found on ref — nothing to check), "skip" (ref
-    itself showed no measurable delta — not this check's job to invent one),
-    "pass"/"fail" (ref fired; impl matched and did/did not)."""
+    itself showed no measurable delta), "pass"/"fail" (ref fired; impl
+    matched and did/did not, including a missing impl selector)."""
     checked = [e for e in entries if e.get("outcome") in ("pass", "fail")]
     failed = [e for e in checked if e.get("outcome") == "fail"]
     ok = not failed
@@ -788,7 +882,7 @@ def _run_transition_fires(
             continue
         impl_measurement = _measure_hover_delta(impl_session, selector, qa)
         if impl_measurement is None:
-            entry["outcome"] = "unmatched"
+            entry["outcome"] = "fail"
             entry["reason"] = "selector not found on impl"
             entries.append(entry)
             continue

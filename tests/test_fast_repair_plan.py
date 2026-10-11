@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from ui_clone.fast import repair_plan
 
 
@@ -12,6 +14,46 @@ def _write(path: Path, value: object) -> None:
         path.write_text(value, encoding="utf-8")
     else:
         path.write_text(json.dumps(value), encoding="utf-8")
+
+
+@pytest.mark.parametrize("width_pass,slices", [
+    (True, []),
+    (False, [{"pass": False, "offset": 0, "diffFraction": 0.4}]),
+    (False, [{"pass": False, "offset": 0, "selfCalibration": {"pass": False}}]),
+])
+@pytest.mark.parametrize("reason", [
+    "selector not found in implementation",
+    "ambiguous section correspondence",
+])
+def test_unmatched_sections_remain_routable_without_content_attribution(
+    tmp_path: Path, width_pass: bool, slices: list[dict[str, object]], reason: str,
+) -> None:
+    qa_path = tmp_path / "ref" / "demo" / "fast-qa.json"
+    original = {
+        "pass": width_pass, "health": {"pass": True, "checks": []}, "gpu": [],
+        "widths": {"1440": {
+            "pass": width_pass, "heightPass": True, "slices": slices,
+            "sections": [{"status": "missing", "selector": "div.section_safety.is-lenis-sticky",
+                          "slug": "safety", "reason": reason}],
+        }},
+    }
+    _write(qa_path, original)
+    plan = repair_plan.build_repair_plan(
+        "https://ref.test/", "http://impl.test/", "demo", "repair", ref_root=tmp_path / "ref",
+    )
+    gaps = [row for row in plan["issues"] if row["kind"] == "section-unmeasurable"]
+    assert len(gaps) == 1
+    gap = gaps[0]
+    assert gap["measurementStatus"] == "unmeasurable"
+    assert gap["selector"] == "div.section_safety.is-lenis-sticky"
+    assert gap["detail"].startswith(reason)
+    assert "establish section correspondence" in gap["detail"]
+    assert "VIEW_W=1440" in gap["diagnosisCommand"]
+    assert "tree-diff.sh repair-diag-section-1440 https://ref.test/ http://impl.test/" in gap["diagnosisCommand"]
+    assert "--widths 1440" in gap["rerunCommand"]
+    assert plan["queueEmpty"] is False
+    assert plan["needsFullVerification"] is True
+    assert json.loads(qa_path.read_text()) == original
 
 
 def test_plan_routes_static_click_and_trajectory_failures(tmp_path: Path) -> None:
@@ -99,6 +141,79 @@ def test_plan_separates_unstable_reference_from_stable_visual_failure(tmp_path: 
     assert plan["issues"][0]["measurementStatus"] == "unmeasurable"
     assert "diagnosisCommand" not in plan["issues"][0]
     assert plan["issues"][1]["diffPath"] == "choose.png"
+
+
+def test_raw_slice_pair_routes_readonly_diagnosis_before_browser(tmp_path: Path) -> None:
+    _write(tmp_path / "ref" / "demo" / "fast-qa.json", {
+        "pass": False, "health": {"pass": True, "checks": []},
+        "widths": {"1440": {"pass": False, "slices": [{
+            "pass": False, "offset": 900, "diffFraction": 0.4,
+            "refPath": "ref image.png", "implPath": "impl image.png", "diffPath": "diff.png",
+        }]}},
+        "gpu": [],
+    })
+    plan = repair_plan.build_repair_plan(
+        "https://ref.test/", "http://impl.test/", "demo", "repair", ref_root=tmp_path / "ref"
+    )
+    issue = plan["issues"][0]
+    assert issue["diagnosisCommand"] == "python -m ui_clone.fast.slice_diagnosis 'ref image.png' 'impl image.png'"
+    assert "auto-diagnose.sh" in issue["followupDiagnosisCommand"]
+    assert plan["needsFullVerification"] is True
+
+
+def test_video_phase_failure_keeps_pixel_failure_but_warns_against_layout_attribution(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path / "ref" / "demo" / "fast-qa.json", {
+        "pass": False, "health": {"pass": True, "checks": []}, "gpu": [],
+        "widths": {"1440": {"pass": False, "heightPass": True, "slices": [
+            {"pass": False, "offset": 14400, "diffFraction": 0.5109,
+             "selfCalibration": {"pass": True},
+             "mediaPhase": {"status": "visible-video-phase-unverified",
+                            "refBefore": {"videos": [{"currentTime": 1.21}]},
+                            "implBefore": {"videos": [{"currentTime": 4.57}]}},
+             "refPath": "ref.png", "implPath": "impl.png"},
+            {"pass": False, "offset": 23400, "diffFraction": 0.0506,
+             "selfCalibration": {"pass": True},
+             "mediaPhase": {"status": "visible-video-phase-unverified"}},
+        ]}},
+    })
+    plan = repair_plan.build_repair_plan(
+        "https://ref.test/", "http://impl.test/", "demo", "repair", ref_root=tmp_path / "ref",
+    )
+    assert plan["queueEmpty"] is False
+    issue = plan["issues"][0]
+    assert issue["kind"] == "static-width"
+    assert issue["attributionStatus"] == "video-phase-unverified"
+    assert issue["videoPhaseOffsets"] == [14400, 23400]
+    assert "compare matching video frames" in issue["detail"]
+
+
+def test_unresolved_reveal_is_routed_as_measurement_gap(tmp_path: Path) -> None:
+    _write(tmp_path / "ref" / "demo" / "fast-qa.json", {
+        "pass": False, "health": {"pass": True, "checks": []}, "gpu": [],
+        "widths": {"1440": {"pass": False, "slices": [], "checks": [{
+            "name": "reveal-trigger", "pass": False, "status": "unmeasurable", "detail": "ambiguous pair",
+        }]}},
+    })
+    plan = repair_plan.build_repair_plan(
+        "https://ref.test/", "http://impl.test/", "demo", "repair", ref_root=tmp_path / "ref"
+    )
+    row = next(issue for issue in plan["issues"] if issue["target"] == "reveal-trigger@1440")
+    assert row["kind"] == "check-unmeasurable"
+    assert row["measurementStatus"] == "unmeasurable"
+    assert "before attributing" in row["detail"]
+
+    payload = json.loads((tmp_path / "ref" / "demo" / "fast-qa.json").read_text())
+    payload["widths"]["1440"]["checks"][0]["failures"] = [{"text": "zinc", "reason": "never reveals"}]
+    _write(tmp_path / "ref" / "demo" / "fast-qa.json", payload)
+    mixed = repair_plan.build_repair_plan(
+        "https://ref.test/", "http://impl.test/", "demo", "repair", ref_root=tmp_path / "ref"
+    )
+    confirmed = next(issue for issue in mixed["issues"] if issue["target"] == "reveal-trigger-confirmed@1440")
+    assert confirmed["kind"] == "check"
+    assert confirmed["confirmedFailures"][0]["text"] == "zinc"
+    assert any(issue["kind"] == "check-unmeasurable" for issue in mixed["issues"])
 
 
 def test_plan_unstable_only_width_has_no_visual_diagnosis(tmp_path: Path) -> None:
@@ -448,3 +563,23 @@ def test_plan_routes_click_discovery_and_setup_failures(tmp_path: Path) -> None:
         assert "diffPath" not in issue
         assert "CLICK_TARGET_IDS=" not in issue["rerunCommand"]
         assert "click-state-compare.sh" in issue["rerunCommand"]
+
+
+def test_plan_labels_video_phase_unmeasurable_separately(tmp_path: Path) -> None:
+    ref = tmp_path / "ref" / "demo"
+    _write(ref / "fast-qa.json", {
+        "pass": False, "health": {"pass": True, "checks": []},
+        "widths": {"1440": {"pass": False, "heightPass": True, "checks": [], "slices": [
+            {"pass": False, "offset": 0, "status": "unmeasurable",
+             "reason": "looping-video missing on one side",
+             "videoPhaseSync": {"status": "unmeasurable", "reason": "looping-video missing on one side"}},
+        ]}}, "gpu": [],
+    })
+    plan = repair_plan.build_repair_plan(
+        "https://ref.test/", "http://impl.test/", "demo", "repair", ref_root=tmp_path / "ref"
+    )
+    kinds = [issue["kind"] for issue in plan["issues"]]
+    assert "video-phase-unmeasurable" in kinds
+    assert "static-reference-unmeasurable" not in kinds
+    issue = next(i for i in plan["issues"] if i["kind"] == "video-phase-unmeasurable")
+    assert "missing on one side" in issue["detail"]

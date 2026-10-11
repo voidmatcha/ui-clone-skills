@@ -343,6 +343,8 @@
     _hasSelector(el, 'img,picture,video,svg,canvas') &&
     _hasSelector(el, 'article,section,figure,figcaption,h1,h2,h3,h4,h5,h6,ol,ul,li,dl,dt,dd,table,thead,tbody,tr,th,td')
   );
+  let depthDroppedSubtrees = 0;
+  let maxDroppedDepth = 0;
   const extract = (el, depth = 0, insideSvg = false, structuredContext = false) => {
     const elIsSvg = insideSvg || isSvgNode(el);
     const cap = elIsSvg ? SVG_DEPTH_CAP : HTML_DEPTH_CAP;
@@ -373,6 +375,14 @@
       const depthLimit = inStructuredAllowance
         ? cap + STRUCTURED_DEPTH_CAP_BONUS
         : cap + DEPTH_CAP_BONUS;
+      if (depth > depthLimit &&
+          (keepsContent || SEMANTIC_STRUCTURE_TAGS.has(tagLc))) {
+        // Aggregate text on the surviving parent cannot restore clipped DOM,
+        // media, or painted structure. Report the loss without descending past
+        // the existing bound; intentionally empty transparent pruning is safe.
+        depthDroppedSubtrees += 1;
+        maxDroppedDepth = Math.max(maxDroppedDepth, depth);
+      }
       if (!keepsContent || depth > depthLimit) return null;
       structuredContext = inStructuredAllowance;
     }
@@ -613,5 +623,14 @@
     }
     return out;
   };
-  return JSON.stringify(extract(target), null, 2);
+  const tree = extract(target);
+  if (depthDroppedSubtrees) {
+    tree.childrenTruncated = true;
+    tree.depthTruncation = {
+      reason: 'depth-limit',
+      droppedSubtrees: depthDroppedSubtrees,
+      maxDepth: maxDroppedDepth,
+    };
+  }
+  return JSON.stringify(tree, null, 2);
 })()

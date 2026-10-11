@@ -58,7 +58,7 @@ elif command -v uv >/dev/null 2>&1; then
     [ "$QUIET" = "0" ] && echo "$TEST_OUT" | tail -10 >&2
   fi
 else
-  warn "uv not found — skipping tests"
+  err "uv not found — tests are required (install uv or explicitly set UI_CLONE_REVIEW_SKIP_TESTS=1)"
 fi
 
 # ── 2. Security gate ──

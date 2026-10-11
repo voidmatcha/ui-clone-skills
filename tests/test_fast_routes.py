@@ -109,6 +109,9 @@ class FakeBrowser:
         if url not in self.pages:
             raise recon.ReconError("open failed")
 
+    def reload(self) -> None:
+        self.open(self.url)
+
     def wait_ms(self, ms: int) -> None:
         pass
 
@@ -146,6 +149,22 @@ def test_run_routes_end_to_end_with_delay_and_summary() -> None:
     assert report["summary"].startswith("routes: 4 inventoried, 1 cloned-looking (match), 1 clone-fallback")
     assert report["summary"].endswith("(evidence only, not a pass)")
     assert report["counts"]["unmeasurable"] == 0
+
+
+def test_initial_open_precedes_viewport_and_reload() -> None:
+    class LaunchBrowser(FakeBrowser):
+        def open(self, url: str) -> None:
+            if not self.opened:
+                self.viewport = None
+            super().open(url)
+
+    ref_base, impl_base = fake_pair()
+    ref = LaunchBrowser(ref_base.pages, ref_base.links)
+    impl = LaunchBrowser(impl_base.pages)
+    routes.run_routes("https://aardvark.test/", "http://localhost:5173/", ref, impl, width=390, max_routes=0)
+    assert ref.viewport == impl.viewport == (390, routes.DEFAULT_HEIGHT)
+    assert ref.opened[:2] == ["https://aardvark.test/"] * 2
+    assert impl.opened[:2] == ["http://localhost:5173/"] * 2
 
 
 def test_cli_wiring_writes_reports_and_exits_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

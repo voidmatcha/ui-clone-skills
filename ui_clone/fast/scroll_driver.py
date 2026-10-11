@@ -142,35 +142,24 @@ def parse_driver(raw: object) -> dict[str, Any] | None:
     return None
 
 
-def _descriptor_identity(desc: object) -> tuple[str, str, str, str]:
-    d = desc if isinstance(desc, dict) else {}
-    tag, slot, ident = str(d.get("tag") or ""), str(d.get("dataSlot") or ""), str(d.get("id") or "")
-    # Class names are compared only when no data-slot or id identifies the element.
-    classes = "" if slot or ident else str(d.get("classes") or "")
-    return tag, slot, ident, classes
-
-
 def driver_mismatch(ref: dict[str, Any] | None, impl: dict[str, Any] | None) -> str | None:
     """Reason the two sides scroll different things, or None when comparable.
 
     Only fires when a side uses the dominant-scroller fallback, so pages that
     already measured under lenis, Locomotive, a root element, or the document
     keep today's behavior. A side that could not report a receipt is not judged.
+    Element names and selection paths are diagnostic only: rebuilt markup can
+    differ while preserving coordinates. QA checks heights and reached offsets.
     """
     if not ref or not impl:
         return None
     if ref.get("via") != "dominant" and impl.get("via") != "dominant":
         return None
-    if ref.get("driver") != impl.get("driver") or ref.get("via") != impl.get("via"):
+    if ref.get("driver") != impl.get("driver"):
         return (
             "reference and implementation scroll different drivers "
             f"(reference={_label(ref)}, implementation={_label(impl)}); "
             "scroll comparison would mix coordinate systems"
-        )
-    if _descriptor_identity(ref.get("descriptor")) != _descriptor_identity(impl.get("descriptor")):
-        return (
-            "reference and implementation scroll different inner elements "
-            f"(reference={_label(ref)}, implementation={_label(impl)})"
         )
     return None
 

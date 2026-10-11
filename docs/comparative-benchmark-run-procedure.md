@@ -59,9 +59,11 @@ for that work.
   bash "$UI_CLONE_ROOT/scripts/verify/benchmark-browser-guard.sh" after <run-prefix> --exclusive
   ```
 
-  `--exclusive` means no other `agent-browser` work may be running: the guard
-  can close all sessions and reap detached Chrome helpers that no longer have a
-  usable session registration. A guard failure invalidates the environment;
+  `--exclusive` confirms this replicate is the only batch using `<run-prefix>`.
+  The guard records the browser processes of sessions whose names start with
+  the prefix, closes only those sessions, and reaps only the recorded Chrome
+  PIDs (matched by their exact `--user-data-dir` token); other runs' sessions
+  and browsers are left alone. A guard failure invalidates the environment;
   stop before consuming another replicate. Do not retry the operation inside
   the run or switch browser platforms, because either changes the measured
   intervention and execution conditions. The routine before/after guard is

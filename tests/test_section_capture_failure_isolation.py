@@ -24,6 +24,7 @@ def _run(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     failing: set[tuple[str, str]],
+    *, crop_failing: bool = False,
 ) -> tuple[int, list[tuple[str, str]]]:
     section_dir = tmp_path / "sections"
     for side in ("ref", "impl"):
@@ -42,7 +43,11 @@ def _run(
         lambda *_a: '{"quiescent":true,"rounds":0,"runningAnimations":0}',
     )
     monkeypatch.setattr(capture, "_resolve_live_section_rect", lambda *_a: None)
-    monkeypatch.setattr(capture, "_run_crop", lambda *_a: None)
+    def crop(path: Path, *_args: object) -> None:
+        if crop_failing and path.stem == "story" and path.parent.name == "ref":
+            raise RuntimeError("section crop failed: exit=1")
+
+    monkeypatch.setattr(capture, "_run_crop", crop)
     monkeypatch.setattr(capture, "crop_unique_colors", lambda *_a: 100)
     monkeypatch.setattr(capture, "_crop_is_blank", lambda *_a: False)
     monkeypatch.setattr(capture.time, "sleep", lambda *_a: None)
@@ -169,3 +174,15 @@ def test_clean_run_rewrites_empty_failure_sidecar(
 
     assert rc == 0
     assert json.loads((section_dir / "capture-failures.json").read_text()) == {}
+
+
+def test_crop_failure_is_recorded_and_invalid_image_removed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    rc, shots = _run(monkeypatch, tmp_path, failing=set(), crop_failing=True)
+    assert rc == 0
+    failures = json.loads((tmp_path / "sections/capture-failures.json").read_text())
+    assert failures["story"]["ref"] == "section crop failed: exit=1"
+    assert not (tmp_path / "sections/ref/story.png").exists()
+    assert ("impl", "story") not in shots
+    assert ("impl", "footer") in shots

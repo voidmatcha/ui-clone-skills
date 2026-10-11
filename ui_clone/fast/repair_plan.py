@@ -76,20 +76,46 @@ def _failed_width_rows(
             continue
         name = str(check.get("name") or "unknown")
         issue: dict[str, Any] = {
-            "kind": "check",
+            "kind": "check-unmeasurable" if check.get("status") == "unmeasurable" else "check",
             "target": f"{name}@{width}",
             "detail": str(check.get("detail") or f"{name} failed"),
             "evidence": str(qa_path),
             "rerunCommand": rerun,
         }
+        if check.get("status") == "unmeasurable":
+            issue["measurementStatus"] = "unmeasurable"
+            issue["detail"] += "; resolve measurement coverage before attributing an implementation defect"
         command = _check_diagnosis(
             name, width, ref_url=ref_url, impl_url=impl_url, session=session, ref_dir=ref_root
         )
         if command:
             issue["diagnosisCommand"] = command
+        if check.get("status") == "unmeasurable" and check.get("failures"):
+            issues.append({
+                **issue, "kind": "check", "target": f"{name}-confirmed@{width}",
+                "measurementStatus": "measured",
+                "detail": "confirmed matched defects remain alongside unresolved comparison coverage",
+                "confirmedFailures": check["failures"],
+            })
         issues.append(issue)
     for section in report.get("sections", []):
-        if not isinstance(section, dict) or section.get("status") in ("pass", "skip", "missing"):
+        if not isinstance(section, dict) or section.get("status") in ("pass", "skip"):
+            continue
+        if section.get("status") == "missing":
+            issues.append({
+                "kind": "section-unmeasurable",
+                "target": f"{section.get('slug') or section.get('selector') or 'section'}@{width}",
+                "selector": section.get("selector"),
+                "measurementStatus": "unmeasurable",
+                "detail": str(section.get("reason") or "section selector unmatched")
+                + "; establish section correspondence before attributing missing content; do not strip classes blindly",
+                "evidence": str(qa_path),
+                "rerunCommand": rerun,
+                "diagnosisCommand": (
+                    f"VIEW_W={_q(width)} bash {_q(VISUAL_DEBUG_SCRIPTS / 'tree-diff.sh')} "
+                    f"{_q(session + '-diag-section-' + width)} {_q(ref_url)} {_q(impl_url)}"
+                ),
+            })
             continue
         issues.append(
             {
@@ -143,18 +169,39 @@ def _failed_fast_qa(
     width_issues: list[dict[str, Any]] = []
     exceeded_widths: set[str] = set()
     for width, report in widths.items():
-        if not isinstance(report, dict) or report.get("pass") is not False:
+        if not isinstance(report, dict):
+            continue
+        rerun = (
+            f"python -m ui_clone.fast qa {_q(ref_url)} {_q(impl_url)} "
+            f"{_q(component)} {_q(session + '-repair-' + str(width))} "
+            f"--ref-root {_q(ref_root)} --widths {_q(str(width))}"
+        )
+        if impl_root is not None:
+            rerun += f" --impl-root {_q(impl_root)}"
+        width_rows = _failed_width_rows(
+            report, width=str(width), qa_path=qa_path, ref_url=ref_url, impl_url=impl_url,
+            session=session, ref_root=ref_root / component, rerun=rerun,
+        )
+        # A selector miss is unresolved coverage even when pixels pass or are noisy.
+        issues.extend(row for row in width_rows if row["kind"] == "section-unmeasurable")
+        if report.get("pass") is not False:
             continue
         failed_slices = [
             row
             for row in report.get("slices", [])
             if isinstance(row, dict) and row.get("pass") is False
         ]
-        unstable_slices = [
+        all_unmeasurable = [
             row for row in failed_slices if slice_measurement_status(row) == "unmeasurable"
         ]
+        video_unmeasurable = [row for row in all_unmeasurable if row.get("videoPhaseSync")]
+        unstable_slices = [row for row in all_unmeasurable if not row.get("videoPhaseSync")]
         measurable_slices = [
             row for row in failed_slices if slice_measurement_status(row) == "measured"
+        ]
+        video_phase_slices = [
+            row for row in measurable_slices
+            if (row.get("mediaPhase") or {}).get("status") == "visible-video-phase-unverified"
         ]
         noise_slices = [
             row for row in failed_slices if slice_measurement_status(row) == "noise-bound"
@@ -175,13 +222,24 @@ def _failed_fast_qa(
             key=lambda row: float(row.get("diffFraction") or 0.0),
             default=None,
         )
-        rerun = (
-            f"python -m ui_clone.fast qa {_q(ref_url)} {_q(impl_url)} "
-            f"{_q(component)} {_q(session + '-repair-' + str(width))} "
-            f"--ref-root {_q(ref_root)} --widths {_q(str(width))}"
-        )
-        if impl_root is not None:
-            rerun += f" --impl-root {_q(impl_root)}"
+        if video_unmeasurable:
+            reasons = sorted({str(row.get("reason") or "unspecified") for row in video_unmeasurable})
+            issues.append(
+                {
+                    "kind": "video-phase-unmeasurable",
+                    "target": str(width),
+                    "measurementStatus": "unmeasurable",
+                    "detail": (
+                        f"looping-video phase could not be synchronized at offsets "
+                        f"{[row.get('offset') for row in video_unmeasurable]}: {'; '.join(reasons)}. "
+                        "A video present on only one side can be a real clone defect: confirm the "
+                        "other side's <video> before treating this as a checker limit"
+                    ),
+                    "evidence": str(qa_path),
+                    "videoPhaseSync": [row.get("videoPhaseSync") for row in video_unmeasurable],
+                    "rerunCommand": rerun,
+                }
+            )
         if unstable_slices:
             offsets = [row.get("offset") for row in unstable_slices]
             issues.append(
@@ -247,6 +305,13 @@ def _failed_fast_qa(
             "evidence": str(qa_path),
             "rerunCommand": rerun,
         }
+        if video_phase_slices:
+            issue["attributionStatus"] = "video-phase-unverified"
+            issue["videoPhaseOffsets"] = [row.get("offset") for row in video_phase_slices]
+            issue["detail"] += (
+                f"; {len(video_phase_slices)} show visible video with unverified playback phase"
+                "; compare matching video frames before attributing those pixel failures to layout or CSS"
+            )
         if worst and worst.get("diffPath"):
             diff_path = Path(str(worst["diffPath"]))
             issue["diffPath"] = str(diff_path)
@@ -256,21 +321,17 @@ def _failed_fast_qa(
                 f"bash {_q(VISUAL_DEBUG_SCRIPTS / 'auto-diagnose.sh')} "
                 f"{_q(session + '-diag-' + str(width))} {_q(ref_url)} {_q(impl_url)} {_q(diff_path)}"
             )
+        if worst and worst.get("refPath") and worst.get("implPath"):
+            if issue.get("diagnosisCommand"):
+                issue["followupDiagnosisCommand"] = issue["diagnosisCommand"]
+            issue["diagnosisCommand"] = (
+                f"python -m ui_clone.fast.slice_diagnosis {_q(str(worst['refPath']))} "
+                f"{_q(str(worst['implPath']))}"
+            )
         if envelope_status:
             issue["envelopeStatus"] = envelope_status
         width_issues.append(issue)
-        width_issues.extend(
-            _failed_width_rows(
-                report,
-                width=str(width),
-                qa_path=qa_path,
-                ref_url=ref_url,
-                impl_url=impl_url,
-                session=session,
-                ref_root=ref_root / component,
-                rerun=rerun,
-            )
-        )
+        width_issues.extend(row for row in width_rows if row["kind"] != "section-unmeasurable")
 
     # envelope-exceeded widths are measurably outside reference variation: first.
     width_issues.sort(key=lambda item: str(item.get("target", "")).split("@")[-1] not in exceeded_widths)

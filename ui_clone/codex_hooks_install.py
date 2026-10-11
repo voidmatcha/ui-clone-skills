@@ -245,7 +245,8 @@ def _resolve_project_root(value: str | None) -> Path | None:
     else:
         try:
             result = subprocess.run(
-                ["git", "rev-parse", "--show-toplevel"],
+                [sys.executable, str(_PACKAGE_ROOT / "scripts/lib/run_with_timeout.py"),
+                 "10", "git", "rev-parse", "--show-toplevel"],
                 cwd=Path.cwd(),
                 check=True,
                 capture_output=True,

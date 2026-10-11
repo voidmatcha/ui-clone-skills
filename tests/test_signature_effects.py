@@ -64,14 +64,14 @@ def test_empty_and_no_signal() -> None:
     assert sigfx.extract_candidates(["function noop(){return 1}"]) == []
 
 
-def test_real_omx33_bundle_if_present() -> None:
-    """Integration: on the real loop ref (if still on disk) the per-char effect
-    is detected. Skipped when the scratch dir is gone."""
-    import glob
-    refs = glob.glob(str(ROOT / "scratch" / "loop-omx-33" / "tmp" / "ref" / "*" / "bundles"))
-    if not refs:
-        import pytest
-        pytest.skip("loop ref not on disk")
-    ref_dir = Path(refs[0]).parent
-    result = sigfx.parse_ref(ref_dir)
-    assert any(c["effectType"] == "per-character-scroll-scrub" for c in result["candidates"]), result
+def test_parse_ref_reads_per_character_bundle(tmp_path: Path) -> None:
+    """Bundle discovery must feed the real detector without local scratch data."""
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    (bundles / "scroll.js").write_text(
+        "{let{char:t,index:a,totalChars:r,scrollYProgress:i}=e;return color:mix(a/r)}"
+    )
+    result = sigfx.parse_ref(tmp_path)
+    assert any(
+        c["effectType"] == "per-character-scroll-scrub" for c in result["candidates"]
+    ), result

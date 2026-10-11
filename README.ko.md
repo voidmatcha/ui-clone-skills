@@ -17,7 +17,7 @@
   <a href="README.md">🇺🇸 English</a> | <strong>🇰🇷 한국어</strong> | <a href="README.ja.md">🇯🇵 日本語</a> | <a href="README.zh-cn.md">🇨🇳 简体中文</a>
 </p>
 
-<!-- README-CANONICAL-REVISION: sha256=168f6ddada0f5ecb1316e810c99f3c52943a2a8e3a4ee539d3b3cc0b044187f7; bytes=exact-README.md-UTF-8; translation-quality=not-attested -->
+<!-- README-CANONICAL-REVISION: sha256=3f989495d4413a650ab884e07d771abc3e264864222d916b40ed0537def7c92c; bytes=exact-README.md-UTF-8; translation-quality=not-attested -->
 
 `ui-clone-skills`는 실제 웹사이트를 근거 기반의 React + Tailwind 구현으로 바꿉니다. 렌더링된 페이지를 캡처하고, 실제 CSS와 에셋을 내려받으며, 반응형 스타일과 계산된 스타일을 읽고, JavaScript 번들에서 애니메이션 매개변수를 복원한 뒤 여러 뷰포트와 상호작용 상태에서 결과를 검증합니다.
 

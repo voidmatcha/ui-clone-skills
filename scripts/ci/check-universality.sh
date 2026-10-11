@@ -76,7 +76,7 @@
 set -o pipefail
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-cd "$REPO_ROOT"
+cd "$REPO_ROOT" || { echo "check-universality: cannot cd to repo root" >&2; exit 2; }
 
 if [ "${UI_CLONE_SKIP_UNIVERSALITY:-0}" = "1" ]; then
   echo "check-universality: SKIPPED via UI_CLONE_SKIP_UNIVERSALITY=1"

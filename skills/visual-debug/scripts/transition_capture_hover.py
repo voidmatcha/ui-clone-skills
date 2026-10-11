@@ -19,6 +19,9 @@ TRANSITION_WAIT = float(os.environ.get("TRANSITION_WAIT", "500")) / 1000
 SCROLL_WAIT = float(os.environ.get("_TC_SCROLL_WAIT", "300")) / 1000
 COMPARE_LIMIT = int(os.environ.get("COMPARE_LIMIT", "20"))
 
+_TIMEOUT_RUNNER = Path(__file__).resolve().parents[3] / "scripts/lib/run_with_timeout.py"
+_BROWSER_TIMEOUT = os.environ.get("UI_CLONE_BROWSER_TIMEOUT_SEC", "30")
+
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -31,7 +34,8 @@ def _safe_name(selector: str) -> str:
 def _ab_eval(session: str, js: str) -> subprocess.CompletedProcess[str]:
     """Run agent-browser eval with argv so selectors cannot reach a shell."""
     return subprocess.run(
-        ["agent-browser", "--session", session, "eval", js],
+        [sys.executable, str(_TIMEOUT_RUNNER), _BROWSER_TIMEOUT,
+         "agent-browser", "--session", session, "eval", js],
         capture_output=True,
         text=True,
         check=False,
@@ -41,7 +45,8 @@ def _ab_eval(session: str, js: str) -> subprocess.CompletedProcess[str]:
 def _ab_command(session: str, *args: str) -> subprocess.CompletedProcess[str]:
     """Run a non-eval agent-browser command without involving a shell."""
     return subprocess.run(
-        ["agent-browser", "--session", session, *args],
+        [sys.executable, str(_TIMEOUT_RUNNER), _BROWSER_TIMEOUT,
+         "agent-browser", "--session", session, *args],
         capture_output=True,
         text=True,
         check=False,

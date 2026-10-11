@@ -172,8 +172,8 @@ _DEFAULT_CONFIG: tuple[str, float] = ("fixed:100", 0.05)
 _CSS_UNIT_RE = re.compile(r"^([+-]?\d*\.?\d+)\s*(px|em|rem|%|vw|vh|vmin|vmax|ch|ex|cap|lh)?$")
 
 
-def _parse_px_tokens(val: str) -> list[float]:
-    """Extract numeric values from a CSS value string.
+def _parse_css_tokens(val: str) -> list[tuple[float, str]]:
+    """Extract numeric values and units from a CSS value string.
 
     Handles single values ("8px") and shorthand values ("8px 16px 8px 16px").
     Recognises common CSS units (px, em, rem, %, vw, vh, etc.) and bare numbers.
@@ -185,7 +185,7 @@ def _parse_px_tokens(val: str) -> list[float]:
         m = _CSS_UNIT_RE.match(token.strip())
         if not m:
             raise ValueError(f"Non-numeric token: {token!r}")
-        results.append(float(m.group(1)))
+        results.append((float(m.group(1)), m.group(2) or ""))
     if not results:
         raise ValueError(f"No numeric tokens in: {val!r}")
     return results
@@ -265,17 +265,20 @@ def severity(prop: str, ref_val: str, impl_val: str, viewport: int = 1440) -> st
         margin/padding: context=100px, tolerance=8% → threshold=8px
         default:   context=100px, tolerance=5%  → threshold=5px
 
-    Non-numeric values → "ok".
+    Unequal values that cannot be compared numerically or use different units
+    return "warn". Identical values return "ok".
     For shorthand values (e.g. "8px 16px 8px 16px"), all tokens are compared
     pairwise; the worst severity across all token pairs is returned.
     Token counts that don't match (e.g. "8px" vs "8px 0px 8px 0px") are
     padded with 0.0 so extra tokens in either side are not silently ignored.
     """
-    try:
-        ref_tokens = _parse_px_tokens(ref_val)
-        impl_tokens = _parse_px_tokens(impl_val)
-    except (ValueError, AttributeError, IndexError):
+    if ref_val == impl_val:
         return "ok"
+    try:
+        ref_tokens = _parse_css_tokens(ref_val)
+        impl_tokens = _parse_css_tokens(impl_val)
+    except (ValueError, AttributeError, IndexError):
+        return "warn"
 
     context_spec, tolerance_pct = _PROPERTY_CONFIG.get(prop, _DEFAULT_CONFIG)
 
@@ -288,8 +291,18 @@ def severity(prop: str, ref_val: str, impl_val: str, viewport: int = 1440) -> st
     threshold = context_size * tolerance_pct
 
     worst = "ok"
-    for ref_f, impl_f in zip_longest(ref_tokens, impl_tokens, fillvalue=0.0):
-        s = _severity_for_single(abs(ref_f - impl_f), threshold)
+    for (ref_f, ref_unit), (impl_f, impl_unit) in zip_longest(
+        ref_tokens, impl_tokens, fillvalue=(0.0, "")
+    ):
+        if ref_f == impl_f == 0:
+            s = "ok"
+        elif (ref_unit != impl_unit and ref_f != 0 and impl_f != 0) or any(
+            unit not in ("", "px") and value != 0
+            for value, unit in ((ref_f, ref_unit), (impl_f, impl_unit))
+        ):
+            s = "warn"
+        else:
+            s = _severity_for_single(abs(ref_f - impl_f), threshold)
         if _SEVERITY_RANK[s] > _SEVERITY_RANK[worst]:
             worst = s
         if worst == "critical":

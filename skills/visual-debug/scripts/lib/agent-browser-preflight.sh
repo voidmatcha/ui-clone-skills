@@ -17,91 +17,30 @@
 #     are never pruned, so both accumulate across loop iterations. That
 #     accumulation IS the reproducible problem.
 #
-# Two helpers:
-#   ab_reap            — DESTRUCTIVE global cleanup: close every session, kill
-#                        orphan agent-browser Chrome processes, prune stale
-#                        *.engine registrations. Reclaims the accumulation above.
-#   ab_health <sess>   — read-only readiness probe (document.readyState). No
-#                        side effects, so it is safe to call before a batch and
-#                        safe to let its failure drive a session reset.
-#
-# DESTRUCTIVE-SCOPE WARNING (ab_reap):
-#   ab_reap uses `agent-browser close --all` + a process kill by the
-#   agent-browser-chrome user-data-dir marker. It cannot target a single loop's
-#   sessions (the marker is a per-Chrome uuid, not the --session name), so it
-#   tears down EVERY agent-browser session on the machine — including a sibling
-#   capture batch running concurrently, and any unrelated browser work. Call it
-#   ONLY (with UI_CLONE_AB_REAP=1) at a serial boundary (loop-iteration start, before this batch opens its
-#   own sessions) — never from inside a capture that may run alongside another.
-#
-# Env:
-#   UI_CLONE_AB_REAP           — "1" opts in to the global reap; unset/"0" = no-op.
-#   UI_CLONE_AB_REAP_TIMEOUT   — bound (s) on the `close --all` step (def 8).
-#   AGENT_BROWSER_HOME         — session-registration dir (def ~/.agent-browser).
-
-# _ab_prune_engines [home] — remove stale *.engine session registrations under
-# `home` (default AGENT_BROWSER_HOME or ~/.agent-browser) and echo the count
-# removed. Pure/local (no daemon, no process kill) so it is unit-testable.
-_ab_prune_engines() {
-  local _home="${1:-${AGENT_BROWSER_HOME:-$HOME/.agent-browser}}"
-  local _n=0 _f
-  [ -d "$_home" ] || { printf '0'; return 0; }
-  # Enumerate via find, not a `*.engine` glob: an unmatched glob is harmless in
-  # bash but ABORTS the function under zsh ("no matches found"), and this lib is
-  # sometimes sourced interactively. find prints nothing on no match in any shell.
-  while IFS= read -r _f; do
-    [ -n "$_f" ] || continue
-    rm -f "$_f" 2>/dev/null && _n=$((_n + 1))
-  done < <(find "$_home" -maxdepth 1 -type f -name '*.engine' 2>/dev/null)
-  printf '%s' "$_n"
-}
-
-# ab_reap — see header. Global reaping is OPT-IN: it is a no-op unless the
-# caller sets UI_CLONE_AB_REAP=1, so it can never kill another run's sessions by
-# accident. Callers that own an exclusive boundary set the variable explicitly.
-ab_reap() {
-  if [ "${UI_CLONE_AB_REAP:-0}" != "1" ]; then
-    return 0
-  fi
-  local timeout="${UI_CLONE_AB_REAP_TIMEOUT:-8}"
-  local _lib_dir _repo_root _timeout_runner
+# Ownership is recorded while the session daemon still parents its browser.
+# Reaping checks both the recorded PID and exact user-data-dir token; it never
+# closes another session, kills by process name, or prunes global registrations.
+# UI_CLONE_AB_OWNERSHIP_FILE must name this run's private ownership manifest.
+ab_record_prefix() {
+  local _prefix="$1" _lib_dir _repo_root
+  [ -n "${UI_CLONE_AB_OWNERSHIP_FILE:-}" ] || return 2
+  [ "${#_prefix}" -ge 3 ] || return 2
   _lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   _repo_root="$(cd "$_lib_dir/../../../.." && pwd)"
-  _timeout_runner="$_repo_root/scripts/lib/run_with_timeout.py"
+  python3 "$_repo_root/scripts/lib/agent_browser_owned.py" record \
+    "$UI_CLONE_AB_OWNERSHIP_FILE" "${AGENT_BROWSER_HOME:-$HOME/.agent-browser}" "$_prefix"
+}
 
-  # 1) close every session. `close --all` can itself block on a wedged session
-  #    server. The shared wrapper kills its complete process group on timeout;
-  #    killing only the CLI pid can leave node/chromium descendants alive.
-  python3 "$_timeout_runner" "$timeout" agent-browser close --all \
-    >/dev/null 2>&1 || true
-
-  # 2) reap orphan Chrome processes agent-browser spawned. The temp
-  #    user-data-dir carries the agent-browser-chrome- marker on every process
-  #    of the tree (browser + GPU/network/renderer helpers), so this catches the
-  #    children `close` left behind. Safe at a serial batch boundary only.
-  pkill -TERM -f '[a]gent-browser-chrome-' 2>/dev/null || true
-  local _attempt=0
-  while pgrep -f '[a]gent-browser-chrome-' >/dev/null 2>&1 && [ "$_attempt" -lt 20 ]; do
-    sleep 0.1
-    _attempt=$((_attempt + 1))
-  done
-  if pgrep -f '[a]gent-browser-chrome-' >/dev/null 2>&1; then
-    pkill -KILL -f '[a]gent-browser-chrome-' 2>/dev/null || true
-    _attempt=0
-    while pgrep -f '[a]gent-browser-chrome-' >/dev/null 2>&1 && [ "$_attempt" -lt 10 ]; do
-      sleep 0.1
-      _attempt=$((_attempt + 1))
-    done
+ab_reap() {
+  [ "${UI_CLONE_AB_REAP:-0}" = "1" ] || return 0
+  if [ -z "${UI_CLONE_AB_OWNERSHIP_FILE:-}" ]; then
+    echo "agent-browser reap: missing run ownership manifest; refusing cleanup" >&2
+    return 2
   fi
-  if pgrep -f '[a]gent-browser-chrome-' >/dev/null 2>&1; then
-    echo "agent-browser reap: marked Chrome processes remain" >&2
-    return 1
-  fi
-
-  # 3) prune stale session registrations (dead after steps 1-2).
-  _ab_prune_engines >/dev/null
-
-  return 0
+  local _lib_dir _repo_root
+  _lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  _repo_root="$(cd "$_lib_dir/../../../.." && pwd)"
+  python3 "$_repo_root/scripts/lib/agent_browser_owned.py" reap "$UI_CLONE_AB_OWNERSHIP_FILE"
 }
 
 # _ab_health_verdict <output> — return 0 iff `output` is a document.readyState

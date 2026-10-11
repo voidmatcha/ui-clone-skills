@@ -307,7 +307,7 @@ def test_fast_qa_command_marks_session_and_records_impl_root(tmp_path: Path) -> 
     assert (ref / ".ui-re-sessions").is_dir()
     marker = ref / ".default-done-impl-root"
     assert marker.is_file()
-    assert marker.read_text(encoding="utf-8").strip() == "impl"
+    assert marker.read_text(encoding="utf-8").strip() == str(tmp_path / "impl")
 
 
 def test_unexpanded_shell_values_never_become_ref_dirs(tmp_path: Path) -> None:
@@ -372,7 +372,73 @@ import ui_clone.hooks.pre_bash
 import pytest  # noqa: E402
 
 from ui_clone.hooks import _default  # noqa: E402
-from ui_clone.hooks.default_done import _is_declaration_command, _newest_impl_mtime  # noqa: E402
+from ui_clone.hooks.default_done import (  # noqa: E402
+    _is_declaration_command,
+    _newest_impl_mtime,
+    _qa_problem,
+    record_fast_impl_root,
+)
+from ui_clone.impl_inputs import snapshot_impl_inputs  # noqa: E402
+
+
+@pytest.mark.parametrize("name", ["public/hero.png", "index.html", "vite.config.ts"])
+def test_legacy_guard_detects_changed_assets_and_entry_inputs(tmp_path: Path, name: str) -> None:
+    ref = _recon_ref(tmp_path)
+    _impl_dir(tmp_path)
+    qa = _write_passing_qa(ref, mtime=200)
+    path = tmp_path / "impl" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("changed after QA")
+    os.utime(path, (300, 300))
+    assert qa.stat().st_mtime < path.stat().st_mtime
+    assert "stale" in (_qa_problem(ref, tmp_path) or "")
+
+
+@pytest.mark.parametrize("change", ["modify", "delete", "add"])
+def test_guard_checks_snapshot_even_without_newer_mtime(tmp_path: Path, change: str) -> None:
+    ref = _recon_ref(tmp_path)
+    _impl_dir(tmp_path)
+    impl = tmp_path / "impl"
+    asset = impl / "public/hero.png"
+    asset.parent.mkdir()
+    asset.write_bytes(b"original")
+    os.utime(asset, (100, 100))
+    qa = _write_passing_qa(ref, mtime=200)
+    report = json.loads(qa.read_text())
+    report["implementationInputs"] = snapshot_impl_inputs(impl)
+    qa.write_text(json.dumps(report))
+    assert _qa_problem(ref, tmp_path) is None
+    if change == "delete":
+        asset.unlink()
+    else:
+        changed = asset if change == "modify" else impl / "index.html"
+        changed.write_bytes(b"changed")
+        os.utime(changed, (100, 100))
+    assert "stale" in (_qa_problem(ref, tmp_path) or "")
+
+
+def test_nested_execution_records_absolute_impl_root_and_detects_staleness(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    cwd = tmp_path / "nested"
+    src = cwd / "impl/src"
+    src.mkdir(parents=True)
+    _write_passing_qa(ref, mtime=200)
+    cmd = "python -m ui_clone.fast qa https://r http://i site s --ref-root ../tmp/ref --impl-root impl"
+    record_fast_impl_root(cmd, tmp_path, cwd=cwd)
+    assert (ref / ".default-done-impl-root").read_text() == str(cwd / "impl")
+    changed = src / "App.tsx"
+    changed.write_text("changed after QA")
+    os.utime(changed, (300, 300))
+    assert "stale" in (_qa_problem(ref, tmp_path) or "")
+
+
+def test_recorded_missing_impl_directory_blocks_completion(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _write_passing_qa(ref)
+    record_fast_impl_root(
+        "python -m ui_clone.fast qa https://r http://i site s --impl-root missing", tmp_path,
+    )
+    assert "missing" in (_qa_problem(ref, tmp_path) or "")
 
 
 @pytest.mark.parametrize(
@@ -470,3 +536,19 @@ def test_shim_activates_for_node_and_npx_forms(tmp_path: Path) -> None:
             capture_output=True,
         )
         assert marker.exists() is expect, cmd
+
+
+def test_guard_reports_budget_exhaustion_as_unmeasurable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ui_clone.impl_inputs as inputs
+
+    ref = _recon_ref(tmp_path)
+    _impl_dir(tmp_path)
+    (tmp_path / "impl/index.html").write_text("authored")
+    qa = _write_passing_qa(ref)
+    report = json.loads(qa.read_text())
+    report["implementationInputs"] = snapshot_impl_inputs(tmp_path / "impl")
+    qa.write_text(json.dumps(report))
+    monkeypatch.setattr(inputs, "SNAPSHOT_TIMEOUT_SECONDS", 0.0)
+    assert "unmeasurable" in (_qa_problem(ref, tmp_path) or "")

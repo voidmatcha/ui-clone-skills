@@ -271,13 +271,27 @@ assert_fails() {
   local guard="$2"        # path to ci script
   local expected="$3"
   local output
-  output=$(bash "$guard" --quiet 2>&1 || true)
-  if echo "$output" | grep -qF "$expected"; then
+  local status=0
+  output=$(bash "$guard" --quiet 2>&1) || status=$?
+  if [ "$status" -ne 0 ] && echo "$output" | grep -qF "$expected"; then
     echo "  [PASS] $name"
     PASS=$((PASS + 1))
   else
     echo "  [FAIL] $name — expected substring not found: '$expected'" >&2
     echo "$output" | sed 's/^/         /' >&2
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+assert_passes() {
+  local name="$1" guard="$2" output status=0
+  output=$(bash "$guard" --quiet 2>&1) || status=$?
+  if [ "$status" -eq 0 ]; then
+    echo "  [PASS] $name"
+    PASS=$((PASS + 1))
+  else
+    echo "  [FAIL] $name — clean baseline exited $status" >&2
+    echo "$output" >&2
     FAIL=$((FAIL + 1))
   fi
 }
@@ -305,6 +319,112 @@ echo "-- Drift smoke test --"
 
 SEC="scripts/ci/pre-push-security.sh"
 REV="scripts/ci/review.sh"
+
+# Guard mutations exercise policy checks; pytest is exercised with a deliberate
+# failing uv below, avoiding a full test sweep for every independent mutation.
+export UI_CLONE_REVIEW_SKIP_TESTS=1
+assert_passes "Review — clean baseline" "$REV"
+export UI_CLONE_REVIEW_SKIP_SECURITY=1
+
+# Tests: a command failure must reject review even if stdout says passed.
+mkdir -p "$BACKUP_DIR/bin"
+printf '%s\n' '#!/usr/bin/env bash' 'echo "1 passed"' 'exit 1' > "$BACKUP_DIR/bin/uv"
+chmod +x "$BACKUP_DIR/bin/uv"
+UI_CLONE_REVIEW_SKIP_TESTS=0 PATH="$BACKUP_DIR/bin:$PATH" assert_fails "Tests — failed pytest" "$REV" "pytest failures detected"
+
+# Security section must propagate a failing nested guard.
+file=".claude-plugin/plugin.json"
+backup "$file"
+append "$file" '{ broken'
+UI_CLONE_REVIEW_SKIP_SECURITY=0 assert_fails "Security — nested guard failure" "$REV" "pre-push-security: blockers found"
+restore "$file"
+
+file="skills/ui-reverse-engineering/bundle-analysis.md"
+backup "$file"
+mutate "$file" "Step 1" "Step 99"
+assert_fails "Step numbering — recon title" "$REV" "title should say Step 1"
+restore "$file"
+
+file="skills/ui-capture/SKILL.md"
+backup "$file"
+append "$file" $'\nlegacy package: ui_'"skills.noop"$'\n'
+assert_fails "Stale references — old package" "$REV" "old package name"
+restore "$file"
+mutate "$file" "name: ui-capture" "name: drift-capture"
+assert_fails "Public skill surface — name drift" "$REV" "public skill surface parity failed"
+restore "$file"
+python3 - "$file" <<'MUTATE'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace("transition", "drift"))
+MUTATE
+assert_fails "Trigger boundaries — missing transition" "$REV" "trigger boundary drift detected"
+restore "$file"
+
+file="scripts/extract/extract-assets.sh"
+backup "$file"
+mutate "$file" "kwMap" "driftMap"
+# Remove every occurrence because the guard checks presence.
+python3 - "$file" <<'MUTATE'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+p.write_text(p.read_text().replace("kwMap", "driftMap"))
+MUTATE
+assert_fails "Section keyword sync — missing map" "$REV" "section name detection not using kwMap"
+restore "$file"
+
+file="skills/ui-capture/evals/trigger-eval.json"
+backup "$file"
+python3 - "$file" <<'MUTATE'
+from pathlib import Path
+import json
+import sys
+p = Path(sys.argv[1])
+items = json.loads(p.read_text())
+items.append({"query": "visual diff", "should_trigger": True})
+p.write_text(json.dumps(items))
+MUTATE
+assert_fails "Trigger fixtures — diagnosis misroute" "$REV" "trigger fixture boundary drift"
+restore "$file"
+
+file="scripts/verify/video-transition-compare.sh"
+backup "$file"
+mutate "$file" 'FPS="${FPS:-60}"' 'FPS="${FPS:-59}"'
+assert_fails "README accuracy — FPS drift" "$REV" "FPS default is 59"
+restore "$file"
+
+file="skills/ui-capture/SKILL.md"
+backup "$file"
+append "$file" $'\n/Users/'"drift/fixture"$'\n'
+assert_fails "Hardcoded paths — user directory" "$REV" "hardcoded absolute paths found"
+restore "$file"
+
+file="scripts/extract/extract-assets.sh"
+backup "$file"
+append "$file" $'\nif then\n'
+assert_fails "Shell syntax — malformed conditional" "$REV" "shell syntax errors"
+restore "$file"
+
+file="tests/test_signature_effects.py"
+backup "$file"
+python3 - "$file" <<'MUTATE'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+with p.open("a") as out:
+    out.write("\n" + "subprocess.run([])\n" * 118)
+MUTATE
+assert_fails "Subprocess timeouts — ratchet exceeded" "$REV" "subprocess.run without timeout="
+restore "$file"
+
+# Only the disposable child index is changed for this tracked-file invariant.
+mkdir -p .codex
+printf '%s\n' '{}' > .codex/parity-fixture.json
+git add -f .codex/parity-fixture.json
+assert_fails ".codex tracked content — local file distributed" "$REV" ".codex/ contains tracked maintainer-local files"
+git rm -f --quiet .codex/parity-fixture.json
 
 # Case 1: secret scanner — fake-but-shaped AWS access key id.
 file="AGENTS.md"

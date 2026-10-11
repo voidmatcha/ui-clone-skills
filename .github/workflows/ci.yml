@@ -31,6 +31,8 @@ jobs:
               'esac' | sudo tee /usr/local/bin/magick >/dev/null
             sudo chmod 0755 /usr/local/bin/magick
           fi
+          cargo install dssim --locked --version 3.4.0
+          command -v dssim
           command -v ffmpeg
           command -v magick
 
@@ -76,6 +78,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y shellcheck
+
       - name: Pre-push security gate
         run: bash scripts/ci/pre-push-security.sh
 
@@ -101,7 +106,7 @@ jobs:
         run: uv sync
 
       - name: Snyk Open Source scan
-        uses: snyk/actions/python@master
+        uses: snyk/actions/python@11b673cfb4b0dc0d860a1323caa199d54950dcce # master, verified 2026-10-10
         continue-on-error: true
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}

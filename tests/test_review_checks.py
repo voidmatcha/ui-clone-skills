@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -315,3 +316,23 @@ def test_universality_repo_passes_current_rules() -> None:
     """The live tree must satisfy every rule; a new rule is only added once it does."""
     hits = {label: h for label, h in check_universality.find_hits(ROOT).items() if h}
     assert hits == {}, hits
+
+
+def test_public_surface_rejects_nonempty_directory_without_skill_entrypoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in (".claude-plugin", ".codex-plugin"):
+        (tmp_path / name).mkdir()
+        shutil.copy2(ROOT / name / "plugin.json", tmp_path / name / "plugin.json")
+    shutil.copy2(ROOT / "install.sh", tmp_path / "install.sh")
+    _write_public_skills(
+        tmp_path,
+        {name: f"---\nname: {name}\n---\n" for name in review_checks.PUBLIC_SKILLS},
+    )
+    unexpected = tmp_path / "skills" / "benchmark"
+    unexpected.mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert review_checks.check_public_skills() == 0
+    (unexpected / "capture.py").write_text("# maintainer tooling\n")
+    assert review_checks.check_public_skills() == 1
+    assert "unexpected skill directory: skills/benchmark" in capsys.readouterr().err

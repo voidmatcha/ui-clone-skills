@@ -13,6 +13,7 @@ translate leaves the vacated edge as background, not wrapped content.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -156,6 +157,8 @@ def test_motion_phase_uniform_shift_passes(tmp_path: Path) -> None:
     motion-phase parity. Also documents the inert bug the fix removes — the same
     check on the UNSHIFTED pair falsely reports a defect."""
     if not (shutil.which("magick") and shutil.which("dssim")):
+        if os.environ.get("CI"):
+            pytest.fail("CI requires ImageMagick + dssim; install the media tools")
         pytest.skip("ImageMagick + dssim required")
     f = _build_motion_fixtures(tmp_path)
     # The fix: veto judged at the winning alignment → uniform shift has no defect.
@@ -178,6 +181,8 @@ def test_motion_phase_shift_plus_local_defect_fails(tmp_path: Path) -> None:
     realignment, so the localized veto fires and motion_phase_verdict rejects it —
     the motion tier did not become a blanket pass for anything that slides."""
     if not (shutil.which("magick") and shutil.which("dssim")):
+        if os.environ.get("CI"):
+            pytest.fail("CI requires ImageMagick + dssim; install the media tools")
         pytest.skip("ImageMagick + dssim required")
     f = _build_motion_fixtures(tmp_path)
     localized_shifted = _localized_defect(f["ref"], f["realigned_defect"], tmp_path)

@@ -187,11 +187,26 @@ def _run_crop(image_path: Path, rect: dict[str, object], clip_top: float) -> Non
     crop_h = min(_as_float(rect.get("height")), 1800.0)
     width = _as_float(rect.get("width"))
     left = _as_float(rect.get("left"))
-    canvas_h = _canvas_height(image_path)
+    def dimensions() -> tuple[int, int]:
+        try:
+            probe = subprocess.run(
+                ["magick", "identify", "-format", "%w %h", str(image_path)],
+                capture_output=True, text=True, check=False, timeout=15,
+            )
+            w, h = (int(value) for value in probe.stdout.split())
+            if probe.returncode != 0 or w <= 0 or h <= 0:
+                raise ValueError("invalid dimensions")
+            return w, h
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(f"section crop dimensions unavailable: {image_path}") from exc
+
+    canvas_w, canvas_h = dimensions()
     if canvas_h > 0 and crop_is_off_canvas(
         clip_top=clip_top, crop_h=crop_h, canvas_h=canvas_h
     ):
         write_transparent_stub(image_path)
+        if dimensions() != (1, 1):
+            raise RuntimeError("section crop off-canvas stub dimensions mismatch")
         return
     # Partial-overlap clamp (batch-13 ITEM 1 sub-fix 2). A near-bottom section
     # pinned to maxScroll has its TOP scrolled above the viewport (clip_top < 0)
@@ -205,13 +220,30 @@ def _run_crop(image_path: Path, rect: dict[str, object], clip_top: float) -> Non
     if clip_top < 0:
         crop_h = max(0.0, crop_h + clip_top)
         clip_top = 0.0
-    geometry = f"{_fmt_num(width)}x{_fmt_num(crop_h)}+{_fmt_num(left)}+{_fmt_num(clip_top)}"
-    subprocess.run(
-        ["magick", str(image_path), "-crop", geometry, "+repage", str(image_path)],
-        capture_output=True,
-        text=True,
-        check=False,
+    crop_width, crop_height = round(width), round(crop_h)
+    crop_left, crop_top = round(left), round(clip_top)
+    expected = (
+        max(0, min(canvas_w, crop_left + crop_width) - max(0, crop_left)),
+        max(0, min(canvas_h, crop_top + crop_height) - max(0, crop_top)),
     )
+    if min(expected) <= 0:
+        raise RuntimeError(f"section crop has invalid dimensions: {expected}")
+    geometry = f"{crop_width}x{crop_height}{crop_left:+d}{crop_top:+d}"
+    try:
+        result = subprocess.run(
+            ["magick", str(image_path), "-crop", geometry, "+repage", str(image_path)],
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"section crop failed: {exc}") from exc
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"section crop failed: exit={result.returncode} "
+            f"stderr={(result.stderr or '').strip()[-300:]}"
+        )
+    actual = dimensions()
+    if actual != expected:
+        raise RuntimeError(f"section crop dimensions mismatch: expected={expected} actual={actual}")
 
 
 def _capture_one(

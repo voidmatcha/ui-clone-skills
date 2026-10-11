@@ -196,6 +196,8 @@ if command -v shellcheck >/dev/null 2>&1; then
     sc_errors=$((sc_errors + e))
   done < <(find scripts skills hooks -name '*.sh' -type f 2>/dev/null; [ -f install.sh ] && printf '%s\n' install.sh)
   [ "$sc_errors" -eq 0 ] && ok "shellcheck error-level clean" || err "shellcheck errors: $sc_errors"
+else
+  err "shellcheck not found — install shellcheck to run the security gate"
 fi
 
 section "Cross-references"

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import subprocess
@@ -28,7 +29,10 @@ class _ChunkHandler(BaseHTTPRequestHandler):
         if self.path.startswith("/missing"):
             self.send_error(404)
             return
-        body = ('gsap.to(".hero", { duration: 1, ease: "power2.out" });\n' * 20).encode()
+        body = (
+            f"// resource: {self.path}\n"
+            + 'gsap.to(".hero", { duration: 1, ease: "power2.out" });\n' * 20
+        ).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/javascript")
         self.send_header("Content-Length", str(len(body)))
@@ -221,6 +225,79 @@ def _run_chunks(
         env={**os.environ, "PYTHON_BIN": python_bin or sys.executable,
              "UI_CLONE_RESOURCE_MIRROR_ALLOW_PRIVATE": "1"},
     )
+
+
+@pytest.mark.parametrize("force_hash_collision", [False, True])
+def test_query_variants_and_hashed_names_keep_every_resource(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, force_hash_collision: bool,
+) -> None:
+    ref = tmp_path / "ref"
+    server, base_url = _server_base_url()
+    urls = [f"{base_url}/chunk.js?module={variant}" for variant in "abc"]
+    digest = hashlib.sha1(urls[1].encode()).hexdigest()[:8]
+    if force_hash_collision:
+        digest = "deadbeef"
+        fake_bin = tmp_path / "bin"
+        fake_bin.mkdir()
+        fake_hash = fake_bin / "shasum"
+        fake_hash.write_text("#!/bin/sh\ncat >/dev/null\nprintf 'deadbeef  -\\n'\n")
+        fake_hash.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
+    # A real source basename can occupy the name chosen for a later collision.
+    urls.insert(0, f"{base_url}/{digest}-chunk.js")
+    try:
+        proc = _run_chunks(ref, urls)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    payload = _json_tail(proc.stdout)
+    assert payload["status"] == "pass"
+    assert payload["data"]["succeeded"] == len(urls)
+    files = [Path(path) for path in payload["data"]["files"]]
+    assert len(set(files)) == len(urls)
+    assert len(list((ref / "bundles").glob("*.js"))) == len(urls)
+    assert {path.read_text().splitlines()[0] for path in files} == {
+        f"// resource: {url.removeprefix(base_url)}" for url in urls
+    }
+    assert (ref / "bundles/chunk.js").is_file()
+    assert (ref / f"bundles/{digest}-2-chunk.js").is_file()
+
+
+def test_missing_saved_bundle_blocks_promotion(tmp_path: Path) -> None:
+    ref = tmp_path / "ref"
+    bundles = ref / "bundles"
+    bundles.mkdir(parents=True)
+    stale = bundles / "old.js"
+    stale.write_text("previous canonical evidence")
+    fake_python = tmp_path / "python-with-lost-download"
+    fake_python.write_text(
+        "#!/bin/sh\n"
+        f'"{sys.executable}" "$@"\n'
+        'result=$?\n'
+        'if [ "$1" = "-" ] && [ "$result" -eq 0 ]; then\n'
+        '  case "$3" in */second.js) rm -f -- "${3%/*}/app.js";; esac\n'
+        'fi\n'
+        'exit "$result"\n',
+    )
+    fake_python.chmod(0o755)
+    server, base_url = _server_base_url()
+    try:
+        proc = _run_chunks(
+            ref, [f"{base_url}/app.js", f"{base_url}/second.js"],
+            python_bin=str(fake_python),
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    payload = _json_tail(proc.stdout)
+    assert payload["status"] == "error"
+    assert payload["errors"] == ["bundle-count-mismatch"]
+    assert payload["data"]["succeeded"] == 2
+    assert payload["data"]["saved"] == 1
+    assert stale.read_text() == "previous canonical evidence"
+    assert not (ref / "bundle-analysis.json").exists()
 
 
 def test_failed_download_cannot_credit_stale_bundle(tmp_path: Path) -> None:

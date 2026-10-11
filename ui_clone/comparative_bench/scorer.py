@@ -157,7 +157,8 @@ def pixel_diff_report(
     """Score one ref/impl full-page-screenshot pair at each width in ``widths``.
 
     Returns a dict keyed by width (as a string, for clean JSON) with the
-    per-slice pixelmatch fractions, their mean, and the slice count.
+    per-slice pixelmatch fractions, their mean, and the slice count. Missing
+    bands on either side count as fully different; unequal heights are flagged.
     """
     ref_arr = _load_rgb_array(ref_path)
     impl_arr = _load_rgb_array(impl_path)
@@ -167,11 +168,15 @@ def pixel_diff_report(
         impl_w = _resize_to_width(impl_arr, width)
         ref_slices = _vertical_slices(ref_w, slice_height)
         impl_slices = _vertical_slices(impl_w, slice_height)
-        n = min(len(ref_slices), len(impl_slices))
+        n = max(len(ref_slices), len(impl_slices))
         fractions = [
-            pixelmatch_fraction(ref_slices[i], impl_slices[i], threshold) for i in range(n)
+            pixelmatch_fraction(ref_slices[i], impl_slices[i], threshold)
+            if i < len(ref_slices) and i < len(impl_slices)
+            else 1.0
+            for i in range(n)
         ]
         report[str(width)] = {
+            "height_mismatch": ref_w.shape[0] != impl_w.shape[0],
             "slice_count": n,
             "ref_slice_count": len(ref_slices),
             "impl_slice_count": len(impl_slices),

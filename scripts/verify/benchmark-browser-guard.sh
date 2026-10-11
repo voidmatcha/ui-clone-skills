@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# benchmark-browser-guard.sh — enforce an exclusive, healthy browser boundary.
+# benchmark-browser-guard.sh — probe and clean up one owned browser run.
 #
 # Usage:
 #   bash scripts/verify/benchmark-browser-guard.sh before <prefix> --exclusive
 #   bash scripts/verify/benchmark-browser-guard.sh after  <prefix> --exclusive
 #
-# `--exclusive` is deliberately mandatory. The orphan reap closes every
-# agent-browser session on the host because detached Chrome processes cannot be
-# mapped back to a --session name. Never run this beside another browser batch.
+# --exclusive remains accepted for compatibility. Cleanup uses run ownership.
 set -euo pipefail
 
 MODE="${1:-}"
@@ -34,10 +32,6 @@ if ! command -v agent-browser >/dev/null 2>&1; then
   echo "benchmark browser guard: agent-browser not on PATH" >&2
   exit 1
 fi
-if [[ "${UI_CLONE_AB_REAP:-1}" == "0" ]]; then
-  echo "benchmark browser guard: UI_CLONE_AB_REAP=0 disables the required exclusive reap" >&2
-  exit 2
-fi
 
 validate_timeout() {
   python3 -c 'import math,sys; v=float(sys.argv[1]); raise SystemExit(0 if math.isfinite(v) and v > 0 else 1)' "$1" \
@@ -55,31 +49,34 @@ run_bounded() {
   python3 "$RUN_WITH_TIMEOUT" "$COMMAND_TIMEOUT" "$@"
 }
 
+# An explicit manifest permits callers to retain ownership across invocations.
+# Reject path characters so a run prefix cannot escape the state directory.
+if [[ "$PREFIX" == *[!A-Za-z0-9._-]* ]]; then
+  echo "benchmark browser guard: invalid prefix" >&2
+  exit 2
+fi
+export UI_CLONE_AB_OWNERSHIP_FILE="${UI_CLONE_AB_OWNERSHIP_FILE:-${AGENT_BROWSER_HOME:-$HOME/.agent-browser}/ui-clone-owned/$PREFIX.json}"
+
 if [[ "$MODE" == "after" ]]; then
-  scoped_cleanup_failed=0
-  if ! bash "$CLEANUP_SESSIONS" "$PREFIX"; then
-    scoped_cleanup_failed=1
-    echo "benchmark browser guard: scoped cleanup failed; running exclusive reap" >&2
-  fi
-  # Scoped close cannot catch a Chrome tree whose session registration already
-  # disappeared. The explicit exclusive boundary makes the global fallback
-  # safe and prevents that detached tree from poisoning the next run.
+  ab_record_prefix "$PREFIX"
+  cleanup_rc=0
+  bash "$CLEANUP_SESSIONS" "$PREFIX" || cleanup_rc=$?
   UI_CLONE_AB_REAP=1 ab_reap
-  if ! bash "$CLEANUP_SESSIONS" "$PREFIX"; then
-    echo "benchmark browser guard: post-reap session verification failed" >&2
-    exit 1
+  bash "$CLEANUP_SESSIONS" "$PREFIX"
+  if [[ "$cleanup_rc" -ne 0 ]]; then
+    echo "benchmark browser guard: owned cleanup recovered failed scoped cleanup"
   fi
-  if [[ "$scoped_cleanup_failed" -eq 1 ]]; then
-    echo "benchmark browser guard: exclusive reap recovered failed scoped cleanup"
-  fi
+  rm -f -- "$UI_CLONE_AB_OWNERSHIP_FILE"
   echo "benchmark browser guard: post-run cleanup passed for prefix '$PREFIX'"
   exit 0
 fi
 
-# Start each run from a known-empty daemon state. If this or the smoke probe
-# fails, the caller must stop the benchmark rather than spending a replicate on
-# an invalid environment or switching browser platforms.
-UI_CLONE_AB_REAP=1 ab_reap
+# Preflight does not reap or close existing run sessions.
+if [[ -e "$UI_CLONE_AB_OWNERSHIP_FILE" ]]; then
+  echo "benchmark browser guard: ownership manifest exists; use after before reusing this prefix" >&2
+  exit 2
+fi
+ab_record_prefix "$PREFIX"
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ui-clone-browser-health.XXXXXX")"
 SHOT="$TMP_DIR/health.png"
@@ -90,6 +87,7 @@ cleanup_probe() {
 trap cleanup_probe EXIT INT TERM
 
 run_bounded agent-browser --session "$PREFLIGHT_SESSION" open about:blank >/dev/null
+ab_record_prefix "$PREFLIGHT_SESSION"
 run_bounded agent-browser --session "$PREFLIGHT_SESSION" set viewport 1440 900 >/dev/null
 run_bounded agent-browser --session "$PREFLIGHT_SESSION" screenshot "$SHOT" >/dev/null
 if [[ ! -s "$SHOT" ]]; then

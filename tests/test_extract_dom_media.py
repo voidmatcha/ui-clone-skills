@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -296,6 +297,79 @@ def test_extract_dom_keeps_deep_text(tmp_path: Path) -> None:
     assert "EMPTY_DEEP_X" not in json.dumps(tree), (
         "empty wrapper nested past the cap should be dropped to bound capture bloat"
     )
+    assert "childrenTruncated" not in tree
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+@pytest.mark.parametrize("content", ["paragraph", "media", "painted", "semantic"])
+def test_hard_depth_loss_is_reported_and_refused_by_producer(
+    tmp_path: Path, content: str,
+) -> None:
+    """Actual extractor output must fail generation after meaningful DOM loss."""
+    base_stub = DOM_STUB.split("let node = el(")[0]
+    stub_tail = r"""
+const makeEl = el;
+el = (tag, children, attrs, text) => {
+  const node = makeEl(tag, children, attrs, text);
+  node.querySelector = (selector) => {
+    const tags = selector.split(',');
+    for (const child of node.children) {
+      if (tags.includes(child.tagName.toLowerCase())) return child;
+      const hit = child.querySelector(selector);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  return node;
+};
+global.getComputedStyle = (node) => ({
+  ...cstyle(), backgroundColor: node.className === 'painted' ? 'rgb(1, 2, 3)' : '',
+});
+const kind = CONTENT_PLACEHOLDER;
+const leaves = {
+  paragraph: () => el('p', [], {}, 'Deep meaningful copy'),
+  media: () => el('img', [], { src: '/deep.webp', alt: 'Deep image' }),
+  painted: () => el('div', [], { class: 'painted' }),
+  semantic: () => el('section', []),
+};
+let node = leaves[kind]();
+// At depth 18, the parent's direct text keeps the final wrapper reachable;
+// the meaningful child at depth 19 must be reported, never silently omitted.
+node = el('div', [node], {}, 'Boundary wrapper');
+for (let i = 0; i < 18; i++) node = el('div', [node]);
+const root = node;
+global.document = {
+  querySelector: () => root, querySelectorAll: () => [], styleSheets: [],
+  body: { children: [root] },
+};
+""".replace("CONTENT_PLACEHOLDER", json.dumps(content))
+    harness = tmp_path / "harness.js"
+    iife = _extract_iife(SCRIPT.read_text(encoding="utf-8"))
+    harness.write_text(base_stub + stub_tail + "\nconsole.log(" + iife + ");\n")
+    extracted = subprocess.run(
+        ["node", str(harness)], capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert extracted.returncode == 0, extracted.stderr
+    tree = json.loads(extracted.stdout)
+    assert tree["childrenTruncated"] is True
+    assert tree["depthTruncation"] == {
+        "reason": "depth-limit", "droppedSubtrees": 1, "maxDepth": 19,
+    }
+    ref, impl = tmp_path / "ref", tmp_path / "impl"
+    ref.mkdir()
+    impl.mkdir()
+    (ref / "structure.json").write_text(extracted.stdout)
+    (ref / "section-map.json").write_text('{"sections": []}')
+    producer = SCRIPT.with_name("scaffold_to_jsx.py")
+    generated = subprocess.run(
+        [sys.executable, str(producer), str(ref / "structure.json"),
+         str(ref / "section-map.json"), str(impl / "src/components")],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert generated.returncode == 2, generated.stdout + generated.stderr
+    assert "truncated structure at root" in generated.stderr
+    assert not list(impl.rglob("*.tsx"))
+    assert not (ref / "scaffold-base-stamp.json").exists()
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not available")

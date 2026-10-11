@@ -85,13 +85,14 @@ def _wrapper(cls: str, sections: list[str],
     return {"tag": "body", "class": "", "styles": {"width": "1440px"}, "children": children}
 
 
-def test_principal_wrapper_class_adopted_onto_classless_root(tmp_path: Path) -> None:
-    # body(class="") → div.navercorp[sections]: the scoping class must reach root.
+def test_principal_wrapper_class_retained_once_below_classless_root(tmp_path: Path) -> None:
+    # The captured wrapper supplies the scope; repeating it on App duplicates theme rules.
     app = _run(tmp_path, _wrapper("navercorp main", ["main-header", "main-news"]),
                ["main-header", "main-news"],
                css=".navercorp .main-header{margin:0 auto}")
     root = _root_div_line(app)
-    assert 'className="navercorp main"' in root, root
+    assert 'className="navercorp main"' not in root, root
+    assert app.count('className="navercorp main"') == 1
 
 
 def test_skip_nav_sibling_not_chosen_over_content_wrapper(tmp_path: Path) -> None:
@@ -106,7 +107,8 @@ def test_skip_nav_sibling_not_chosen_over_content_wrapper(tmp_path: Path) -> Non
     app = _run(tmp_path, struct, ["main-header", "main-news", "footer"],
                css=".navercorp .main-header{color:red}.skip{position:absolute}")
     root = _root_div_line(app)
-    assert "navercorp" in root, root
+    assert "navercorp" not in root, root
+    assert app.count('className="navercorp main"') == 1
     assert 'className="skip"' not in root, root
 
 
@@ -117,17 +119,19 @@ def test_non_visual_children_ignored(tmp_path: Path) -> None:
     app = _run(tmp_path, _wrapper("app-shell", ["hero"], extra_children=noise), ["hero"],
                css=".app-shell .hero{padding:0}")
     root = _root_div_line(app)
-    assert 'className="app-shell"' in root, root
+    assert 'className="app-shell"' not in root, root
+    assert app.count('className="app-shell"') == 1
 
 
-def test_child_combinator_scope_is_adopted(tmp_path: Path) -> None:
+def test_child_combinator_scope_is_retained(tmp_path: Path) -> None:
     # Ref CSS may scope through the wrapper with a child combinator (`.navercorp>
     # .main-header`) or no space at all — that is still an ancestor scope, so the
-    # class must be adopted (a literal-space-only guard would miss it).
+    # preserved wrapper must supply the class without copying it to App.
     app = _run(tmp_path, _wrapper("navercorp main", ["main-header"]), ["main-header"],
                css=".navercorp>.main-header{margin:0 auto}")
     root = _root_div_line(app)
-    assert 'className="navercorp main"' in root, root
+    assert 'className="navercorp main"' not in root, root
+    assert app.count('className="navercorp main"') == 1
 
 
 def test_wrapper_not_used_as_css_scope_is_not_adopted(tmp_path: Path) -> None:
@@ -164,21 +168,17 @@ def test_root_with_own_class_is_not_overridden(tmp_path: Path) -> None:
 
 
 def test_unmatched_dominant_scope_warns_on_stderr(tmp_path: Path) -> None:
-    # A page-root namespace scoping the bulk of the CSS that never reaches an
-    # emitted ancestor is the silent-failure signature Fix 130 targets. When it
-    # can't be adopted (here the body already carries a non-scope class, so the
-    # body/html adoption gate is skipped), emit a loud build-time warning.
+    # A dominant CSS namespace absent from every emitted ancestor must warn.
     struct = _wrapper("navercorp main", ["main-header"])
     struct["class"] = "antialiased"  # own class → adoption gate skipped
-    css = "".join(f".navercorp .r{i}{{color:red}}" for i in range(30))
+    css = "".join(f".missing .r{i}{{color:red}}" for i in range(30))
     err = _run_stderr(tmp_path, struct, ["main-header"], css)
-    assert "WARNING" in err and "navercorp" in err, err
+    assert "WARNING" in err and "missing" in err, err
     assert "will not match" in err, err
 
 
-def test_adopted_scope_does_not_warn(tmp_path: Path) -> None:
-    # When Fix 130 adopts the scope class onto the root, the rules DO match, so
-    # the warning must stay silent (no false alarm).
+def test_preserved_scope_does_not_warn(tmp_path: Path) -> None:
+    # The retained wrapper satisfies the scope even when App has no borrowed class.
     css = "".join(f".navercorp .r{i}{{color:red}}" for i in range(30))
     err = _run_stderr(tmp_path, _wrapper("navercorp main", ["main-header"]),
                       ["main-header"], css)

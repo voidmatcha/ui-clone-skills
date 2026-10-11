@@ -96,13 +96,20 @@ mkdir -p "$ATTEMPT_DIR/bundles"
 DOWNLOADED=0
 FAILED=0
 while IFS= read -r url; do
-  FILENAME=$(basename "$url" | sed 's/?.*//')
+  BASENAME=$(basename "${url%%[?#]*}")
+  FILENAME="$BASENAME"
   # Two different URLs can share a basename (/a/main.js vs /b/main.js). Keep the
   # plain name for the first one; later collisions get a URL-hash prefix so no
-  # bundle is silently overwritten.
+  # bundle is silently overwritten. Queries identify distinct resources; the
+  # retry suffix also protects against hash collisions and hashed source names.
   if [ -e "$ATTEMPT_DIR/bundles/$FILENAME" ]; then
-    _url_hash=$(printf '%s' "${url%%[?#]*}" | shasum 2>/dev/null | cut -c1-8)
-    FILENAME="${_url_hash:-dup}-$FILENAME"
+    _url_hash=$(printf '%s' "${url%%#*}" | shasum 2>/dev/null | cut -c1-8)
+    FILENAME="${_url_hash:-dup}-$BASENAME"
+    _collision=1
+    while [ -e "$ATTEMPT_DIR/bundles/$FILENAME" ]; do
+      _collision=$((_collision + 1))
+      FILENAME="${_url_hash:-dup}-$_collision-$BASENAME"
+    done
   fi
   if ui_clone_download_url "$url" "$ATTEMPT_DIR/bundles/$FILENAME"; then
     SIZE=$(wc -c < "$ATTEMPT_DIR/bundles/$FILENAME" | tr -d ' ')
@@ -128,6 +135,19 @@ if [ "$DOWNLOADED" -eq 0 ]; then
     --argjson failed "$FAILED" --rawfile failed_urls "$FAILED_URLS" \
     --argjson duration "$(( END_TIME - START_TIME ))" \
     '{status:"error",phase:"bundle",data:{files:[],libraries:[],attemptDir:$attempt,requested:$requested,succeeded:0,failed:$failed,failedUrls:($failed_urls | split("\n") | map(select(length > 0))),unavailableArtifacts:["bundle-analysis.json","bundle-map.json","signature-effects-candidates.json","bundle-extraction.json"]},defects:[],errors:["download-failed"],duration_ms:$duration}'
+  exit 2
+fi
+
+# Count actual retained resources before analysis or canonical promotion. A
+# successful request count cannot certify bundles that were lost or overwritten.
+SAVED_COUNT=$(find "$ATTEMPT_DIR/bundles" -type f | wc -l | tr -d ' ')
+if [ "$SAVED_COUNT" -ne "$DOWNLOADED" ]; then
+  END_TIME=$(ui_clone_now_ms)
+  jq -n --arg attempt "$ATTEMPT_DIR" --argjson requested "$FILTERED_COUNT" \
+    --argjson succeeded "$DOWNLOADED" --argjson saved "$SAVED_COUNT" \
+    --argjson failed "$FAILED" --rawfile failed_urls "$FAILED_URLS" \
+    --argjson duration "$(( END_TIME - START_TIME ))" \
+    '{status:"error",phase:"bundle",data:{files:[],libraries:[],attemptDir:$attempt,requested:$requested,succeeded:$succeeded,saved:$saved,failed:$failed,failedUrls:($failed_urls | split("\n") | map(select(length > 0))),unavailableArtifacts:["bundle-analysis.json","bundle-map.json","signature-effects-candidates.json","bundle-extraction.json"]},defects:[],errors:["bundle-count-mismatch"],duration_ms:$duration}'
   exit 2
 fi
 

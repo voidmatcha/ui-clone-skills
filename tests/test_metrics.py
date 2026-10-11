@@ -98,8 +98,8 @@ def test_severity_viewport_width() -> None:
 
 
 def test_severity_non_numeric() -> None:
-    """ref=auto → non-numeric, can't compare → ok."""
-    assert severity("fontSize", "auto", "100px") == "ok"
+    """Unequal non-numeric values cannot establish a match."""
+    assert severity("fontSize", "auto", "100px") == "warn"
 
 
 def test_severity_margin() -> None:
@@ -126,8 +126,21 @@ def test_severity_padding_shorthand_warn() -> None:
 
 
 def test_severity_shorthand_non_numeric_first_token() -> None:
-    """Shorthand with non-numeric first token (e.g. 'auto 10px') → ok (can't compare)."""
-    assert severity("margin", "auto 10px", "0px 10px") == "ok"
+    """A non-numeric shorthand token warns instead of hiding a difference."""
+    assert severity("margin", "auto 10px", "0px 10px") == "warn"
+
+
+@pytest.mark.parametrize(
+    ("reference", "candidate"),
+    [("16px", "16rem"), ("50%", "50px"), ("1rem", "2rem"), ("", "12px")],
+)
+def test_severity_unmeasurable_values_warn(reference: str, candidate: str) -> None:
+    assert severity("width", reference, candidate) == "warn"
+
+
+@pytest.mark.parametrize("value", ["auto", "inherit", "1rem", ""])
+def test_severity_identical_values_match(value: str) -> None:
+    assert severity("width", value, value) == "ok"
 
 
 def test_multiscale_ssim_tiny_image(tmp_path: Path) -> None:

@@ -21,6 +21,7 @@ import argparse
 import json
 import os  # noqa: F401 - kept as a module attribute for import-compat
 import re  # noqa: F401 - kept as a module attribute for import-compat
+import sys
 from collections.abc import Sequence  # noqa: F401 - kept for import-compat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any  # noqa: F401 - kept for import-compat
@@ -205,9 +206,16 @@ def _cmd_augment_impl(args: argparse.Namespace) -> int:
     candidates_raw = _load_json(Path(args.semantic_candidates))
 
     if not isinstance(section_map_raw, dict):
-        return 0
-    if not isinstance(impl_sections_raw, list) or not isinstance(candidates_raw, list):
-        return 0
+        print("augment-impl: section map must be a JSON object", file=sys.stderr)
+        return 2
+    if not isinstance(impl_sections_raw, list):
+        print("augment-impl: impl sections must be a JSON array", file=sys.stderr)
+        return 2
+    if not isinstance(candidates_raw, list):
+        # The candidate probe is allowed to fail upstream (`|| true`); without
+        # candidates only the section-map augmentation is skipped, not the run.
+        print("augment-impl: WARNING semantic candidates unreadable; continuing without them", file=sys.stderr)
+        candidates_raw = []
 
     augmented = augment_impl_sections_from_section_map(
         section_map_raw,

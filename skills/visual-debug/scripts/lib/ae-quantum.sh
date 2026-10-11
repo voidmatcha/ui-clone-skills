@@ -23,7 +23,7 @@ _ae_quantum_divisor() {
     printf '%s\n' "$_AE_QUANTUM_DIVISOR"
     return 0
   fi
-  local w b raw div have_magick=0
+  local w b raw div image_dir have_magick=0
   if command -v magick >/dev/null 2>&1; then
     have_magick=1
   elif ! command -v compare >/dev/null 2>&1; then
@@ -31,8 +31,9 @@ _ae_quantum_divisor() {
     printf '1\n'
     return 0
   fi
-  w="$(mktemp -u).png"
-  b="$(mktemp -u).png"
+  image_dir="$(mktemp -d "${TMPDIR:-/tmp}/ui-clone-ae.XXXXXX")" || return 1
+  w="$image_dir/white.png"
+  b="$image_dir/black.png"
   if [ "$have_magick" = "1" ]; then
     magick -size 2x2 xc:white "$w" 2>/dev/null
     magick -size 2x2 xc:black "$b" 2>/dev/null
@@ -43,6 +44,7 @@ _ae_quantum_divisor() {
     raw="$(compare -metric AE "$w" "$b" null: 2>&1 | head -1 | awk '{print $1}')"
   fi
   rm -f "$w" "$b" 2>/dev/null || true
+  rmdir "$image_dir" 2>/dev/null || true
   # 4 differing pixels expected. divisor = round(raw / 4), floored at 1.
   div="$(awk -v r="$raw" 'BEGIN{
     if (r == "" || r+0 <= 4) { print 1 }

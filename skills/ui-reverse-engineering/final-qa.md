@@ -37,8 +37,7 @@ settling, and six widths (1440/768/390 fully; 1024/1280/1600 for height/DOM):
 
 Main widths check typography/images; 1440 adds keyframes, reveals, and hover.
 After QA, read `<ref-root>/<component>/fast-qa.md` (`tmp/ref` by default),
-then failing JSON rows. Targeted `--widths` runs write
-`fast-qa-iteration.md`. Exit 0 requires all rows to pass.
+then failing JSON rows. Exit 0 requires all rows to pass.
 
 Reconcile every `opaqueFrameInspections` row with `ROUTING.md`, even without GPU.
 Unknown/malformed rows are `INCOMPLETE`; auxiliary frames need
@@ -49,7 +48,7 @@ A parent canvas cannot certify embedded content. Older manifests use
 
 Default `--jobs 2` isolates browser pairs; use `--jobs 1` under pressure.
 Run applicable video/click/hover recorders sequentially with Fast QA.
-`--widths <w>` writes iteration-only reports; omit it for final six-width QA.
+`--widths <w>` writes iteration-only `fast-qa-iteration.md`; omit it for final six-width QA.
 
 ## 2. Motion QA
 
@@ -89,11 +88,9 @@ For observed scroll motion absent from `motion.json`, set
 `UI_CLONE_OBSERVED_SCROLL=1`. Missing/malformed `motion.json` is `INCOMPLETE`.
 
 Transient lifecycle overlays schedule splash even without WAAPI; for an intro
-missed by the probe, set `UI_CLONE_OBSERVED_SPLASH=1`. In matched fresh
-contexts, verify loader appearance, animation, exit, and control release.
-Unclassified IO/WAAPI candidates remain `INCOMPLETE`. Calibrate random physics
-against repeated references; structural parity does not prove matching random
-trajectories.
+missed by the probe, set `UI_CLONE_OBSERVED_SPLASH=1`. Unclassified IO/WAAPI
+candidates remain `INCOMPLETE`. Calibrate random physics against repeated
+references; structural parity does not prove matching random trajectories.
 
 Test reversible controls in both directions and dependent state. For wheel/drag
 mismatches, align post-intro baselines and compare event timing, capture/cancel,
@@ -115,8 +112,8 @@ repair queue:
 python -m ui_clone.fast repair-plan <url> <impl-url> <component> <session> --impl-root impl
 ```
 
-It writes schema-v2 `repair-plan.json` with failing widths/states, capture
-errors, evidence, diagnosis, and rerun commands. `queueEmpty` means no routed
+It writes schema-v2 `repair-plan.json` with failing widths/states, unmatched
+sections, evidence, diagnosis, and rerun commands. `queueEmpty` means no routed
 failure remains; `needsFullVerification` stays true. Follow `nextCommand`, fix
 the source defect, and rebuild the plan. Use `CLICK_TARGET_IDS` for targeted
 click reruns. This is routing, not acceptance: rerun full Fast QA and applicable
@@ -132,8 +129,9 @@ For every failing row, decide before editing:
   report it with a reproducer instead of changing the clone to satisfy it.
 
 Fix the source, then rerun only the affected check; unchanged retries add no
-evidence. Keep raw logs on disk; inspect verdicts and failing rows. Run full QA at the end. If two attempts leave a failure unexplained, follow
-[visual-debug](../visual-debug/SKILL.md).
-When a resource limit interrupts verification, retain the partial attempt; report
-the last completed phase, remaining checks as `NOTRUN` or `UNMEASURABLE`, and the next command. Do not treat interrupted motion as a pass or
-discard existing captures to make a retry fit.
+evidence. Retain logs; repair failures until resolved or an explicit scope/resource
+limit stops work. Run full QA after the final edit. If two attempts leave a
+failure unexplained, follow [visual-debug](../visual-debug/SKILL.md).
+When a resource limit interrupts verification, retain the partial attempt and
+report the last completed phase, remaining checks as `NOTRUN` or `UNMEASURABLE`,
+and the next command. Interrupted motion is not a pass; keep existing captures.

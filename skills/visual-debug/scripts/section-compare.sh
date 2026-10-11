@@ -1786,7 +1786,7 @@ PY
     python3 -m ui_clone.section_compare_sections augment-impl \
     "$SECTION_MAP_FILE" \
     "$DIR/sections/impl-sections.json" \
-    "$DIR/sections/impl-semantic-candidates.json" 2>/dev/null || true
+    "$DIR/sections/impl-semantic-candidates.json" || exit $?
 
   if [ "$REUSE_FROZEN_REF" != "1" ]; then
     python3 - "$SECTION_MAP_FILE" "$DIR/sections/ref-sections.json" 2>/dev/null <<'PY' || true

@@ -6,12 +6,15 @@ hover-delta classification) plus the orchestration functions with
 ``ui_clone.fast.qa``'s browser primitives monkeypatched, so no agent-browser
 session is required.
 """
+
 from __future__ import annotations
 
 import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
+
+import pytest
 
 from ui_clone.fast import qa_motion as qm
 
@@ -99,11 +102,8 @@ def test_match_reveal_by_text_skips_empty_text() -> None:
     assert qm.match_reveal_by_text(ref, impl) == {}
 
 
-def test_match_reveal_by_text_pairs_duplicates_without_size_info() -> None:
-    # With no size info (both sides default to 0x0, equal distance to
-    # everything), matching reduces to DOM order — the 1st ref occurrence of
-    # a text maps to the 1st impl occurrence, the 2nd to the 2nd, never both
-    # to the 1st.
+def test_match_reveal_by_text_refuses_duplicates_without_identity() -> None:
+    # DOM order alone cannot resolve repeated labels.
     ref = [
         {"idx": 0, "text": "hero copy"},
         {"idx": 4, "text": "hero copy"},
@@ -115,7 +115,7 @@ def test_match_reveal_by_text_pairs_duplicates_without_size_info() -> None:
         {"idx": 30, "text": "unique"},
     ]
     matches = qm.match_reveal_by_text(ref, impl)
-    assert matches == {0: 10, 4: 20, 9: 30}
+    assert matches == {9: 30}
 
 
 def test_match_reveal_by_text_prefers_hidden_candidate_on_size_tie() -> None:
@@ -143,7 +143,7 @@ def test_match_reveal_by_text_skips_ref_duplicate_with_no_impl_counterpart() -> 
     ref = [{"idx": 0, "text": "dup"}, {"idx": 1, "text": "dup"}, {"idx": 2, "text": "dup"}]
     impl = [{"idx": 0, "text": "dup"}]
     matches = qm.match_reveal_by_text(ref, impl)
-    assert matches == {0: 0}
+    assert matches == {}
 
 
 def test_match_reveal_by_text_prefers_same_size_duplicate_over_decoy() -> None:
@@ -227,6 +227,59 @@ def test_reveal_candidates_js_does_not_require_declared_transition() -> None:
     js = qm._reveal_candidates_js([])
     assert "transitionDuration" not in js
     assert "animationName" not in js
+
+
+def test_opacity_zero_image_without_text_is_not_a_reveal_candidate() -> None:
+    """An image can be hidden on the reference but cannot join text-only impl probes."""
+    import subprocess
+
+    js = qm._reveal_candidates_js([])
+    harness = """
+const root = {tagName:'HTML', nodeType:1, parentElement:null, previousElementSibling:null};
+const image = {
+  tagName:'IMG', nodeType:1, parentElement:root, previousElementSibling:null,
+  innerText:'', classList:[], id:'',
+  getAttribute: () => null, hasAttribute: () => false,
+  closest: () => null, matches: () => false,
+  getBoundingClientRect: () => ({width:100,height:80,left:0,top:0}),
+  setAttribute: () => {}
+};
+globalThis.document = {querySelectorAll: () => [image]};
+globalThis.getComputedStyle = () => ({display:'block',visibility:'visible',opacity:'0',transform:'none'});
+globalThis.scrollX = 0; globalThis.scrollY = 0;
+process.stdout.write(REVEAL_JS);
+""".replace("REVEAL_JS", js)
+    result = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == []
+
+
+def test_parallax_only_candidate_is_routed_without_a_false_reveal_pass() -> None:
+    js = qm._reveal_candidates_js([])
+    assert "plugins.includes('parallax')" in js
+    assert "!plugins.includes('reveal')" in js
+    assert "parallaxOnly" in js
+
+    qa = MagicMock()
+    qa.DEFAULT_VIEWPORT_HEIGHT = 900
+    qa._doc_height.side_effect = [1800.0, 1800.0]
+    ref = [{"idx": 0, "text": "class a", "parallaxOnly": True,
+            "opacity": 1, "transform": "matrix(1, 0, 0, 1, 0, 90)"}]
+    impl = [{"idx": 3, "text": "class a"}]
+    states = [{"0": {"opacity": 1, "transform": "matrix(1, 0, 0, 1, 0, 90)"}},
+              {"0": {"opacity": 1, "transform": "matrix(1, 0, 0, 1, 0, -90)"}},
+              {"0": {"opacity": 1, "transform": "none"}}]
+    impl_states = [{"3": {"opacity": 1, "transform": "matrix(1, 0, 0, 1, 0, 90)"}},
+                   {"3": {"opacity": 1, "transform": "matrix(1, 0, 0, 1, 0, -90)"}},
+                   {"3": {"opacity": 1, "transform": "none"}}]
+    evals, unwraps = _pass_sequence(ref, impl, states, impl_states)
+    qa._eval_text.side_effect = evals
+    qa._unwrap_eval_json.side_effect = unwraps
+    result = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), qa)
+    assert result["pass"] is False
+    assert result["status"] == "unmeasurable"
+    assert result["checked"] == 0
+    assert result["failures"] == []
+    assert result["unresolved"][0]["status"] == "routed"
 
 
 def test_reveal_candidate_collectors_keep_aria_hidden_visuals() -> None:
@@ -468,6 +521,14 @@ def test_transition_fires_result_fail_when_one_does_not_fire() -> None:
     assert ".b" in row["detail"]
 
 
+def test_transition_fires_missing_impl_selector_fails(monkeypatch: Any) -> None:
+    monkeypatch.setattr(qm, "_measure_hover_delta", lambda session, _selector, _qa: (True, {}, {}) if session == "ref" else None)
+    row = qm._run_transition_fires("ref", "impl", {"transitions": [{"example": ".missing", "property": "color"}]}, MagicMock())
+    assert row["pass"] is False
+    assert row["entries"][0]["outcome"] == "fail"
+    assert row["entries"][0]["reason"] == "selector not found on impl"
+
+
 def test_run_transition_fires_no_transitions_recorded() -> None:
     qa = MagicMock()
     row = qm._run_transition_fires("ref", "impl", {}, qa)
@@ -549,3 +610,172 @@ def test_run_motion_checks_restores_scroll_and_returns_three_rows(monkeypatch: A
     assert fake_qa._scroll_to.call_count >= 2
     fake_qa._scroll_to.assert_any_call("ref-sess", 0)
     fake_qa._scroll_to.assert_any_call("impl-sess", 0)
+
+
+@pytest.mark.parametrize("ref,impl", [("200", "200px"), ("100px", "100"), ("-1.5", "-1.50px")])
+def test_stroke_dashoffset_user_units_equal_px(ref: str, impl: str) -> None:
+    assert (
+        qm.keyframe_step_diffs(
+            [{"stop": "100%", "stroke-dashoffset": ref}],
+            [{"stop": "100%", "stroke-dashoffset": impl}],
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize("impl", ["200%", "200em", "calc(200px)", "201px", "200.001px", ""])
+def test_stroke_dashoffset_preserves_context_and_numeric_differences(impl: str) -> None:
+    assert qm.keyframe_step_diffs(
+        [{"stop": "100%", "stroke-dashoffset": "200"}],
+        [{"stop": "100%", "stroke-dashoffset": impl}],
+    )
+
+
+def test_unitless_px_normalization_does_not_apply_to_other_properties() -> None:
+    assert qm.keyframe_step_diffs(
+        [{"stop": "100%", "width": "200"}], [{"stop": "100%", "width": "200px"}]
+    )
+
+
+def test_repeated_reveal_text_matches_semantic_section_before_size() -> None:
+    ref = [{"idx": 1, "text": "underground", "sectionKey": "section_technology", "w": 200, "h": 40}]
+    impl = [
+        {"idx": 2, "text": "underground", "sectionKey": "section_about", "w": 200, "h": 40},
+        {"idx": 8, "text": "underground", "sectionKey": "section_technology", "w": 210, "h": 40},
+    ]
+    assert qm.match_reveal_by_text(ref, impl) == {1: 8}
+    assert qm.match_reveal_by_text(ref, impl[:1]) == {}
+
+
+def test_section_heading_can_identify_rebuilt_section_without_preserved_classes() -> None:
+    ref = [{"idx": 1, "text": "underground", "sectionHeading": "Technology"}]
+    impl = [
+        {"idx": 2, "text": "underground", "sectionHeading": "About"},
+        {"idx": 8, "text": "underground", "sectionHeading": "Technology"},
+    ]
+    assert qm.match_reveal_by_text(ref, impl) == {1: 8}
+
+
+def test_partial_unmatched_reveals_cannot_pass(monkeypatch: Any) -> None:
+    monkeypatch.setattr(
+        qm,
+        "_reveal_trigger_pass",
+        lambda *_: {
+            "checked": 1,
+            "matched": 1,
+            "failures": [],
+            "note": None,
+            "unresolved": [{"text": "underground", "reason": "ambiguous"}],
+        },
+    )
+    row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), MagicMock())
+    assert row["pass"] is False
+    assert row["status"] == "unmeasurable"
+    assert row["unresolved"][0]["text"] == "underground"
+
+
+def test_unmatched_reveal_pass_records_unresolved_candidates() -> None:
+    qa = MagicMock()
+    qa._unwrap_eval_json.side_effect = [[{"idx": 1, "text": "absent"}], []]
+    row = qm._reveal_trigger_pass("ref", "impl", None, qa)
+    assert row["checked"] == 0
+    assert row["unresolved"][0]["text"] == "absent"
+
+
+def test_confirmation_missing_evidence_cannot_be_timing_noise(monkeypatch: Any) -> None:
+    monkeypatch.setattr(qm.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        qm,
+        "_reveal_trigger_pass",
+        MagicMock(
+            side_effect=[
+                {
+                    "checked": 1,
+                    "failures": [{"candidateId": "x", "category": "never-reveals"}],
+                    "note": None,
+                },
+                {"checked": 0, "failures": [], "note": "no candidates"},
+            ]
+        ),
+    )
+    row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), MagicMock())
+    assert row["pass"] is False
+    assert row["status"] == "unmeasurable"
+
+
+
+def test_known_section_cannot_match_unidentified_same_text_candidate() -> None:
+    assert qm.match_reveal_by_text(
+        [{"idx": 1, "text": "underground", "sectionKey": "section_technology"}],
+        [{"idx": 8, "text": "underground"}],
+    ) == {}
+
+
+
+def test_unmatched_candidate_does_not_hide_confirmed_matched_failure(monkeypatch: Any) -> None:
+    monkeypatch.setattr(qm.time, "sleep", lambda _: None)
+    qa = MagicMock()
+    qa.DEFAULT_VIEWPORT_HEIGHT = 900
+    qa._doc_height.side_effect = [1800.0] * 4
+    ref_candidates = [
+        {"idx": 0, "text": "zinc", "sectionKey": "section_minerals", "opacity": 0},
+        {"idx": 1, "text": "underground", "sectionKey": "section_technology", "opacity": 0},
+    ]
+    impl_candidates = [
+        {"idx": 3, "text": "zinc", "sectionKey": "section_minerals", "opacity": 0},
+        {"idx": 4, "text": "underground", "sectionKey": "section_about", "opacity": 1},
+    ]
+    ref_states = [{"0": {"opacity": opacity, "transform": "none"}} for opacity in [0, 1, 1]]
+    impl_states = [{"3": {"opacity": 0, "transform": "none"}} for _ in range(3)]
+    eval1, unwrap1 = _pass_sequence(ref_candidates, impl_candidates, ref_states, impl_states)
+    eval2, unwrap2 = _pass_sequence(ref_candidates, impl_candidates, ref_states, impl_states)
+    qa._eval_text.side_effect = eval1 + eval2
+    qa._unwrap_eval_json.side_effect = unwrap1 + unwrap2
+    row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), qa)
+    assert row["pass"] is False
+    assert row["status"] == "unmeasurable"
+    assert row["checked"] == 1
+    assert [failure["text"] for failure in row["failures"]] == ["zinc"]
+    assert row["failures"][0]["category"] == "never-reveals"
+    assert row["observedFailures"] == row["failures"]
+    assert [entry["text"] for entry in row["unresolved"]] == ["underground"]
+    assert qa._reload.call_count == 2
+
+
+@pytest.mark.parametrize("status", ["pass", "fail", "skip", "missing"])
+def test_reveal_pass_records_every_matched_pair_outcome(monkeypatch: Any, status: str) -> None:
+    monkeypatch.setattr(qm.time, "sleep", lambda _: None)
+    qa = MagicMock()
+    qa.DEFAULT_VIEWPORT_HEIGHT = 900
+    qa._doc_height.side_effect = [1800.0, 1800.0]
+    ref_candidates = [{"idx": 0, "text": "zinc", "signature": "section>div>p"}]
+    impl_candidates = [{"idx": 3, "text": "zinc", "signature": "section>p"}]
+    qa._unwrap_eval_json.side_effect = [ref_candidates, impl_candidates]
+    ref_seq = [{"opacity": value, "transform": "none"} for value in [0, 1, 1]]
+    impl_seq = [{"opacity": value, "transform": "none"} for value in [0, 1, 1]]
+    if status == "fail":
+        impl_seq = [{"opacity": 0, "transform": "none"}] * 3
+    elif status == "skip":
+        ref_seq = [{"opacity": 0, "transform": "none"}] * 3
+    samples = ({"0": ref_seq}, {} if status == "missing" else {"3": impl_seq})
+    monkeypatch.setattr(qm, "_sample_reveal_states_pair", lambda *_: samples)
+    row = qm._reveal_trigger_pass("ref", "impl", None, qa)
+    assert len(row["outcomes"]) == 1
+    outcome = row["outcomes"][0]
+    assert outcome["status"] == status
+    assert outcome["candidateId"] == "ref:text=zinc|path=section>div>p|impl:text=zinc|path=section>p"
+    assert row["checked"] == (1 if status in {"pass", "fail"} else 0)
+    assert bool(row["unresolved"]) == (status == "missing")
+    if status == "fail":
+        assert row["failures"][0]["candidateId"] == outcome["candidateId"]
+        assert outcome["category"] == "never-reveals"
+
+
+def test_initial_non_revealing_pair_remains_inapplicable(monkeypatch: Any) -> None:
+    monkeypatch.setattr(qm, "_reveal_trigger_pass", lambda *_: {
+        "checked": 0, "matched": 1, "failures": [], "note": None, "unresolved": [],
+        "outcomes": [{"candidateId": "closed-modal", "status": "skip"}],
+    })
+    row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), MagicMock())
+    assert row["pass"] is True
+    assert row["checked"] == 0

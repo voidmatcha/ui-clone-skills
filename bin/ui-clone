@@ -18,7 +18,8 @@ Usage:
   ui-clone gpu <impl-url> <component> <session> [options]
   ui-clone qa <ref-url> <impl-url> <component> <session> [options]
   ui-clone repair-plan <ref-url> <impl-url> <component> <session> --impl-root <path> [options]
-  ui-clone fast <recon|gpu|qa|repair-plan> ...
+  ui-clone routes <ref-url> <impl-url> <component> <session> [options]
+  ui-clone fast <recon|gpu|qa|repair-plan|routes> ...
   ui-clone hooks enable|disable|status [--project-root <path>] [--json]
   ui-clone teardown <ref-dir> [--out <path>]
 

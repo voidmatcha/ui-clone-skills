@@ -4,6 +4,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 from ui_clone.section_compare_sections import (
     augment_impl_sections_from_section_map,
     build_crop_manifest,
@@ -2085,3 +2087,30 @@ def test_pair_sections_does_not_lock_shared_swiper_state_token() -> None:
     )
     assert main_news["impl"]["rect"]["top"] == 930
     assert main_news["pairing"] == "anchor-locked"
+
+
+@pytest.mark.parametrize("invalid_index", [0, 1])
+def test_augment_cli_rejects_malformed_input(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], invalid_index: int,
+) -> None:
+    paths = [tmp_path / name for name in ("map.json", "impl.json", "candidates.json")]
+    payloads: tuple[object, ...] = ({}, [], [])
+    for path, data in zip(paths, payloads, strict=True):
+        path.write_text(json.dumps(data))
+    paths[invalid_index].write_text("{broken")
+    original = paths[1].read_text()
+    assert main(["augment-impl", *(str(path) for path in paths)]) == 2
+    assert "augment-impl:" in capsys.readouterr().err
+    assert paths[1].read_text() == original
+
+
+def test_augment_cli_tolerates_unreadable_candidates(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths = [tmp_path / name for name in ("map.json", "impl.json", "candidates.json")]
+    payloads: tuple[object, ...] = ({}, [], [])
+    for path, data in zip(paths, payloads, strict=True):
+        path.write_text(json.dumps(data))
+    paths[2].write_text("Error: eval failed")
+    assert main(["augment-impl", *(str(path) for path in paths)]) == 0
+    assert "WARNING" in capsys.readouterr().err

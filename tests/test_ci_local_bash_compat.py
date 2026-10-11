@@ -90,7 +90,12 @@ def _make_parity_repo(tmp_path: Path, *, slow_guard: bool = False) -> Path:
     repo = tmp_path / "parity-repo"
     script = repo / "scripts" / "ci" / "test-parity.sh"
     script.parent.mkdir(parents=True)
-    shutil.copy2(TEST_PARITY, script)
+    # These fixtures test worktree ownership and signal cleanup with tiny
+    # fake guards; policy-section mutations run against the real checkout.
+    parity_source = TEST_PARITY.read_text(encoding="utf-8")
+    begin = parity_source.index("# Guard mutations exercise policy checks;")
+    end = parity_source.index("# Case 1: secret scanner", begin)
+    script.write_text(parity_source[:begin] + parity_source[end:], encoding="utf-8")
 
     (repo / "AGENTS.md").write_text("generated policy\n", encoding="utf-8")
     codex_manifest = repo / ".codex-plugin" / "plugin.json"

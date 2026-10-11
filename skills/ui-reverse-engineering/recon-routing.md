@@ -9,10 +9,9 @@ and per-step status. Retry failed probes; absence after a failure is unknown.
 
 If `sectionSpecCoverage.status` is `incomplete`, follow
 [section-spec coverage](section-spec-coverage.md) before building from the
-partial structure; a full scroll sweep does not repair a truncated spec.
-Inspect `dynamicSectionStates.captures` for scroll-inserted markup absent from
-settled specs; if those rows are incomplete, follow
-[section-spec coverage](section-spec-coverage.md).
+partial structure; a full scroll sweep does not repair a truncated spec. Do the
+same when `dynamicSectionStates.captures` (scroll-inserted markup absent from
+settled specs) has incomplete rows.
 
 Read `load-lifecycle-summary.json` before settled markup (older captures use
 `load-lifecycle.json`); check truncation and `scanLimited`, then inspect needed
@@ -86,12 +85,10 @@ bank, wallet, or checkout; keep the user's authority and requested scope intact.
   Record applicability, including absent families, per [final-qa.md](final-qa.md).
 - When an observed click control is absent from automatic click discovery
   (for example, a script-bound `div` or a canvas control), add it to the
-  ref dir's existing `transition-spec.json` as a click transition with a
-  stable `id` and exact `selector`. Example:
+  ref dir's `transition-spec.json` with a stable `id` and exact `selector`:
   `{"transitions":[{"id":"menu","trigger":"click","selector":".menu-control"}]}`.
-  The click comparator treats these observed controls as required targets,
-  outside its speculative first-N discovery cap. A missing selector or an
-  unmeasurable comparison remains incomplete, never a clean skip.
+  The click comparator treats these as required targets outside its first-N
+  discovery cap. A missing selector or unmeasurable comparison stays incomplete.
 - `TEARDOWN.md`: run `python -m ui_clone.teardown tmp/ref/<component>` for the
   deterministic evidence summary. Expand it with stack, design system, exact
   effect parameters, and build plan for a decode request or useful handoff;

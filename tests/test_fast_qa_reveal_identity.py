@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 from ui_clone.fast import qa_motion as qm
 
 
@@ -22,6 +24,15 @@ def _failure(candidate_id: str, category: str) -> dict[str, str]:
     }
 
 
+def _pass_result(
+    failures: list[dict[str, str]], outcomes: list[dict[str, str]] | None = None
+) -> dict[str, Any]:
+    return {
+        "checked": 2, "matched": 2, "failures": failures, "note": None,
+        "outcomes": outcomes if outcomes is not None else [dict(f, status="fail") for f in failures],
+    }
+
+
 def _run_two_passes(monkeypatch: Any, first_failure: dict[str, str], second_failure: dict[str, str]) -> dict[str, Any]:
     monkeypatch.setattr(qm.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(
@@ -29,8 +40,8 @@ def _run_two_passes(monkeypatch: Any, first_failure: dict[str, str], second_fail
         "_reveal_trigger_pass",
         MagicMock(
             side_effect=[
-                {"checked": 2, "matched": 2, "failures": [first_failure], "note": None},
-                {"checked": 2, "matched": 2, "failures": [second_failure], "note": None},
+                _pass_result([first_failure]),
+                _pass_result([second_failure]),
             ]
         ),
     )
@@ -38,7 +49,8 @@ def _run_two_passes(monkeypatch: Any, first_failure: dict[str, str], second_fail
     return qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), qa)
 
 
-def test_duplicate_text_different_nodes_and_categories_do_not_confirm(monkeypatch: Any) -> None:
+@pytest.mark.parametrize("second_category", ["static-at-load", "never-reveals"])
+def test_duplicate_text_different_nodes_do_not_confirm(monkeypatch: Any, second_category: str) -> None:
     first = _failure(
         "ref:text=shared truncated copy|path=html>body>div:nth-of-type(1)"
         "|impl:text=shared truncated copy|path=html>body>div:nth-of-type(1)",
@@ -47,14 +59,15 @@ def test_duplicate_text_different_nodes_and_categories_do_not_confirm(monkeypatc
     second = _failure(
         "ref:text=shared truncated copy|path=html>body>div:nth-of-type(1)>p:nth-of-type(1)"
         "|impl:text=shared truncated copy|path=html>body>div:nth-of-type(1)>p:nth-of-type(1)",
-        "never-reveals",
+        second_category,
     )
 
     row = _run_two_passes(monkeypatch, first, second)
 
-    assert row["pass"] is True
+    assert row["pass"] is False
+    assert row["status"] == "unmeasurable"
     assert row["failures"] == []
-    assert "did not reproduce" in row["detail"]
+    assert "absent" in row["unresolved"][0]["reason"]
 
 
 def test_same_node_with_different_failure_category_does_not_confirm(monkeypatch: Any) -> None:
@@ -66,8 +79,10 @@ def test_same_node_with_different_failure_category_does_not_confirm(monkeypatch:
         _failure(candidate_id, "never-reveals"),
     )
 
-    assert row["pass"] is True
+    assert row["pass"] is False
+    assert row["status"] == "unmeasurable"
     assert row["failures"] == []
+    assert "different category" in row["unresolved"][0]["reason"]
 
 
 def test_same_node_with_same_failure_category_confirms(monkeypatch: Any) -> None:
@@ -93,3 +108,66 @@ def test_candidate_identity_uses_text_occurrence_and_geometry_without_path() -> 
     assert wrapper != child
     assert "occurrence=0" in wrapper
     assert "occurrence=1" in child
+
+
+def _run_results(monkeypatch: Any, first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    monkeypatch.setattr(qm.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(qm, "_reveal_trigger_pass", MagicMock(side_effect=[first, second]))
+    return qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), MagicMock())
+
+
+def test_failing_pair_disappears_while_unrelated_pair_passes(monkeypatch: Any) -> None:
+    failure = _failure("zinc", "never-reveals")
+    row = _run_results(monkeypatch, _pass_result([failure]),
+                       _pass_result([], [{"candidateId": "other", "status": "pass"}]))
+    assert row["pass"] is False
+    assert row["status"] == "unmeasurable"
+    assert row["failures"] == []
+    assert row["unresolved"][0]["candidateId"] == "zinc"
+    assert row["observedFailures"] == [failure]
+
+
+def test_same_pair_skip_cannot_dismiss_observed_failure(monkeypatch: Any) -> None:
+    failure = _failure("zinc", "never-reveals")
+    row = _run_results(monkeypatch, _pass_result([failure]),
+                       _pass_result([], [{"candidateId": "zinc", "status": "skip"}]))
+    assert row["pass"] is False
+    assert row["status"] == "unmeasurable"
+    assert "skip" in row["unresolved"][0]["reason"]
+
+
+def test_same_pair_missing_samples_cannot_dismiss_observed_failure(monkeypatch: Any) -> None:
+    failure = _failure("zinc", "never-reveals")
+    row = _run_results(monkeypatch, _pass_result([failure]),
+                       _pass_result([], [{"candidateId": "zinc", "status": "missing"}]))
+    assert row["pass"] is False
+    assert row["status"] == "unmeasurable"
+    assert "missing" in row["unresolved"][0]["reason"]
+
+
+def test_same_pair_explicit_recovery_dismisses_transient_failure(monkeypatch: Any) -> None:
+    failure = _failure("zinc", "never-reveals")
+    row = _run_results(monkeypatch, _pass_result([failure]),
+                       _pass_result([], [{"candidateId": "zinc", "status": "pass"}]))
+    assert row["pass"] is True
+    assert row["failures"] == []
+    assert "timing noise" in row["detail"]
+
+
+def test_missing_confirmation_outcomes_are_not_implicit_recovery(monkeypatch: Any) -> None:
+    failure = _failure("zinc", "never-reveals")
+    row = _run_results(monkeypatch, _pass_result([failure]),
+                       {"checked": 2, "matched": 2, "failures": [], "note": None})
+    assert row["status"] == "unmeasurable"
+    assert row["pass"] is False
+
+
+def test_confirmed_failure_survives_another_pair_disappearing(monkeypatch: Any) -> None:
+    confirmed = _failure("stable", "never-reveals")
+    missing = _failure("zinc", "never-reveals")
+    row = _run_results(monkeypatch, _pass_result([confirmed, missing]), _pass_result([confirmed]))
+    assert row["pass"] is False
+    assert row["status"] == "unmeasurable"
+    assert row["failures"] == [confirmed]
+    assert row["observedFailures"] == [confirmed, missing]
+    assert row["unresolved"][0]["candidateId"] == "zinc"

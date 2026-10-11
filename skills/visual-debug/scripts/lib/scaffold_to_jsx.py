@@ -2530,6 +2530,10 @@ def _root_emission_class_state():
     root_cls = safe_class_name(structure.get("class") or "")
     if not root_cls and root_tag in ("body", "html"):
         root_cls = _root_scope_class(structure)
+        # Preserved page wrappers already provide their CSS namespace. Borrowing
+        # it onto App as well would duplicate the theme and its self-scoped rules.
+        if root_cls and any(group[3] == root_cls for group in globals().get("WRAPPER_GROUPS", [])):
+            root_cls = ""
     io_active_class = _io_class_reveal_match({"tag": root_tag, "class": root_cls})
     emitted_cls = root_cls
     if io_active_class:
@@ -3247,6 +3251,18 @@ def _root_scope_class(node):
         if not kids:
             return ""
         principal = max(kids, key=_subtree_size)
+        # A section's descendant selectors are local styles, not page scope.
+        # Never walk through a section-map landmark looking for a namespace.
+        section_classes = [
+            set(str(s.get("cls") or s.get("className") or "").split())
+            for s in globals().get("sections", []) if isinstance(s, dict)
+        ]
+        principal_tag = (principal.get("tag") or "").lower()
+        principal_tokens = set(str(principal.get("class") or "").split())
+        if principal_tag in {"section", "article", "footer", "header"} or (
+            principal_tag != "main" and any(tokens and tokens <= principal_tokens for tokens in section_classes)
+        ):
+            return ""
         cls = safe_class_name(principal.get("class") or "")
         if cls and _scopes_ref_css(cls):
             return cls
@@ -3284,11 +3300,14 @@ def _warn_unmatched_scope(root_cls):
 
     token, count = Counter(toks).most_common(1)[0]
     pct = count / total_blocks
-    if pct >= 0.40 and token not in set(root_cls.split()):
+    emitted_scope_tokens = set(root_cls.split())
+    for group in globals().get("WRAPPER_GROUPS", []):
+        emitted_scope_tokens.update(group[3].split())
+    if pct >= 0.40 and token not in emitted_scope_tokens:
         sys.stderr.write(
             f"scaffold-to-jsx: WARNING — ref CSS scopes ~{pct:.0%} of rules under "
-            f"'.{token} ' but the emitted root class ({root_cls or 'none'!r}) does "
-            f"not carry it; those rules will not match (see Fix 130 "
+            f"'.{token} ' but no emitted ancestor class carries it "
+            f"(root: {root_cls or 'none'!r}); those rules will not match (see Fix 130 "
             f"_root_scope_class).\n"
         )
 
@@ -5654,12 +5673,15 @@ def _split_text_collapse(node):
     }
     has_interactive = [False]
     has_non_text_role = [False]
+    has_structural_descendant = [False]
     visible_span_leaves = [0]
 
     def collect(n):
         if not isinstance(n, dict):
             return
         tag = (n.get("tag") or "").lower()
+        if n is not node and tag not in {"div", "span", "br"}:
+            has_structural_descendant[0] = True
         if tag in _INTERACTIVE:
             has_interactive[0] = True
         role = (n.get("role") or "").strip().lower()
@@ -5675,7 +5697,10 @@ def _split_text_collapse(node):
             collect(c)
 
     collect(node)
-    if has_non_text_role[0]:
+    # Char density alone also matches whole sections full of animated copy.
+    # Keep media, controls and semantic text containers for their own render
+    # pass instead of flattening all of them into one text div.
+    if has_non_text_role[0] or has_interactive[0] or has_structural_descendant[0]:
         return None
     visible = [leaf for leaf in leaves if leaf.strip()]
     if len(visible) < 10:
@@ -6588,6 +6613,27 @@ def find_subtree_for_section(root, section, consumed, min_doc=-1):
 structure = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 
 
+def _validate_structure(node, path="root"):
+    # The established root contract permits an omitted tag (emitted as main).
+    # Descendants need actual tags; a root default cannot invent their subtree.
+    if not isinstance(node, dict) or not isinstance(node.get("tag", "main" if path == "root" else None), str):
+        raise ValueError(f"insufficient structure at {path}: expected a tagged DOM node")
+    if node.get("truncated") or node.get("childrenTruncated") or node.get("truncatedFields"):
+        raise ValueError(f"truncated structure at {path}: regenerate complete DOM evidence")
+    children = node.get("children", [])
+    if not isinstance(children, list):
+        raise ValueError(f"insufficient structure at {path}: children must be a list")
+    for i, child in enumerate(children):
+        _validate_structure(child, f"{path}/{i}")
+
+
+try:
+    _validate_structure(structure)
+except ValueError as exc:
+    print(f"scaffold-to-jsx: {exc}", file=sys.stderr)
+    sys.exit(2)
+
+
 def _index_node_ancestor_classes(node, ancestors=(), parent=None):
     if not isinstance(node, dict):
         return
@@ -7015,9 +7061,8 @@ for i, sec in enumerate(sections):
     _rev0 = REVEAL_RESETS[0]
     _scrub0 = SCRUB_SCALE_STAMPED[0]
     if subtree is None:
-        # Couldn't locate the subtree — emit a stub that imports the section
-        # placeholder. Phase-5b visual-judge will surface this gap.
-        body = f'  <section data-scaffold-warn="subtree-not-found-for-{name}" />'
+        print(f"scaffold-to-jsx: insufficient structure: section {name} not found", file=sys.stderr)
+        sys.exit(2)
     else:
         body = render(subtree, indent=2, hover_rules=hover_rules)
 
@@ -7537,32 +7582,12 @@ def _css_child_scopes_direct_child(anc):
 
 
 def _wrapper_ancestor_meta(anc):
-    """Return (tag, class, style_dict) for a re-emittable wrapper ancestor, or
-    None when re-emitting it is not warranted.
+    """Retain a captured ancestor while avoiding synthesized document heights.
 
-    SCOPE (deliberately narrow) — a UNION of two signals, either of which means
-    flat emission loses something the ref depends on:
-
-      1. The ancestor is the CONTAINING BLOCK for a position:absolute full-bleed
-         backdrop child (e.g. card_bg). The backdrop needs a relative ancestor to
-         paint, and flat emission drops it.
-      2. In forensic className-only mode ONLY, the ref CSS scopes one of the
-         ancestor's direct children through a CHILD combinator
-         (`.lineInTheSand > .container`). Forensic mode delegates layout to the
-         mirrored ref CSS, so dropping the wrapper silently deletes that rule.
-         See `_css_child_scopes_direct_child` for why this is restricted to `>`.
-
-    Pure background-band wrappers (the `dark`/`sand` regions) are still NOT
-    handled here: the existing Fix 88 per-section full-bleed band logic already
-    paints those. The structure root is excluded by the caller (it is already the
-    App root). No min-height/height is ever carried — the content sections size
-    the flow; the absolute backdrop carries its own height and fills the region
-    the content defines.
-
-    NOTE on Fix 117: widening this PREDICATE cannot re-trigger that cascade. Fix
-    117 was a PAYLOAD defect — it baked the ancestor's captured height (4580px) as
-    a min-height, inflating flow. The payload below is position (+ background)
-    only and never carries a height, whichever branch admits the wrapper."""
+    Backdrop and CSS-band owners keep their specialized payloads. Ordinary
+    wrappers retain captured styles, unbaked against mirrored CSS; scrollers
+    and authored inline heights retain their scroll viewport dimensions.
+    """
     backdrop = _has_absolute_backdrop_child(anc)
     css_scoped = not backdrop and (
         (_forensic_classname_only() and _css_child_scopes_direct_child(anc))
@@ -7573,7 +7598,18 @@ def _wrapper_ancestor_meta(anc):
         or _is_band_owner_wrapper(anc)
     )
     if not (backdrop or css_scoped):
-        return None
+        # Splitting a DOM into sections must not erase their common ancestry.
+        # Static page wrappers can own scrolling, CSS inheritance, semantics or
+        # descendant selectors without a backdrop or a child-combinator rule.
+        style = _unbake_ref_covered(anc, dict(anc.get("styles") or {}))
+        if _forensic_classname_only():
+            style = _forensic_strip_boxmodel(anc, style)
+        elif not any(style.get(prop) in {"auto", "scroll"} for prop in ("overflow", "overflow-y", "overflow-x")):
+            # A snapshot's document height is derived, not an authored floor.
+            for prop in ("height", "min-height"):
+                if prop not in (anc.get("inlineProps") or []) and str(style.get(prop, "")).endswith("px"):
+                    style.pop(prop, None)
+        return ((anc.get("tag") or "div").lower(), safe_class_name(anc.get("class", "")), style)
     if css_scoped:
         # CLASSNAME-ONLY payload. The wrapper exists here to satisfy a selector,
         # not to be a containing block, and forensic mode's contract is that the
@@ -7601,12 +7637,12 @@ def _wrapper_ancestor_meta(anc):
 
 
 def _compute_wrapper_groups():
-    """Detect positioned/backdrop wrapper ancestors that span a contiguous run of
-    at least two owned exports and return them as nesting directives.
+    """Restore common ancestors over contiguous owned exports.
 
-    Returns a list of (start_idx, end_idx, tag, class, style_dict) over the final
-    `exports` list (end_idx inclusive). Inner-most wrappers come first so the
-    caller can nest them correctly. Empty when nothing qualifies (fail-safe)."""
+    Returns (start, end, tag, class, styles, attrs), outermost first, preserving
+    real DOM order even when nested ancestors span identical export ranges.
+    Crossing ownership ranges are rejected rather than emitted as broken JSX.
+    """
     # Map each section component name -> index in the final export order.
     export_pos = {nm: i for i, nm in enumerate(exports)}
     # Include residue using its original nodes, before positioning restoration.
@@ -7639,13 +7675,13 @@ def _compute_wrapper_groups():
         info = anc_groups[aid]
         anc = info["node"]
         names = info["names"]
-        if len(names) < 2:
+        if not names:
             continue
         meta = _wrapper_ancestor_meta(anc)
         if meta is None:
             continue
         positions = sorted(export_pos[n] for n in names if n in export_pos)
-        if len(positions) < 2:
+        if not positions:
             continue
         start, end = positions[0], positions[-1]
         # Every export in the span must belong to this ancestor. Mixed-owner
@@ -7660,11 +7696,20 @@ def _compute_wrapper_groups():
         tag, cls, style = meta
         # aid rides along as element 5 so the band post-pass can tell which
         # ancestors were ACCEPTED; it is stripped from the returned tuples.
-        groups.append((start, end, tag, cls, style, aid))
+        attrs = "".join(
+            f' {key}={{{json.dumps(str(value), ensure_ascii=False)}}}'
+            for key, value in anc.items()
+            if (key == "id" or key == "role" or key.startswith("data-") or key.startswith("aria-"))
+            and isinstance(value, (str, int, float))
+        )
+        groups.append((start, end, tag, cls, style, aid, attrs))
 
     # Sort by widest span first so that when ranges nest, the OUTER wrapper is
     # emitted before the inner one (the renderer applies them outside-in).
-    groups.sort(key=lambda g: (g[0], -(g[1] - g[0])))
+    # Equal export ranges are common for page-wrap > main > section siblings.
+    # Their actual DOM order, not discovery from the innermost ancestor, owns
+    # nesting: otherwise two faithfully retained wrappers are emitted reversed.
+    groups.sort(key=lambda g: (g[0], -(g[1] - g[0]), DOC_ORDER.get(g[5], -1)))
     # Proper-nesting guard: JSX wrappers must nest cleanly (no partial overlap).
     # Accept a wrapper only when its range is disjoint from, or fully nested
     # inside / fully contains, every already-accepted wrapper. A crossing range
@@ -7682,7 +7727,7 @@ def _compute_wrapper_groups():
         if not crosses:
             accepted.append(g)
             WRAPPER_EMITTED_IDS.add(g[5])
-    return [g[:5] for g in accepted]
+    return [(*g[:5], g[6]) for g in accepted]
 
 
 # id() of every ancestor node actually re-emitted as a grouping wrapper. The band
@@ -8205,17 +8250,17 @@ def _build_section_jsx():
     # (widest/outermost first). closes[i] = count of wrappers that end AFTER i.
     opens = {}
     closes = {}
-    for start, end, tag, cls, style in WRAPPER_GROUPS:
-        opens.setdefault(start, []).append((tag, cls, style))
+    for start, end, tag, cls, style, attrs in WRAPPER_GROUPS:
+        opens.setdefault(start, []).append((tag, cls, style, attrs))
         closes[end] = closes.get(end, 0) + 1
     lines = []
     open_stack = []  # (tag,) for matching close order
     for i, nm in enumerate(exports):
-        for tag, cls, style in opens.get(i, []):
+        for tag, cls, style, attrs in opens.get(i, []):
             indent = "      " + "  " * len(open_stack)
             cls_attr = f' className="{cls}"' if cls else ""
             style_attr = f" style={style_to_jsx(style)}" if style else ""
-            lines.append(f"{indent}<{tag}{cls_attr}{style_attr}>")
+            lines.append(f"{indent}<{tag}{cls_attr}{attrs}{style_attr}>")
             open_stack.append(tag)
         # _section_ref returns a 6-space-indented line; re-indent for nesting.
         ref_line = _section_ref(nm)

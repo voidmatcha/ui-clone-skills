@@ -197,14 +197,20 @@ def _probe(browser: Any, url: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def _open_at_width(browser: Any, url: str, width: int) -> None:
+    """Launch first, then resize and reload so the first layout uses width."""
+    browser.open(url)
+    browser.set_viewport(width, DEFAULT_HEIGHT)
+    browser.reload()
+
+
 def run_routes(
     ref_url: str, impl_url: str, ref_browser: Any, impl_browser: Any, *, max_routes: int = DEFAULT_MAX_ROUTES,
     width: int = DEFAULT_WIDTH, sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Probe the reference home links in both sessions (serial, human pace); raises ReconError on setup failure."""
-    for browser in (ref_browser, impl_browser):
-        browser.set_viewport(width, DEFAULT_HEIGHT)
-    ref_browser.open(ref_url)
+    _open_at_width(ref_browser, ref_url, width)
+    _open_at_width(impl_browser, impl_url, width)
     ref_browser.wait_ms(SETTLE_MS)
     inv = ref_browser.eval_json(INVENTORY_SCRIPT)
     if not isinstance(inv, dict) or not isinstance(inv.get("links"), list):

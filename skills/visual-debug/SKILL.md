@@ -86,12 +86,19 @@ rows it names. If there is no report yet, run the QA first
 | --- | --- |
 | `health` | Fix the environment it names (wrong or stale build, missing import, blank page, console error); nothing else is meaningful until it passes |
 | Document or section height | Compare section boxes with `layout-diff.sh`, then `computed-diff.sh` on that section; check `recon.json` `clippedContent` for content the page hides |
-| DOM-layer slice (`diffFraction` / `ssim`) | `auto-diagnose.sh` with the slice's diff image; escalate to `computed-diff.sh`, `tree-diff.sh`, or `layout-tree-diff.sh` |
+| DOM-layer slice (`diffFraction` / `ssim`) | `python -m ui_clone.fast.slice_diagnosis <refPath> <implPath>` checks raw backgrounds and vertical displacement; then `auto-diagnose.sh` or `computed-diff.sh` |
 | Rendered slice (`rendered`) or GPU surface | The canvas content differs: see the GPU track in [gpu-track.md](../ui-reverse-engineering/gpu-track.md); a failing live-context check means the effect is approximated |
 | `typography-parity` | `computed-diff.sh` on the listed text selectors |
 | `runtime-image-validity` | Fix the listed `src` paths or the asset copy step |
 | `keyframes-diff` / `reveal-trigger` / `transition-fires` | `keyframes-diff.sh`, `hover-tree-diff.sh`, or a scroll-through comparison of the listed elements; reveals must start hidden and appear on scroll |
 | Motion scripts from final QA | Their own result files under the ref dir name the failing target |
+
+Alignment crops are diagnostic only. Fix cumulative section/pin geometry in source;
+never shift acceptance images. Small AE with low SSIM can mean a wrong background.
+If a failing slice reports `visible-video-phase-unverified`, inspect its
+`mediaPhase` playback times and visible bounds. Compare the reference and clone
+at matching video frames before treating that pixel difference as a layout or
+styling defect; the original slice remains failed until fresh QA passes.
 
 Before editing for a slice or motion row, check whether the reference switched
 render paths under QA load (fps-driven tier downgrades, persisted session

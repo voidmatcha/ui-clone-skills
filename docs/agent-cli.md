@@ -13,8 +13,8 @@ Use the in-checkout Python module while npm publishing is paused:
 python -m ui_clone.fast --help
 ```
 
-The wrapper exposes the same four subcommands (`recon`, `gpu`, `qa`,
-`repair-plan`) as `node bin/ui-clone <subcommand> ...`. Do not use an unlinked
+The wrapper exposes the same five subcommands (`recon`, `gpu`, `qa`,
+`repair-plan`, `routes`) as `node bin/ui-clone <subcommand> ...`. Do not use an unlinked
 registry copy (`npx ui-clone-cli`) to validate checkout changes. Completion
 hooks recognize the module, `node bin/ui-clone`, and `npx ui-clone-cli` forms.
 
@@ -146,7 +146,26 @@ When the document cannot scroll and no lenis/Locomotive/`.lenis` root applies, t
 driver falls back to the dominant inner scroller (`overflow-y` auto/scroll, at least
 60% of the viewport in both axes, widest scrollable extent, DOM order on ties). QA
 records `scrollDriver` per width and marks scroll `UNMEASURABLE` when reference and
-clone chose different drivers or different inner elements (tag, `data-slot`, id).
+clone chose different driver types and either side used the dominant-scroller
+fallback. Inner element names, tags, ids, classes, and selection paths are
+diagnostic only; height and reached-offset checks establish coordinate parity.
+
+When both pages show autoplay looping `<video>` reels in a compared slice, QA
+pauses both at the same `currentTime` (2.0 s), waits for the seek and a decoded
+frame, and records a `videoPhaseSync` receipt per slice. A reel that is already
+paused at that phase is not waited on again. If synchronization fails (seek or
+frame timeout, differing durations, a reel on only one side), the slice is
+`unmeasurable` with the reason, never a pass; a reel missing on one side can be
+a real clone defect. Pixel thresholds and video masking are unchanged, and
+pages without a looping video follow the unchanged path.
+
+With `--impl-root`, QA fingerprints the implementation inputs (source, public
+assets, config) before and after the sweep and records them under
+`implementationInputs`; the `implementation-inputs` health check fails when
+they changed during QA, and the completion hook rejects stale reports. Files
+over 16 MiB, and any file past a 64 MiB hashed total, are fingerprinted by size
+and mtime instead of SHA-256, which is deterministic and does not block QA.
+Only a wall-time overrun or an unreadable tree makes the snapshot unmeasurable.
 
 QA always writes its report, including after a crash; read `fast-qa.md` before
 rerunning. A final sweep with no width options includes 1440, 768, 390, 1024,
@@ -203,7 +222,7 @@ python -m ui_clone.fast routes <ref-url> <impl-url> <component> <session> \
 
 It collects same-origin links from the reference home page only (depth 1; assets,
 mailto/tel/javascript, external hosts and `/admin`, `/login`, `/cart`,
-`/checkout`, `/account` are skipped), loads each route serially in the
+`/checkout`, `/account`, `/wp-admin`, `/logout` are skipped), loads each route serially in the
 `<session>-ref` and `<session>-impl` sessions with about 1.5 s between loads, and
 compares a rendered fingerprint (final path, title, first heading, text length,
 link count, text hash). Classes: `match`, `differs` (fields listed),
@@ -234,9 +253,11 @@ Repeated comparative benchmarks have a stronger host-level boundary because
 detached Chrome helpers cannot always be mapped back to a session name. Run
 those replicates serially and use
 `scripts/verify/benchmark-browser-guard.sh before|after <run-prefix> --exclusive`
-as documented in `docs/comparative-benchmark-run-procedure.md`. The command is
-destructive to every `agent-browser` session on the host and is not an ordinary
-single-clone cleanup command.
+as documented in `docs/comparative-benchmark-run-procedure.md`. The command
+closes the sessions named with the run prefix and reaps only the browser
+processes it recorded for them; it never closes other runs' sessions. Run the
+`before` step once per prefix and the `after` step to release it. A stale
+ownership manifest makes a repeated `before` exit 2 until `after` has run.
 
 ## Status reporting
 

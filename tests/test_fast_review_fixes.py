@@ -90,6 +90,68 @@ def test_reduced_widths_remain_iteration_only(tmp_path: Path, monkeypatch: pytes
     assert report["scope"]["acceptanceEligible"] is False
 
 
+@pytest.mark.parametrize("change_during_qa", [False, True])
+def test_qa_records_inputs_and_rejects_changes_during_measurement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change_during_qa: bool,
+) -> None:
+    impl = tmp_path / "impl"
+    impl.mkdir()
+    asset = impl / "hero.png"
+    asset.write_bytes(b"original")
+    monkeypatch.setattr(qa, "run_health", lambda *a, **k: {"checks": [], "pass": True})
+
+    def width(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        if change_during_qa:
+            asset.write_bytes(b"changed")
+        return _passing_width(args[2])
+
+    monkeypatch.setattr(qa, "run_width", width)
+    rc = qa.main([
+        "https://ref.test/", "http://impl.test/", "demo", "qa", "--ref-root", str(tmp_path / "ref"),
+        "--impl-root", str(impl), "--jobs", "1",
+    ])
+    assert rc == (1 if change_during_qa else 0)
+    report = json.loads((tmp_path / "ref/demo/fast-qa.json").read_text())
+    assert report["pass"] is (not change_during_qa)
+    assert report["implementationInputs"]["root"] == str(impl)
+    assert "hero.png" in report["implementationInputs"]["files"]
+    check = next(c for c in report["health"]["checks"] if c["name"] == "implementation-inputs")
+    assert check["pass"] is (not change_during_qa)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_qa_evidence_inside_impl_does_not_make_its_own_report_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool,
+) -> None:
+    from ui_clone.hooks.default_done import _qa_problem
+
+    impl = tmp_path / "impl"
+    impl.mkdir()
+    (impl / "index.html").write_text("authored")
+    artifacts = impl / "artifacts"
+    if linked:
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        artifacts.symlink_to(scratch, target_is_directory=True)
+    out = artifacts / "demo"
+
+    def health(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        (out / "evidence.png").write_bytes(b"generated")
+        return {"checks": [], "pass": True}
+
+    monkeypatch.setattr(qa, "run_health", health)
+    monkeypatch.setattr(qa, "run_width", lambda *a, **k: _passing_width(a[2]))
+    assert qa.main([
+        "https://ref.test/", "http://impl.test/", "demo", "qa", "--ref-root", str(artifacts),
+        "--impl-root", str(impl), "--jobs", "1",
+    ]) == 0
+    assert _qa_problem(out, impl) is None
+    (out / "later-capture.png").write_bytes(b"generated")
+    assert _qa_problem(out, impl) is None
+    (impl / "index.html").write_text("changed")
+    assert "stale" in (_qa_problem(out, impl) or "")
+
+
 # -- finding 4: zero heights / widths are unmeasurable ---------------------
 
 
@@ -121,6 +183,30 @@ def test_unmeasurable_height_or_width_fails_width(
     assert report["pass"] is False
     assert report["scrollStatus"] == "unmeasurable"
     assert "unmeasurable" in report["scrollIssue"]
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+def test_renamed_scroll_elements_measure_lower_slices_and_still_require_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stuck: bool,
+) -> None:
+    _patch_run_width(monkeypatch, height=2700, inner=1440)
+    positions: dict[str, float] = {}
+    monkeypatch.setattr(qa, "_scroll_to", lambda session, offset: positions.update({session: offset}))
+    monkeypatch.setattr(qa, "_scroll_position", lambda session: 0.0 if stuck else positions[session])
+    monkeypatch.setattr(qa, "_scroll_driver", lambda session: {
+        "driver": "element", "via": "dominant", "descriptor": {
+            "tag": "div", "id": session, "classes": f"{session}-content", "dataSlot": "",
+        },
+    })
+    report = qa.run_width(
+        "r", "i", 1440, ref_url="https://ref", impl_url="http://impl", ref_root=tmp_path,
+        recon=None, intro_settle_ms=None,
+        slice_threshold=qa.DEFAULT_SLICE_THRESHOLD, ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD,
+    )
+    assert report["pass"] is (not stuck)
+    assert [row["offset"] for row in report["slices"]] == ([0] if stuck else [0, 900, 1800])
+    if stuck:
+        assert "did not reach requested scroll offset" in report["scrollIssue"]
 
 
 # -- finding 5: failed screenshots are not a 0.0 stddev --------------------

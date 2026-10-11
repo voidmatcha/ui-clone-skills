@@ -26,7 +26,7 @@ def _run(tmp_path: Path, ref: dict, impl: dict) -> Path:
     harness = tmp_path / "kf.py"
     harness.write_text(py, encoding="utf-8")
     proc = subprocess.run(
-        [sys.executable, str(harness), str(ref_p), str(impl_p), str(out)],
+        [sys.executable, str(harness), str(ref_p), str(impl_p), str(out), str(REPO)],
         capture_output=True, text=True, timeout=20, check=False,
     )
     # rc 0 = clean match; rc 1 = diffs found (the script's warn signal) —
@@ -58,3 +58,16 @@ def test_result_artifact_warns_on_missing_and_diffs(tmp_path: Path) -> None:
     assert "-> WARN" in text.splitlines()[0]
     assert "MISSING toastSpin" in text
     assert "DIFF heroFade" in text
+
+
+
+def test_svg_user_units_and_px_are_equivalent(tmp_path: Path) -> None:
+    out = _run(tmp_path, {"pc-o-loop": [{"stop": "100%", "stroke-dashoffset": "200"}]},
+               {"pc-o-loop": [{"stop": "100%", "stroke-dashoffset": "200px"}]})
+    assert "-> PASS" in (out / "keyframes-diff-result.txt").read_text().splitlines()[0]
+
+
+def test_percentage_stroke_dashoffset_remains_different(tmp_path: Path) -> None:
+    out = _run(tmp_path, {"pc-o-loop": [{"stop": "100%", "stroke-dashoffset": "200"}]},
+               {"pc-o-loop": [{"stop": "100%", "stroke-dashoffset": "200%"}]})
+    assert "-> WARN" in (out / "keyframes-diff-result.txt").read_text().splitlines()[0]

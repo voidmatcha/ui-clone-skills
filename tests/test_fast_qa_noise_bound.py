@@ -371,8 +371,10 @@ def test_repair_plan_targets_non_noise_row_first(tmp_path: Path) -> None:
         session="s", ref_root=tmp_path, impl_root=None,
     )
     assert [issue["kind"] for issue in issues] == ["static-width", "static-noise-bound"]
-    assert "SCROLL_Y=900" in issues[0]["diagnosisCommand"]
-    assert "real.png" in issues[0]["diagnosisCommand"]
+    assert "slice_diagnosis" in issues[0]["diagnosisCommand"]
+    assert str(real["refPath"]) in issues[0]["diagnosisCommand"]
+    assert "SCROLL_Y=900" in issues[0]["followupDiagnosisCommand"]
+    assert "real.png" in issues[0]["followupDiagnosisCommand"]
 
 
 def grade_samples(row: dict[str, Any], frames: list[Image.Image], requested: int | None = None) -> dict[str, Any]:

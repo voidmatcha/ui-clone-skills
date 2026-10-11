@@ -73,9 +73,10 @@ user wants a maintainable rebuild or a specific stack.
    transpiler release responsive and stateful properties back to the original
    cascade instead of baking the 1440px computed value inline. Treat the output
    as generated source: preserve its text and structure while wiring state and
-   motion in authored code. Compare the generated section order and document
-   height against recon before proceeding: a pinned section's sticky child and
-   decorative siblings must remain in the same scroll-range container.
+   motion in authored code. Compare section order, tops and document height with
+   recon: preserve scroller ancestors and pinned containers. Reset captured
+   runtime-owned transforms/opacity through rebuilt state, including labels;
+   fixed post-scroll coordinates are not responsive layout.
 5. **Dead canvases** — captured `<canvas>` elements are empty: nothing draws
    into them once the original scripts are gone. Every surface recon listed in
    `gpuSurfaces` still goes through [gpu-track.md](gpu-track.md); a CSS

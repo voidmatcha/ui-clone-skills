@@ -73,35 +73,11 @@ def test_before_requires_explicit_exclusive_boundary(tmp_path: Path) -> None:
     assert "--exclusive" in proc.stderr
 
 
-def test_guard_rejects_disabled_reap(tmp_path: Path) -> None:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    _fake_agent_browser(bin_dir)
-    env = os.environ.copy()
-    env.update(
-        {
-            "PATH": f"{bin_dir}:{env['PATH']}",
-            "HOME": str(tmp_path / "home"),
-            "AGENT_BROWSER_LOG": str(tmp_path / "agent-browser.log"),
-            "UI_CLONE_AB_REAP": "0",
-        }
-    )
-    proc = subprocess.run(
-        ["bash", str(GUARD), "before", "bench-run", "--exclusive"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-        env=env,
-    )
-    assert proc.returncode == 2
-    assert "disables the required exclusive reap" in proc.stderr
-
-
 def test_before_proves_open_viewport_screenshot_and_close(tmp_path: Path) -> None:
     proc = _run_guard(tmp_path, "before", "bench-run", "--exclusive")
     assert proc.returncode == 0, proc.stderr
     log = (tmp_path / "agent-browser.log").read_text(encoding="utf-8")
+    assert "close --all" not in log
     assert "--session bench-run-browser-health open about:blank" in log
     assert "--session bench-run-browser-health set viewport 1440 900" in log
     assert "--session bench-run-browser-health screenshot" in log

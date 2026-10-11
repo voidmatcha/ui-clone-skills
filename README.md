@@ -152,7 +152,7 @@ The default mode builds in one pass and verifies once at the end:
 2. **Route** each surface to the track that can see it and write `ROUTING.md` and `TEARDOWN.md`; motion the probes cannot explain goes to bundle forensics.
 3. **Build** one component per section from its measured spec, preserving the site's own CSS when it ships scoped or authored stylesheets; GPU effects are captured and replayed as local modules.
 4. **Composite** the GPU modules into their mounts with the original stacking, pointer events, and pixel density.
-5. **Verify once** (`python -m ui_clone.fast qa`): section heights, then AE and SSIM per viewport slice at three widths with GPU regions masked, GPU motion and palette, and the motion comparisons that apply.
+5. **Verify once** (`python -m ui_clone.fast qa`): section heights, then AE and SSIM per viewport slice at three primary widths (1440, 768, 390) plus three desktop bands (1024, 1280, 1600), with GPU regions masked. The primary widths also check GPU motion and palette and the motion comparisons that apply.
 6. **Fix at the source** — a wrong measurement or a builder that ignored its spec — and stop only when QA passes or a real blocker is reported.
 
 From a checkout, use `python -m ui_clone.fast recon` and

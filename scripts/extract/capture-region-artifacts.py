@@ -17,6 +17,9 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+_TIMEOUT_RUNNER = Path(__file__).resolve().parents[1] / "lib/run_with_timeout.py"
+_BROWSER_TIMEOUT = os.environ.get("UI_CLONE_BROWSER_TIMEOUT_SEC", "30")
+
 HOVER_TRIGGERS = {"hover", "css-hover"}
 SUMMARY_NAME = "capture-region-artifacts-summary.json"
 MAX_REGIONS = 20
@@ -100,7 +103,8 @@ def _normalize_region_geometry(node: Any) -> None:
 
 def _run(session: str, *args: str) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(
-        ["agent-browser", "--session", session, *args],
+        [sys.executable, str(_TIMEOUT_RUNNER), _BROWSER_TIMEOUT,
+         "agent-browser", "--session", session, *args],
         capture_output=True,
         text=True,
         check=False,

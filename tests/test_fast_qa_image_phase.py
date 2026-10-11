@@ -93,7 +93,7 @@ def test_generic_browser_probe_captures_background_and_filters_hidden_ancestor(
     def evaluate(_session: str, script: str) -> str:
         return subprocess.run(
             ["node", "-e", setup + "process.stdout.write(" + script + ");"],
-            check=True, capture_output=True, text=True,
+            check=True, capture_output=True, text=True, timeout=10,
         ).stdout
 
     monkeypatch.setattr(qa, "_eval_text", evaluate)
@@ -103,6 +103,34 @@ def test_generic_browser_probe_captures_background_and_filters_hidden_ancestor(
     assert receipt["images"][1]["source"] == "override.webp"
     assert receipt["truncated"] is False
     assert len(json.dumps(receipt)) < 1536
+
+
+@pytest.mark.parametrize("count,offscreen,truncated", [
+    (3100, True, False), (3100, False, True), (20001, True, True),
+])
+def test_image_probe_budgets_visible_nodes_without_hiding_total_scan_limit(
+    monkeypatch: pytest.MonkeyPatch, count: int, offscreen: bool, truncated: bool,
+) -> None:
+    setup = """
+      global.innerWidth = 100; global.innerHeight = 100;
+      const css = {display:'block', visibility:'visible', opacity:'1', backgroundImage:'none', transform:'none'};
+      const box = {x:0,y:0,left:0,top:0,right:50,bottom:50,width:50,height:50};
+      const node = {tagName:'DIV',parentElement:null,css,getBoundingClientRect:()=>(BOX)};
+      const image = {...node,tagName:'IMG',currentSrc:'late.webp',getBoundingClientRect:()=>box};
+      global.document = {querySelectorAll:()=>[...Array(COUNT).fill(node),image]};
+      global.getComputedStyle = node=>node.css;
+    """.replace("BOX", "{...box,left:200}" if offscreen else "box").replace("COUNT", str(count))
+
+    def evaluate(_session: str, script: str) -> str:
+        return subprocess.run(
+            ["node", "-e", setup + "process.stdout.write(" + script + ");"],
+            check=True, capture_output=True, text=True, timeout=10,
+        ).stdout
+
+    monkeypatch.setattr(qa, "_eval_text", evaluate)
+    receipt = qa._visible_image_state("synthetic")
+    assert receipt["truncated"] is truncated
+    assert len(receipt["images"]) == (0 if truncated else 1)
 
 
 def test_image_probe_observes_only_post_normalization_state(

@@ -48,14 +48,9 @@ from ui_clone.hooks._default import (
     should_enforce_ref_for_session,
     target_ref_dir_for_ui_re_command,
 )
+from ui_clone.impl_inputs import implementation_files, snapshot_impl_inputs
 
 IMPL_ROOT_MARKER_NAME = ".default-done-impl-root"
-
-# Excluded when scanning implementation source for staleness: build/dependency
-# output that changes on every `npm install`/`npm run build` without the agent
-# touching source, which would otherwise make a genuinely fresh fast-qa look
-# stale forever.
-_EXCLUDED_IMPL_DIR_NAMES = frozenset({"node_modules", "dist", ".git", "build", ".next"})
 
 _GIT_GLOBAL_OPTS = (
     r"(?:(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path)\s+\S+\s+"
@@ -103,11 +98,9 @@ def _shell_wrapped_commands(cmd: str) -> list[str]:
 def record_fast_impl_root(cmd: str, project_root: Path, cwd: Path | None = None) -> None:
     """Remember the `--impl-root` passed to a `ui_clone.fast qa` command.
 
-    fast-qa.json's `domStrategy` records only a strategy label, not the impl
-    root path, so the freshness check below has nothing else to resolve
-    "the implementation source tree for this ref" from. Writes a small marker
-    file under the targeted ref dir; best-effort, never raises (called from
-    the Bash PreToolUse hook, which must never break on bookkeeping).
+    Older reports lack implementation input fingerprints. Keep an absolute
+    root marker for their freshness fallback. Bookkeeping is best-effort and
+    never raises from the Bash PreToolUse hook.
     """
     tokens = _shell_tokens(cmd)
     if not tokens:
@@ -118,12 +111,17 @@ def record_fast_impl_root(cmd: str, project_root: Path, cwd: Path | None = None)
     impl_root = _flag_value(fast_args[1:], "--impl-root")
     if not impl_root:
         return
+    if any(char in impl_root for char in "$`"):
+        return
     ref_dir = target_ref_dir_for_ui_re_command(cmd, project_root, cwd=cwd)
     if ref_dir is None:
         return
     try:
+        implementation = Path(impl_root).expanduser()
+        if not implementation.is_absolute():
+            implementation = (cwd or project_root) / implementation
         ref_dir.mkdir(parents=True, exist_ok=True)
-        (ref_dir / IMPL_ROOT_MARKER_NAME).write_text(impl_root, encoding="utf-8")
+        (ref_dir / IMPL_ROOT_MARKER_NAME).write_text(str(implementation.resolve()), encoding="utf-8")
     except OSError:
         pass
 
@@ -151,21 +149,19 @@ def _resolve_impl_root(ref_dir: Path, project_root: Path) -> Path:
 
 
 def _newest_impl_mtime(impl_root: Path) -> float | None:
-    """Newest file mtime under `impl_root` (preferring `impl_root/src`),
-    excluding build/dependency output directories."""
-    src = impl_root / "src" if (impl_root / "src").is_dir() else impl_root
-    if not src.is_dir():
+    """Legacy report fallback: include assets and config as well as source."""
+    try:
+        files = implementation_files(impl_root)
+    except (OSError, RuntimeError):
         return None
     newest: float | None = None
-    for dirpath, dirnames, filenames in os.walk(src):
-        dirnames[:] = [name for name in dirnames if name not in _EXCLUDED_IMPL_DIR_NAMES]
-        for filename in filenames:
-            try:
-                mtime = (Path(dirpath) / filename).stat().st_mtime
-            except OSError:
-                continue
-            if newest is None or mtime > newest:
-                newest = mtime
+    for path in files:
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if newest is None or mtime > newest:
+            newest = mtime
     return newest
 
 
@@ -197,7 +193,30 @@ def _qa_problem(ref_dir: Path, project_root: Path) -> str | None:
             f"'{component}': {qa_path} is an iteration-only QA report, not final acceptance evidence. "
             "Run fast qa without --widths so the complete canonical sweep is recorded."
         )
+    inputs = report.get("implementationInputs")
+    if inputs is not None:
+        if (not isinstance(inputs, dict) or not isinstance(inputs.get("root"), str)
+                or not Path(inputs["root"]).is_absolute() or not isinstance(inputs.get("files"), dict)
+                or inputs.get("error")):
+            return f"'{component}': implementation inputs are unmeasurable. Re-run fast qa with --impl-root."
+        excluded = inputs.get("excludedPaths", [])
+        if not isinstance(excluded, list) or not all(isinstance(path, str) for path in excluded):
+            return f"'{component}': implementation input exclusions are unreadable. Re-run fast qa."
+        current = snapshot_impl_inputs(Path(inputs["root"]), (Path(path) for path in excluded))
+        if current.get("error"):
+            return (
+                f"'{component}': implementation inputs are unmeasurable: {current['error']}. "
+                "Re-run fast qa with --impl-root."
+            )
+        if current != inputs:
+            return (
+                f"'{component}': fast QA is stale or implementation inputs are unavailable — "
+                "source, assets or configuration changed. Re-run fast qa with --impl-root."
+            )
+        return None
     impl_root = _resolve_impl_root(ref_dir, project_root)
+    if (ref_dir / IMPL_ROOT_MARKER_NAME).is_file() and not impl_root.is_dir():
+        return f"'{component}': recorded implementation directory is missing ({impl_root}). Re-run fast qa."
     if impl_root.is_dir():
         try:
             qa_mtime = qa_path.stat().st_mtime

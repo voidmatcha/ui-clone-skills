@@ -51,6 +51,7 @@ from PIL import Image, ImageDraw
 from ui_clone import canvas_motion
 from ui_clone.fast import scroll_driver, stochastic
 from ui_clone.fast.recon import validate_component
+from ui_clone.impl_inputs import snapshot_impl_inputs
 from ui_clone.metrics import multiscale_ssim
 
 DEFAULT_WIDTHS: tuple[int, ...] = (1440, 768, 390)
@@ -1316,8 +1317,11 @@ def _visible_video_state(session: str) -> dict[str, Any]:
         style.visibility !== 'hidden' && Number(style.opacity) > 0;
     }).slice(0, 8).map(video => {
       const rect = video.getBoundingClientRect();
-      return {src: (video.currentSrc || video.src || '').slice(0, 1024) || null, currentTime: video.currentTime,
+      return {index: Array.prototype.indexOf.call(document.querySelectorAll('video'), video),
+        src: (video.currentSrc || video.src || '').slice(0, 1024) || null, currentTime: video.currentTime,
         paused: video.paused, seeking: video.seeking, playbackRate: video.playbackRate,
+        autoplay: video.autoplay, loop: video.loop,
+        duration: Number.isFinite(video.duration) ? video.duration : null,
         readyState: video.readyState, bounds: {x: rect.x, y: rect.y,
           width: rect.width, height: rect.height}};
     })))()"""
@@ -1328,6 +1332,123 @@ def _visible_video_state(session: str) -> dict[str, Any]:
     if not isinstance(value, list):
         return {"status": "unavailable", "reason": "invalid video-state response"}
     return {"status": "captured", "videos": value}
+
+
+def _looping_video_candidates(observed: dict[str, Any]) -> dict[str, Any]:
+    """Find visible autoplay reels in DOM order without changing playback."""
+    if observed.get("status") != "captured":
+        return observed
+    return {"status": "captured", "videos": [
+        {"index": video.get("index", index), **video} for index, video in enumerate(observed["videos"])
+        if video.get("autoplay") and video.get("loop")
+    ]}
+
+
+def _seek_looping_video(session: str, index: int, phase: float) -> dict[str, Any]:
+    """Pause, seek, and wait for the frame presented by the browser."""
+    script = """(async () => {
+      const video = document.querySelectorAll('video')[INDEX];
+      if (!video) return JSON.stringify({ok: false, reason: 'video disappeared'});
+      video.pause();
+      try {
+        if (typeof video.requestVideoFrameCallback !== 'function') throw new Error('decoded frame callback unavailable');
+        // A video already paused at PHASE presents no new frame, so a frame
+        // callback would never fire; its current frame is the phase frame.
+        const needsSeek = Math.abs(video.currentTime - PHASE) > 0.001 || video.seeking;
+        let decoded = Promise.resolve(true);
+        if (needsSeek) {
+          decoded = new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('decoded frame timeout')), 4000);
+            const observe = (_, metadata) => {
+              if (Math.abs(metadata.mediaTime - PHASE) <= 1 / 30) {
+                clearTimeout(timer); resolve(true);
+              } else video.requestVideoFrameCallback(observe);
+            };
+            video.requestVideoFrameCallback(observe);
+          });
+          const seeked = new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('seeked timeout')), 4000);
+            video.addEventListener('seeked', () => { clearTimeout(timer); resolve(true); }, {once: true});
+          });
+          video.currentTime = PHASE;
+          await seeked;
+        }
+        if (video.readyState < 2) throw new Error('decoded frame unavailable');
+        await decoded;
+        return JSON.stringify({ok: true, currentTime: video.currentTime,
+          readyState: video.readyState, seeked: !video.seeking, paused: video.paused});
+      } catch (error) {
+        return JSON.stringify({ok: false, reason: String(error), currentTime: video.currentTime,
+          readyState: video.readyState, seeked: !video.seeking, paused: video.paused});
+      }
+    })()""".replace("INDEX", str(index)).replace("PHASE", repr(phase))
+    try:
+        value = _unwrap_eval_json(_eval_text(session, script))
+    except Exception as exc:  # noqa: BLE001 - receipt carries browser failure
+        return {"ok": False, "reason": str(exc)}
+    return value if isinstance(value, dict) else {"ok": False, "reason": "invalid seek response"}
+
+
+def sync_looping_video_phase(
+    ref_session: str, impl_session: str, ref_state: dict[str, Any], impl_state: dict[str, Any],
+) -> dict[str, Any]:
+    """Synchronize visible looping reels or explain why pixels cannot be graded."""
+    ref = _looping_video_candidates(ref_state)
+    impl = _looping_video_candidates(impl_state)
+    receipt: dict[str, Any] = {"refCandidates": ref, "implCandidates": impl}
+    if ref["status"] != "captured" or impl["status"] != "captured":
+        return {**receipt, "status": "unmeasurable", "reason": "looping-video detection unavailable"}
+    refs, impls = ref["videos"], impl["videos"]
+    if bool(refs) != bool(impls):
+        return {**receipt, "status": "unmeasurable", "reason": "looping-video missing on one side"}
+    if not refs:
+        return {**receipt, "status": "no-paired-looping-video"}
+    if len(refs) != len(impls):
+        return {**receipt, "status": "unmeasurable", "reason": "looping-video count mismatch"}
+    pairs = []
+    for ref_video, impl_video in zip(refs, impls):
+        ref_duration, impl_duration = ref_video.get("duration"), impl_video.get("duration")
+        if not isinstance(ref_duration, int | float) or not isinstance(impl_duration, int | float) \
+                or ref_duration <= 0 or impl_duration <= 0:
+            return {**receipt, "status": "unmeasurable", "reason": "looping-video duration unavailable"}
+        frame = 1 / 30
+        if abs(ref_duration - impl_duration) > frame:
+            return {**receipt, "status": "unmeasurable", "reason": "looping-video duration mismatch"}
+        phase = min(2.0, ref_duration / 2)
+        ref_seek = _seek_looping_video(ref_session, int(ref_video["index"]), phase)
+        impl_seek = _seek_looping_video(impl_session, int(impl_video["index"]), phase)
+        pair = {"targetTime": phase, "ref": ref_seek, "impl": impl_seek}
+        pairs.append(pair)
+        if not ref_seek.get("ok") or not impl_seek.get("ok"):
+            return {**receipt, "status": "unmeasurable", "reason": "looping-video seek or decoded frame failed", "pairs": pairs}
+        if not all(seek.get("seeked") and seek.get("paused") and seek.get("readyState", 0) >= 2
+                   for seek in (ref_seek, impl_seek)):
+            return {**receipt, "status": "unmeasurable", "reason": "looping-video frame is not ready and paused", "pairs": pairs}
+        ref_time, impl_time = ref_seek.get("currentTime"), impl_seek.get("currentTime")
+        if not isinstance(ref_time, int | float) or not isinstance(impl_time, int | float) \
+                or not math.isfinite(ref_time) or not math.isfinite(impl_time) \
+                or abs(ref_time - impl_time) > frame:
+            return {**receipt, "status": "unmeasurable", "reason": "looping-video phase differs by more than a frame", "pairs": pairs}
+    return {**receipt, "status": "synced", "pairs": pairs}
+
+
+def _synced_phase_stable(sync: dict[str, Any], ref: dict[str, Any], impl: dict[str, Any]) -> bool:
+    if sync["status"] != "synced":
+        return True
+    if ref.get("status") != "captured" or impl.get("status") != "captured":
+        return False
+    for pair, ref_candidate, impl_candidate in zip(
+        sync["pairs"], sync["refCandidates"]["videos"], sync["implCandidates"]["videos"],
+    ):
+        for state, candidate in ((ref, ref_candidate), (impl, impl_candidate)):
+            video = next((v for v in state["videos"] if v.get("index") == candidate["index"]), None)
+            if video is None or not video.get("paused") or video.get("readyState", 0) < 2:
+                return False
+            observed_time = video.get("currentTime")
+            if not isinstance(observed_time, int | float) or not math.isfinite(observed_time) \
+                    or abs(observed_time - pair["targetTime"]) > 1 / 30:
+                return False
+    return True
 
 
 def _media_phase_receipt(
@@ -1362,12 +1483,13 @@ def _media_phase_receipt(
 def _visible_image_state(session: str) -> dict[str, Any]:
     """Bounded image evidence, including CSS carousel slides; never align or mask."""
     script = """(() => {
-      const images = []; let scanned = 0; let truncated = false;
+      const images = []; let scanned = 0; let visibleScanned = 0; let truncated = false;
       for (const node of document.querySelectorAll('body *')) {
-        if (++scanned > 3000) { truncated = true; break; }
+        if (++scanned > 20000) { truncated = true; break; }
         const rect = node.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0 || rect.right <= 0 || rect.bottom <= 0 ||
             rect.left >= innerWidth || rect.top >= innerHeight) continue;
+        if (++visibleScanned > 3000) { truncated = true; break; }
         const style = getComputedStyle(node);
         const source = node.tagName === 'IMG' ? (node.currentSrc || node.src || '') : style.backgroundImage;
         if (!source || source === 'none' || (node.tagName !== 'IMG' && !source.includes('url('))) continue;
@@ -1385,7 +1507,7 @@ def _visible_image_state(session: str) -> dict[str, Any]:
           bounds: {x: Math.round(rect.x), y: Math.round(rect.y),
             width: Math.round(rect.width), height: Math.round(rect.height)}});
       }
-      return JSON.stringify({status: 'captured', images, truncated});
+      return JSON.stringify({status: 'captured', images, truncated, scanned, visibleScanned});
     })()"""
     try:
         value = _unwrap_eval_json(_eval_text(session, script))
@@ -1587,15 +1709,27 @@ def capture_and_compare_slice(
     ref_vis = slice_dir / f"raw-{offset:06d}-ref.png"
     refcal_vis = slice_dir / f"raw-{offset:06d}-refcal.png"
     impl_vis = slice_dir / f"raw-{offset:06d}-impl.png"
-    normalization: dict[str, dict[str, Any]] = {}
     ref_media_before = _visible_video_state(ref_session)
+    impl_media_before = _visible_video_state(impl_session)
+    sync_receipt = sync_looping_video_phase(ref_session, impl_session, ref_media_before, impl_media_before)
+    if sync_receipt["status"] == "unmeasurable":
+        return {"diffFraction": None, "ssim": None, "pass": False, "status": "unmeasurable",
+                "reason": sync_receipt["reason"], "videoPhaseSync": sync_receipt}
+    if sync_receipt["status"] == "synced":
+        ref_media_before = _visible_video_state(ref_session)
+        impl_media_before = _visible_video_state(impl_session)
+    normalization: dict[str, dict[str, Any]] = {}
     ref_captured, normalization["ref"], ref_images = _image_observed_screenshot(ref_session, ref_vis)
     refcal_captured, normalization["refSelfcal"], refcal_images = _image_observed_screenshot(ref_session, refcal_vis)
     ref_media_after = _visible_video_state(ref_session)
-    impl_media_before = _visible_video_state(impl_session)
     impl_captured, normalization["impl"], impl_images = _image_observed_screenshot(impl_session, impl_vis)
     impl_media_after = _visible_video_state(impl_session)
+    if not _synced_phase_stable(sync_receipt, ref_media_after, impl_media_after):
+        return {"diffFraction": None, "ssim": None, "pass": False, "status": "unmeasurable",
+                "reason": "looping-video phase changed during capture", "videoPhaseSync": sync_receipt}
     raw_media_phase = _media_phase_receipt(ref_media_before, ref_media_after, impl_media_before, impl_media_after)
+    if sync_receipt["status"] == "synced":
+        raw_media_phase = {**raw_media_phase, "status": "synced", "videoPhaseSync": sync_receipt}
     raw_image_phase = _image_phase_receipt(ref_images, refcal_images, impl_images)
     normalization_ok = all(result.get("ok") is not False for result in normalization.values())
     if not (ref_captured and refcal_captured and impl_captured):
@@ -1649,6 +1783,7 @@ def capture_and_compare_slice(
         impl_vis.unlink(missing_ok=True)
         row["animationNormalization"] = normalization
         row["mediaPhase"] = raw_media_phase
+        row["videoPhaseSync"] = sync_receipt
         row["imagePhase"] = raw_image_phase
         row["maskRects"] = [list(rect) for rect in rects]
         return row
@@ -1668,9 +1803,16 @@ def capture_and_compare_slice(
     impl_dom_media_before = _visible_video_state(impl_session)
     impl_dom_captured, normalization["implDom"], impl_dom_images = _image_observed_screenshot(impl_session, impl_dom)
     impl_dom_media_after = _visible_video_state(impl_session)
+    if not _synced_phase_stable(sync_receipt, ref_dom_media_after, impl_dom_media_after):
+        set_gpu_hidden(ref_session, False)
+        set_gpu_hidden(impl_session, False)
+        return {"diffFraction": None, "ssim": None, "pass": False, "status": "unmeasurable",
+                "reason": "looping-video phase changed during DOM capture", "videoPhaseSync": sync_receipt}
     dom_media_phase = _media_phase_receipt(
         ref_dom_media_before, ref_dom_media_after, impl_dom_media_before, impl_dom_media_after,
     )
+    if sync_receipt["status"] == "synced":
+        dom_media_phase = {**dom_media_phase, "status": "synced", "videoPhaseSync": sync_receipt}
     dom_image_phase = _image_phase_receipt(ref_dom_images, refcal_dom_images, impl_dom_images)
     captured = ref_dom_captured and refcal_dom_captured and impl_dom_captured
     set_gpu_hidden(ref_session, False)
@@ -1716,6 +1858,7 @@ def capture_and_compare_slice(
     row["maskRects"] = []
     row["animationNormalization"] = normalization
     row["mediaPhase"] = dom_media_phase
+    row["videoPhaseSync"] = sync_receipt
     row["imagePhase"] = dom_image_phase
     if canvases_on_screen:
         with (
@@ -1804,7 +1947,7 @@ def needs_independent_calibration(row: dict[str, Any], slice_threshold: float, s
         return False
     if (row.get("rendered") or {}).get("pass") is False:
         return False
-    if (row.get("mediaPhase") or {}).get("status") == "visible-video-phase-unverified":
+    if (row.get("mediaPhase") or {}).get("status") in ("visible-video-phase-unverified", "synced"):
         return False
     if (row.get("imagePhase") or {}).get("status") == "attribution-unverified" \
             and geometry_only_delta(row) is None:
@@ -2324,7 +2467,7 @@ def failed_reference_calibration(row: dict[str, Any]) -> dict[str, Any] | None:
 def slice_measurement_status(row: dict[str, Any]) -> str:
     """Keep reference instability and noise-bound rows distinct from an
     implementation mismatch; neither is a pass."""
-    if failed_reference_calibration(row) is not None:
+    if row.get("status") == "unmeasurable" or failed_reference_calibration(row) is not None:
         return "unmeasurable"
     return "noise-bound" if row.get("status") == "noise-bound" else "measured"
 
@@ -2592,11 +2735,14 @@ def build_markdown(report: dict[str, Any]) -> str:
         for row in width_report.get("slices", []):
             if slice_measurement_status(row) == "unmeasurable":
                 calibration = failed_reference_calibration(row) or {}
-                lines.append(
-                    f"  - slice offset={row.get('offset')}: UNMEASURABLE — reference unstable "
-                    f"(self-calibration diff={calibration.get('diffFraction')} "
-                    f"ssim={calibration.get('ssim')} path={calibration.get('path')})"
-                )
+                if row.get("status") == "unmeasurable":
+                    lines.append(f"  - slice offset={row.get('offset')}: UNMEASURABLE — {row.get('reason')}")
+                else:
+                    lines.append(
+                        f"  - slice offset={row.get('offset')}: UNMEASURABLE — reference unstable "
+                        f"(self-calibration diff={calibration.get('diffFraction')} "
+                        f"ssim={calibration.get('ssim')} path={calibration.get('path')})"
+                    )
             elif slice_measurement_status(row) == "noise-bound":
                 independent = row.get("independentCalibration") or {}
                 lines.append(
@@ -3010,6 +3156,7 @@ def run_qa(
             pass
     crash_error: list[str] = []
     intro_settle_ms = resolve_intro_settle_ms(recon)
+    implementation_inputs = snapshot_impl_inputs(impl_root, (out_root,)) if impl_root is not None else None
 
     ref_session = f"{session}-ref"
     impl_session = f"{session}-impl"
@@ -3027,7 +3174,20 @@ def run_qa(
         health = {**health, "checks": checks, "pass": False}
 
     def save_report() -> dict[str, Any]:
+        if implementation_inputs is not None:
+            current_inputs = snapshot_impl_inputs(impl_root, (out_root,)) if impl_root is not None else None
+            unchanged = not implementation_inputs.get("error") and current_inputs == implementation_inputs
+            checks = [check for check in health["checks"] if check.get("name") != "implementation-inputs"]
+            checks.append({
+                "name": "implementation-inputs", "pass": unchanged,
+                "detail": "implementation inputs unchanged" if unchanged else
+                "implementation inputs changed during QA or could not be read; re-run fast qa",
+            })
+            health["checks"] = checks
+            health["pass"] = health["pass"] and unchanged
         report = build_report(component, ref_url, impl_url, width_reports, gpu_results, health, recon)
+        if implementation_inputs is not None:
+            report["implementationInputs"] = implementation_inputs
         report["domStrategy"] = detect_dom_strategy(impl_root)
         report["scope"] = {
             "mode": "final" if acceptance_eligible else "iteration",

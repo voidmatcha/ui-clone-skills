@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-10-01
+
 - Add `python -m ui_clone.fast routes`: an evidence-only route coverage report (reference home links, rendered fingerprints, `match` / `differs` / `clone-fallback` / `reference-unreachable` / `unmeasurable`; never a pass) and a `routeGatedLikely` hint on source-compare `refOnly` ranges whose selectors are absent from the captured DOM.
 - Opt-in `skills/visual-debug/scripts/transition-envelope.sh` and `ui_clone/transition_envelope.py`: for transitions whose source shows randomness, repeat the video compare N>=3 times per side and compare onset/duration spread (`envelope-consistent` / `envelope-exceeded` / `unmeasurable`; range-consistent, not frame-equal, not a pass; provisional margins). Default flows unchanged.
 - Fast scroll driver adds a dominant inner-scroller fallback for pages whose document cannot scroll (for example content inside a fixed `overflow-y-auto` container): recon and QA height/scroll/position share one selection rule, QA records `scrollDriver` per width, and a reference/clone driver mismatch is reported `UNMEASURABLE` instead of compared.
@@ -166,7 +168,18 @@
   megabyte-scale line-grep output and repeated in-progress QA reads; no
   token or wall-time reduction is claimed without a follow-up measurement.
 
-## [0.9.0] - 2026-10-01
+### Review fixes
+
+- Flag meaningful depth-limit DOM omissions at extraction so the scaffold refuses incomplete fresh structure; preserve intentional empty transparent pruning.
+- Require an explicit same-pair reveal recovery before dismissing a first-pass failure; missing, skipped, or changed-category confirmation remains unmeasurable alongside independently confirmed failures.
+- Keep unmatched section selectors in the repair queue even for passing or noise-limited widths; diagnose correspondence before attributing missing content, without changing saved pixel or height grades.
+- Preserve section subtrees and scroller ancestors in JSX scaffolds; reject missing or explicitly truncated structure instead of emitting successful stubs.
+- Match reveal text within semantic sections and report ambiguous coverage as unmeasurable; normalize equal numeric SVG stroke-dashoffset values across bare-number and px serialization.
+- Route failing raw slice pairs through read-only background/displacement diagnostics before live style inspection; keep cropped alignment strictly diagnostic and require the final repair loop after source edits.
+- Budget image-state scans by visible nodes with a separate total-node cap, retaining truncation as an attribution limit without changing pixel verdicts.
+- Fingerprint authored implementation inputs during QA and check them at completion, including public assets, entry/config files, additions and deletions. Resolve recorded implementation roots relative to the command's working directory and block missing recorded directories.
+- Keep scroll element names and class ordering as diagnostic evidence; compatible element drivers still require matching heights and measured scroll progress before lower-page slices can pass.
+- Preserve query-distinct JavaScript bundles with collision-safe filenames and reject download counts that exceed the resources retained on disk.
 
 ### Release finalization
 

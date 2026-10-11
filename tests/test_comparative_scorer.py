@@ -545,3 +545,23 @@ def test_cli_main_writes_result_json(tmp_path: Path) -> None:
     assert out_path.is_file()
     data = json.loads(out_path.read_text())
     assert "pixel_diff" in data
+
+
+@pytest.mark.parametrize("ref_height,impl_height", [(30, 10), (10, 30)])
+def test_pixel_diff_report_penalizes_missing_bands(
+    tmp_path: Path, ref_height: int, impl_height: int
+) -> None:
+    ref = _save_rgb(_solid(ref_height, 10, (0.5, 0.5, 0.5)), tmp_path / "ref.png")
+    impl = _save_rgb(_solid(impl_height, 10, (0.5, 0.5, 0.5)), tmp_path / "impl.png")
+    report = scorer.pixel_diff_report(ref, impl, widths=(10,), slice_height=10)["10"]
+    assert report["height_mismatch"] is True
+    assert report["slice_count"] == 3
+    assert report["per_slice_diff_fraction"] == [0.0, 1.0, 1.0]
+    assert report["mean_diff_fraction"] == pytest.approx(2 / 3)
+
+
+def test_pixel_diff_report_flags_height_mismatch_within_one_band(tmp_path: Path) -> None:
+    ref = _save_rgb(_solid(10, 10, (0.5, 0.5, 0.5)), tmp_path / "ref.png")
+    impl = _save_rgb(_solid(9, 10, (0.5, 0.5, 0.5)), tmp_path / "impl.png")
+    report = scorer.pixel_diff_report(ref, impl, widths=(10,), slice_height=10)["10"]
+    assert report["height_mismatch"] is True

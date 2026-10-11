@@ -4,8 +4,8 @@ The DOM/CSS track in [SKILL.md](SKILL.md): match measured values, not guesses.
 
 ## 1. Foundation (sequential, before any section)
 
-- **Tokens** — `tokens-<w>.json` values are the design tokens. Write them as CSS
-  variables or a Tailwind theme, keeping the site's own `--names`.
+- **Tokens** — preserve `tokens-<w>.json`, including html/body backgrounds, as CSS
+  variables or a Tailwind theme with the site's `--names`.
 - **Fonts** — the actual `font-family` per role and its `@font-face` sources,
   self-hosted or from the same provider, so metrics match.
 - **Global behavior** — smooth scroll with the measured Lenis/Locomotive

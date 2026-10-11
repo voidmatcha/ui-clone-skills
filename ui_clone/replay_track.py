@@ -281,18 +281,23 @@ def compare_tracks(
 
         reference_properties = reference_sample.get("properties")
         candidate_properties = candidate_sample.get("properties")
-        if isinstance(reference_properties, dict):
-            for name, reference_value in reference_properties.items():
-                if name not in _PROPERTIES:
-                    continue
+        if isinstance(reference_properties, dict) and isinstance(candidate_properties, dict):
+            for name in sorted((reference_properties.keys() | candidate_properties.keys()) & _PROPERTIES):
                 total_pairs += 1
-                if not isinstance(candidate_properties, dict) or name not in candidate_properties:
-                    pair_failures.append(f"samples[{sample_index}].properties.{name} missing")
+                if name not in reference_properties or name not in candidate_properties:
+                    missing_side = "reference" if name not in reference_properties else "candidate"
+                    pair_failures.append(
+                        f"samples[{sample_index}].properties.{name} missing in {missing_side}"
+                    )
                     continue
-                if _property_matches(name, reference_value, candidate_properties[name]):
+                if _property_matches(name, reference_properties[name], candidate_properties[name]):
                     matched_pairs += 1
                 else:
                     pair_failures.append(f"samples[{sample_index}].properties.{name} mismatch")
+        elif isinstance(reference_properties, dict):
+            for name in sorted(reference_properties.keys() & _PROPERTIES):
+                total_pairs += 1
+                pair_failures.append(f"samples[{sample_index}].properties.{name} missing in candidate")
 
         total_pairs += 1
         if _box_matches(reference_sample.get("box"), candidate_sample.get("box")):
@@ -814,6 +819,11 @@ def _validate_compare_contract(
         for sample in candidate_samples
         if isinstance(sample, dict)
     }
+    reference_indexes = {
+        sample.get("index") for sample in reference_samples if isinstance(sample, dict)
+    }
+    for sample_index in candidate_by_index.keys() - reference_indexes:
+        errors.append(f"samples[{sample_index}] missing in reference")
     for reference_sample in reference_samples:
         if not isinstance(reference_sample, dict):
             continue

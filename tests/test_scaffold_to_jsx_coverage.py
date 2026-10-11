@@ -2055,14 +2055,11 @@ def test_word_split_run_collapses_to_clean_text(tmp_path: Path) -> None:
     assert "For decades we have been misled by guidance" in blob
 
 
-def test_split_text_collapse_wraps_headline_in_inner_div(tmp_path: Path) -> None:
-    """Fix 120: a split-text headline carries its real size on the INNER char
-    spans (96px) inside a narrower column (608px), while the OUTER wrapper the
-    collapse fires on is a wide flex box at the inherited body 16px. The
-    collapsed text must be emitted inside a NEW inner div that owns the
-    typography + column max-width — the OUTER wrapper keeps its own styles
-    (16px / 896px / flex), so its flow/flex parent role is never touched
-    (putting the constraint on the wrapper itself cascades the page layout)."""
+def test_split_text_collapse_preserves_headline_and_column(tmp_path: Path) -> None:
+    """Collapse characters within the heading, retaining its semantic tag and column.
+
+    Ancestors must not absorb the heading's text or invent auto centering.
+    """
     ref = tmp_path / "ref"
     impl = tmp_path / "impl"
     (impl / "src").mkdir(parents=True)
@@ -2103,7 +2100,9 @@ def test_split_text_collapse_wraps_headline_in_inner_div(tmp_path: Path) -> None
     assert 'fontSize: "96px"' in comp
     assert 'lineHeight: "91.2px"' in comp
     assert 'maxWidth: "608px"' in comp
-    assert 'marginLeft: "auto"' in comp and 'marginRight: "auto"' in comp
+    assert '<h2 className="headline"' in comp
+    assert 'className="col"' in comp
+    assert 'marginLeft: "auto"' not in comp
 
 
 def test_split_text_collapse_stays_flat_when_no_distinct_inner_layout(tmp_path: Path) -> None:
@@ -2321,14 +2320,12 @@ def test_per_word_signature_effect_preserves_split_structure(tmp_path: Path) -> 
     )
 
 
-def test_word_split_collapse_stays_flat_no_inner_wrapper(tmp_path: Path) -> None:
-    """Fix 120 v4 gate: a per-WORD split (word-reveal body/quote) must NOT get
-    the inner-wrapper headline treatment even when its captured leaves carry a
-    large font — that size is a dimmed/transient reveal frame, not the rest
-    state, so enlarging it amplifies the mismatch. Only per-CHARACTER splits
-    (display headlines whose big font IS the rest state) get the inner div.
-    The word-split here carries a captured 96px on its word leaves yet must
-    collapse FLAT (text on the wrapper, no 96px inner div, no max-width)."""
+def test_word_split_collapse_preserves_paragraph_and_column(tmp_path: Path) -> None:
+    """A word split collapses within its paragraph, retaining the source column.
+
+    Captured paragraph styles must not be discarded by flattening a section.
+    Their rest-state accuracy remains a separate motion-evidence question.
+    """
     ref = tmp_path / "ref"
     impl = tmp_path / "impl"
     (impl / "src").mkdir(parents=True)
@@ -2362,10 +2359,10 @@ def test_word_split_collapse_stays_flat_no_inner_wrapper(tmp_path: Path) -> None
     assert proc.returncode == 0, proc.stdout + proc.stderr
     comp = (impl / "src" / "components" / "Endquote.tsx").read_text()
     assert "The government message is simple" in comp  # clean reassembly
-    # word-split → flat collapse: no headline inner div, no 96px, no column
-    assert 'fontSize: "96px"' not in comp, "word-split must NOT be enlarged to 96px"
-    assert 'marginLeft: "auto"' not in comp, "word-split must NOT get the inner wrapper"
-    assert 'maxWidth: "1076px"' not in comp, "word-split must NOT get a column constraint"
+    assert '<p style=' in comp
+    assert 'className="col"' in comp
+    assert 'fontSize: "96px"' in comp
+    assert 'marginLeft: "auto"' not in comp, "no synthetic centered headline wrapper"
 
 
 def test_word_split_guard_preserves_nav_links(tmp_path: Path) -> None:
@@ -4152,14 +4149,10 @@ def test_class_section_entry_does_not_match_substring_class_token(tmp_path: Path
         ["bash", str(SCRIPT), str(ref), str(impl)],
         capture_output=True, text=True, timeout=120,
     )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    card_file = impl / "src" / "components" / "DgaCard.tsx"
-    assert card_file.exists(), "section-map entry should still emit a DgaCard stub"
-    card_text = card_file.read_text(encoding="utf-8")
-    assert "Background Card" not in card_text, (
-        "dga_card entry must not consume dga_card_bg via substring class matching"
-    )
-    assert "subtree-not-found-for-DgaCard" in card_text
+    assert proc.returncode == 2
+    assert "insufficient structure: section DgaCard not found" in proc.stderr
+    assert not (impl / "src" / "components" / "DgaCard.tsx").exists()
+    assert not (ref / "scaffold-base-stamp.json").exists()
 
 
 def test_collapsed_zero_scale_entrance_state_reset_to_visible(tmp_path: Path) -> None:
@@ -4669,12 +4662,8 @@ def test_absolute_backdrop_wrapper_regroups_contiguous_sections(tmp_path: Path) 
     assert "Winning" in app, "the out-of-run sibling must still render in the page"
 
 
-def test_no_wrapper_regroup_without_absolute_backdrop(tmp_path: Path) -> None:
-    """Fail-safe scope: a position:relative wrapper spanning >=2 sections that has
-    NO absolute full-bleed backdrop child is NOT re-emitted as a grouping div —
-    flat emission is preserved. Only the containing-block-for-backdrop case is
-    handled (a bg band is already painted per-section by the Fix 88/97 logic), so
-    we never introduce a second, competing wrapper mechanism."""
+def test_preserves_wrapper_without_absolute_backdrop(tmp_path: Path) -> None:
+    """Static wrappers preserve the captured common ancestry without a backdrop."""
     ref = tmp_path / "ref"
     impl = tmp_path / "impl"
     (impl / "src").mkdir(parents=True)
@@ -4702,8 +4691,8 @@ def test_no_wrapper_regroup_without_absolute_backdrop(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     app = _app_tsx(impl)
-    assert 'className="plainwrap"' not in app, (
-        f"a backdrop-less relative wrapper must NOT be re-emitted (fail-safe); got:\n{app}"
+    assert 'className="plainwrap"' in app, (
+        f"a captured relative ancestor must be preserved; got:\n{app}"
     )
 
 
@@ -4911,18 +4900,8 @@ def test_band_owning_ancestor_is_reemitted_instead_of_per_section_bands(
     )
 
 
-def test_descendant_scoped_wrapper_is_not_regrouped(tmp_path: Path) -> None:
-    """SPECIFICITY GUARD: a DESCENDANT-combinator scope (`.lineInTheSand .container`)
-    must NOT re-emit the wrapper, even though it names the same two classes.
-
-    A descendant scope is the idiom of a site-wide theme class rather than a
-    structural wrapper — on navercorp-esg-sustainability `.navercorp` scopes 230
-    such selectors and is already applied to the App root, so admitting descendant
-    scopes would wrap every section in a spurious extra DOM level. Requiring an
-    explicit `>` is what keeps the criterion to genuine structural wrappers.
-
-    This test fails if `_css_child_scopes_direct_child` is loosened to accept a
-    whitespace combinator."""
+def test_descendant_scoped_wrapper_is_preserved(tmp_path: Path) -> None:
+    """A real ancestor must survive even when CSS uses a descendant combinator."""
     ref, impl = _css_scope_ref(
         tmp_path, ".lineInTheSand .container{padding-bottom:182px}")
     proc = subprocess.run(
@@ -4931,21 +4910,56 @@ def test_descendant_scoped_wrapper_is_not_regrouped(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     app = _app_tsx(impl)
-    assert 'className="lineInTheSand"' not in app, (
-        f"a descendant-only scope must NOT re-emit the wrapper (fail-safe); got:\n{app}"
+    assert 'className="lineInTheSand"' in app, (
+        f"a captured ancestor must survive descendant-only scopes; got:\n{app}"
     )
 
 
-def test_css_scoped_wrapper_is_not_regrouped_in_baked_mode(tmp_path: Path) -> None:
-    """MODE GUARD: the CSS-scope branch is forensic-only.
 
-    Without `forensicPreservation.strategy = ref-derived-jsx-with-local-css` the
-    box model is baked inline, so the scoped rule is not load-bearing — realfood's
-    container keeps its padding either way and the wrapper drop costs ~0px. Baked
-    sites must stay byte-for-byte on the pre-existing flat path, which is also
-    what keeps every pre-existing (baked) wrapper test honest.
+@pytest.mark.parametrize("nested_wrapper", [False, True])
+def test_navercorp_theme_root_is_not_regrouped_around_230_sections(
+    tmp_path: Path, nested_wrapper: bool,
+) -> None:
+    """A page-wide descendant theme must not duplicate the captured App root."""
+    ref = tmp_path / "ref"
+    impl = tmp_path / "impl"
+    (impl / "src").mkdir(parents=True)
+    (ref / "css").mkdir(parents=True)
+    sections = [
+        {"tag": "section", "class": f"content-{index}", "id": f"section-{index}",
+         "children": [{"tag": "h2", "text": f"Sustainability topic {index}"}]}
+        for index in range(230)
+    ]
+    theme_root = {"tag": "div" if nested_wrapper else "body",
+                  "class": "navercorp", "children": sections}
+    structure = {"tag": "body", "children": [theme_root]} if nested_wrapper else theme_root
+    (ref / "structure.json").write_text(json.dumps(structure), encoding="utf-8")
+    (ref / "section-map.json").write_text(json.dumps({"sections": [
+        {"index": index, "tag": "section", "cls": section["class"], "id": section["id"]}
+        for index, section in enumerate(sections)
+    ]}), encoding="utf-8")
+    (ref / "css" / "main.css").write_text("\n".join(
+        f".navercorp .content-{index}{{padding-bottom:24px}}" for index in range(230)
+    ), encoding="utf-8")
+    (ref / "generation-plan.json").write_text(json.dumps({
+        "forensicPreservation": {"required": True,
+                                 "strategy": "ref-derived-jsx-with-local-css"},
+    }), encoding="utf-8")
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), str(ref), str(impl)],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    app = _app_tsx(impl)
+    assert app.count('className="navercorp"') == 1, (
+        "the theme root already emitted by App must not gain a second wrapper"
+    )
+    assert len(re.findall(r"<Section\d+\s*/>", app)) == 230
+    assert len(list((impl / "src" / "components").glob("Section*.tsx"))) == 230
 
-    This test fails if the `_forensic_classname_only()` gate is dropped."""
+
+def test_css_scoped_wrapper_is_preserved_in_baked_mode(tmp_path: Path) -> None:
+    """Baked layout still needs the captured ancestry and inherited styles."""
     ref, impl = _css_scope_ref(tmp_path, CHILD_SCOPED_CSS, forensic=False)
     proc = subprocess.run(
         ["bash", str(SCRIPT), str(ref), str(impl)],
@@ -4953,8 +4967,8 @@ def test_css_scoped_wrapper_is_not_regrouped_in_baked_mode(tmp_path: Path) -> No
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     app = _app_tsx(impl)
-    assert 'className="lineInTheSand"' not in app, (
-        f"baked mode must not re-emit the CSS-scoped wrapper; got:\n{app}"
+    assert 'className="lineInTheSand"' in app, (
+        f"baked mode must preserve the captured CSS-scoped ancestor; got:\n{app}"
     )
 
 
@@ -5060,14 +5074,14 @@ def test_uncovered_out_of_flow_node_keeps_its_containing_block(tmp_path: Path) -
     )
 
 
-def test_uncovered_in_flow_painted_node_is_not_wrapped(tmp_path: Path) -> None:
-    """Only out-of-flow nodes need the containing block restored."""
+def test_uncovered_in_flow_painted_node_keeps_ancestor(tmp_path: Path) -> None:
+    """In-flow residue remains inside its original ancestor too."""
     ref, impl = _uncovered_ref(tmp_path, "rgb(253, 251, 238)",
                                {"position": "static"})
     blob = _transpile(ref, impl)
     assert "card-bg" in blob, "in-flow painted node is still rescued"
-    assert "erf-wrapper" not in blob, (
-        f"an in-flow node renders at its flow position already; got:\n{blob[:1200]}"
+    assert "erf-wrapper" in blob, (
+        f"an in-flow node must retain its captured ancestor; got:\n{blob[:1200]}"
     )
 
 
@@ -5106,8 +5120,10 @@ def test_backdrop_wrapper_includes_one_section_and_owned_residue(
     assert proc.returncode == 0, proc.stderr
     app = _app_tsx(impl)
     if not expected_group:
-        assert '<div className="erf_wrapper"' not in app
+        # Not a backdrop, but still a real common ancestor.
+        assert '<div className="erf_wrapper"' in app
         assert '<Pyramid' in app and '<Outside' in app
+        assert '4580' not in app
         return
     start = app.index('<div className="erf_wrapper"')
     end = app.index('</div>', start)

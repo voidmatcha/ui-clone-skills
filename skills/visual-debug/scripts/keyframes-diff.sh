@@ -95,8 +95,11 @@ if [ ! -s "$TMP_REF" ] || [ ! -s "$TMP_IMPL" ]; then
   echo "ERROR: keyframes extraction returned empty"; exit 2
 fi
 
-python3 - "$TMP_REF" "$TMP_IMPL" "$OUT_DIR" <<'PYEOF'
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+python3 - "$TMP_REF" "$TMP_IMPL" "$OUT_DIR" "$SCRIPT_DIR/../../.." <<'PYEOF'
 import json, sys, os
+sys.path.insert(0, sys.argv[4])
+from ui_clone.fast.qa_motion import values_equivalent
 
 def parse(path):
     with open(path) as f: raw = f.read().strip()
@@ -130,7 +133,8 @@ for name in shared:
         for k in sorted(keys):
             rv = rs_step.get(k, "")
             iv = is_step.get(k, "")
-            if rv != iv:
+            equivalent = values_equivalent(str(rv), str(iv), k, 0) if k == "stroke-dashoffset" else rv == iv
+            if not equivalent:
                 diffs.append({"stop": stop, "prop": k, "ref": rv, "impl": iv})
     if diffs:
         shared_diffs.append({"name": name, "diffs": diffs})

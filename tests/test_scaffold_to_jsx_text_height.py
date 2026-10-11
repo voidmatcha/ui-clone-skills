@@ -161,7 +161,8 @@ def test_split_text_animation_collapses_to_clean_text(tmp_path: Path) -> None:
         json.dumps({"sections": [{"id": 0, "tag": "section", "cls": "hero"}]}))
     blob = _run(ref, impl)
     assert "Real Food can solve" in blob, "split-text must collapse to spaced copy"
-    assert "dga_disintegrating" not in blob, "per-character spans must be collapsed away"
+    assert '<span className="dga_disintegrating"' not in blob, "per-character spans must collapse"
+    assert '<h2 className="dga_disintegrating"' in blob, "semantic heading must survive"
 
 
 def test_normal_short_word_list_not_collapsed(tmp_path: Path) -> None:

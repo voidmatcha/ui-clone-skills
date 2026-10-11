@@ -192,13 +192,23 @@ def test_driver_mismatch_guard() -> None:
     assert scroll_driver.driver_mismatch({"driver": "lenis"}, {"driver": "native"}) is None
     document_vs_element = scroll_driver.driver_mismatch(_receipt(), {"driver": "native"})
     assert document_vs_element and "different drivers" in document_vs_element
-    assert scroll_driver.driver_mismatch(_receipt(), _receipt(via="root"))
-    other = scroll_driver.driver_mismatch(_receipt(), _receipt(slot="main"))
-    assert other and "different inner elements" in other
+    lenis_vs_element = scroll_driver.driver_mismatch({"driver": "lenis"}, _receipt())
+    assert lenis_vs_element and "different drivers" in lenis_vs_element
+    assert scroll_driver.driver_mismatch(_receipt(), _receipt(via="root")) is None
+    assert scroll_driver.driver_mismatch(_receipt(), _receipt(slot="main", tag="main")) is None
     # Heights may differ without mismatching the driver identity.
     changed = _receipt()
     changed["descriptor"] = {**_receipt()["descriptor"], "scrollHeight": 3000}  # type: ignore[dict-item]
     assert scroll_driver.driver_mismatch(_receipt(), changed) is None
+
+
+def test_equivalent_class_order_and_authored_names_do_not_veto_scroll() -> None:
+    ref = _receipt(slot="")
+    ref["descriptor"] = {**ref["descriptor"], "classes": "overflow-y-auto h-full"}  # type: ignore[dict-item]
+    for classes in ("h-full overflow-y-auto", "clone-content"):
+        impl = _receipt(slot="")
+        impl["descriptor"] = {**impl["descriptor"], "classes": classes}  # type: ignore[dict-item]
+        assert scroll_driver.driver_mismatch(ref, impl) is None
 
 
 def test_parse_driver_rejects_garbage() -> None:

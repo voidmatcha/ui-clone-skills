@@ -51,6 +51,13 @@ def check_public_skills() -> int:
         if claude_skills != expected:
             errors.append(f"Claude plugin public skills mismatch: {sorted(claude_skills)}")
 
+    # Codex discovers this directory recursively; unknown directories may not
+    # become an accidental plugin surface even if they lack SKILL.md.
+    for directory in pathlib.Path("skills").iterdir():
+        if directory.is_dir() and directory.name not in expected | internal_skills:
+            if any(path.is_file() for path in directory.rglob("*")):
+                errors.append(f"unexpected skill directory: {directory}")
+
     skill_names = set()
     for path in sorted(pathlib.Path("skills").glob("*/SKILL.md")):
         text = path.read_text(encoding="utf-8")

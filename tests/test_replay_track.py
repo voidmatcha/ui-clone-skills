@@ -1022,3 +1022,53 @@ def test_cli_compare_reports_denominator_and_fails_negative_control(
     assert result.returncode == 1
     assert payload["status"] == "fail"
     assert payload["matchedPairs"] < payload["totalPairs"]
+
+
+@pytest.mark.parametrize("missing_side", ["reference", "candidate"])
+def test_compare_counts_properties_present_on_only_one_side(missing_side: str) -> None:
+    reference = _valid_track()
+    candidate = copy.deepcopy(reference)
+    incomplete = reference if missing_side == "reference" else candidate
+    samples = incomplete["samples"]
+    assert isinstance(samples, list)
+    for sample in samples:
+        assert isinstance(sample, dict)
+        properties = sample["properties"]
+        assert isinstance(properties, dict)
+        del properties["backgroundColor"]
+    _pin_baseline(reference)
+    candidate["baseline"] = copy.deepcopy(reference["baseline"])
+    result = compare_tracks(reference, candidate, minimum_score=0.95)
+    assert result["status"] == "fail"
+    assert result["totalPairs"] == 147
+    assert result["matchedPairs"] == 126
+    assert len(_failures(result)) == 21
+    assert all(f"missing in {missing_side}" in failure for failure in _failures(result))
+
+
+def test_compare_rejects_extra_candidate_samples_in_both_directions() -> None:
+    reference = _valid_track()
+    candidate = copy.deepcopy(reference)
+    samples = candidate["samples"]
+    assert isinstance(samples, list)
+    extra = copy.deepcopy(samples[-1])
+    extra["index"] = 21
+    samples.append(extra)
+    result = compare_tracks(reference, candidate, minimum_score=0.95)
+    assert result["status"] == "fail"
+    assert "samples[21] missing in reference" in _failures(result)
+
+
+def test_compare_refuses_candidate_properties_that_are_not_a_mapping() -> None:
+    reference = _valid_track()
+    candidate = copy.deepcopy(reference)
+    samples = candidate["samples"]
+    assert isinstance(samples, list)
+    for sample in samples:
+        assert isinstance(sample, dict)
+        sample["properties"] = None
+
+    result = compare_tracks(reference, candidate, minimum_score=0.95)
+
+    assert result["status"] == "fail"
+    assert any("properties must be an object" in failure for failure in _failures(result))
