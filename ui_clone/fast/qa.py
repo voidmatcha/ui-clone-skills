@@ -78,6 +78,7 @@ SELF_CAL_MIN_SSIM = 0.70
 RELOAD_SAMPLES_DEFAULT = 3
 NOISE_BOUND_DIFF_MARGIN = SELF_CAL_DIFF_MARGIN
 NOISE_BOUND_SSIM_MARGIN = SELF_CAL_SSIM_MARGIN
+NOISE_BOUND_PALETTE_MARGIN = 2.0
 # Stochastic widths (reference reload variance comparable to clone-vs-ref on a
 # clear majority of reload-measured rows) get a separate aggregate envelope
 # verdict. All its constants (active-slice floor, comparable ratio, majority,
@@ -1860,6 +1861,7 @@ def capture_and_compare_slice(
     row["mediaPhase"] = dom_media_phase
     row["videoPhaseSync"] = sync_receipt
     row["imagePhase"] = dom_image_phase
+    row["domPass"] = row["pass"]
     if canvases_on_screen:
         with (
             Image.open(ref_vis) as ref_image,
@@ -2132,6 +2134,88 @@ def run_independent_calibration(
     return graded
 
 
+def apply_rendered_reload_calibration(
+    row: dict[str, Any], samples: list[tuple[Image.Image, dict[str, Any] | None]],
+    *, slice_dir: Path, requested: int,
+) -> None:
+    """Mark a rendered failure unmeasurable when independent reference loads bound it.
+
+    The rendered comparison uses SSIM and, when variant matching was possible,
+    palette distance. Both signals must be within reference reload variation.
+    This only changes attribution; neither the rendered nor width pass bit flips.
+    """
+    rendered = row.get("rendered") or {}
+    if rendered.get("pass") is not False or not samples:
+        return
+    from ui_clone.section_palette import dominant_colors_from_path, palette_distance
+
+    ref_path = Path(str(rendered["refPath"]))
+    ref_palette = dominant_colors_from_path(ref_path) if rendered.get("paletteChecked") else None
+    items: list[dict[str, Any]] = []
+    for index, (frame, _images) in enumerate(samples):
+        path = slice_dir / f"rendered-{int(row['offset']):06d}-reloadcal{index + 1}.png"
+        frame.save(path)
+        item: dict[str, Any] = {"path": str(path), "ssim": round(multiscale_ssim(ref_path, path), 4)}
+        if ref_palette is not None:
+            item["paletteDistance"] = round(palette_distance(ref_palette, dominant_colors_from_path(path)), 1)
+        items.append(item)
+    worst_ssim = min(item["ssim"] for item in items)
+    worst_palette = max((item.get("paletteDistance", 0.0) for item in items), default=0.0)
+    informative = worst_ssim < GPU_SLICE_SSIM_THRESHOLD or (
+        ref_palette is not None and worst_palette > VARIANT_MATCH_DISTANCE
+    )
+    bounded = (
+        informative
+        and float(rendered["ssim"]) >= worst_ssim - NOISE_BOUND_SSIM_MARGIN
+        and (ref_palette is None or float(rendered["paletteDistance"]) <= worst_palette + NOISE_BOUND_PALETTE_MARGIN)
+    )
+    rendered["independentCalibration"] = {
+        "source": "independentReload", "samples": {"count": len(items), "requested": requested,
+                                                     "shortfall": max(0, requested - len(items)), "items": items},
+        "worstSsim": worst_ssim, "worstPaletteDistance": worst_palette,
+        "informative": informative, "bounded": bounded,
+    }
+    if bounded:
+        rendered["status"] = "noise-bound"
+        rendered["noiseBoundReason"] = "rendered difference is within independent reference reload variation"
+        if row.get("domPass") is True:
+            row["status"] = "noise-bound"
+            row["noiseBoundReason"] = rendered["noiseBoundReason"]
+
+
+def run_rendered_reload_calibration(
+    ref_session: str, slices: list[dict[str, Any]], *, width: int, slice_dir: Path,
+    ref_root: Path, gpu_selectors: list[str], hidden: bool, intro_settle_ms: int | None,
+    stats: dict[str, Any],
+) -> None:
+    """Capture independent loads with the canvas visible for failed rendered rows."""
+    candidates = [row for row in slices if (row.get("rendered") or {}).get("pass") is False
+                  and (row.get("rendered") or {}).get("refPath")
+                  and (row["rendered"].get("mediaPhase") or {}).get("status")
+                  not in ("visible-video-phase-unverified", "synced")
+                  and (row["rendered"].get("imagePhase") or {}).get("status") != "attribution-unverified"
+                  and Path(str(row["rendered"]["refPath"])).is_file()]
+    stats.update({"renderedRows": len(candidates), "renderedReloads": 0})
+    if not candidates:
+        return
+    requested = reload_sample_count()
+    capture_stats: dict[str, Any] = {"reloads": 0}
+    captured = capture_reload_frames(
+        ref_session, candidates, requested=requested, width=width, slice_dir=slice_dir,
+        ref_root=ref_root, gpu_selectors=gpu_selectors, hidden=False,
+        intro_settle_ms=intro_settle_ms, stats=capture_stats, tag_prefix="rendered-reload",
+    )
+    stats["renderedReloads"] = capture_stats["reloads"]
+    for row, frames in zip(candidates, captured, strict=True):
+        if frames:
+            apply_rendered_reload_calibration(row, frames, slice_dir=slice_dir, requested=requested)
+        else:
+            row["rendered"]["independentCalibration"] = {
+                "source": "independentReload", "measurable": False, "reason": "reload capture failed",
+                "samples": {"count": 0, "requested": requested, "shortfall": requested, "items": []},
+            }
+
+
 def capture_reload_frames(
     ref_session: str,
     rows: list[dict[str, Any]],
@@ -2352,6 +2436,12 @@ def run_width(
             ref_session, slices, stats=reload_stats, width=width, slice_dir=slice_dir, ref_root=ref_root,
             gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms,
             slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
+        )
+    if scroll_issue is None:
+        run_rendered_reload_calibration(
+            ref_session, slices, width=width, slice_dir=slice_dir, ref_root=ref_root,
+            gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms,
+            stats=reload_stats,
         )
 
     # Stochastic widths: reload ALL remaining slices once more and judge the
@@ -2927,6 +3017,22 @@ CAPTURED_MARKUP_MAX_JSON_BYTES = 16_000_000
 _SOURCE_SUFFIXES = (".tsx", ".jsx", ".ts", ".js", ".vue", ".svelte")
 _INJECTION_RE = re.compile(r"dangerouslySetInnerHTML|v-html|\{@html|\.innerHTML\s*=")
 _HTML_TAG_RE = re.compile(r"<[a-z][^>]*>", re.IGNORECASE)
+_LITERAL_INNER_HTML_RE = re.compile(
+    r"\.innerHTML\s*=\s*(?P<quote>['\"`])(?P<body>(?:\\.|(?!(?P=quote)).)*)(?P=quote)",
+    re.DOTALL,
+)
+
+
+def _unclassified_injection(text: str) -> bool:
+    """Ignore only small, static SVG literals assigned directly to innerHTML."""
+    def replace(match: re.Match[str]) -> str:
+        body = match.group("body").strip()
+        if (len(body) < CAPTURED_MARKUP_MIN_BYTES and "${" not in body
+                and re.fullmatch(r"<svg\b[^>]*>.*</svg\s*>", body, re.IGNORECASE | re.DOTALL)):
+            return ""
+        return match.group(0)
+
+    return _INJECTION_RE.search(_LITERAL_INNER_HTML_RE.sub(replace, text)) is not None
 
 
 def _contains_large_html_string(value: Any, *, html_key: bool = False) -> bool:
@@ -2982,7 +3088,7 @@ def detect_dom_strategy(impl_root: Path | None) -> dict[str, Any]:
         if path.suffix not in _SOURCE_SUFFIXES or "node_modules" in path.parts or not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        if _INJECTION_RE.search(text):
+        if _unclassified_injection(text):
             injectors.append(str(path.relative_to(impl_root)))
     if not injectors and not root_markup:
         return {"strategy": "components"}

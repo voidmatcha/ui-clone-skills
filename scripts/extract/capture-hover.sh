@@ -501,19 +501,31 @@ EVAL_JS='(async () => {
   // syntax: pseudo-elements and other stateful suffixes may not match until
   // the real pointer state is active.
   let selectorsAbsentFromPage = 0;
+  const selectorsHiddenOnPage = [];
   let selectorsInvalid = unsupportedHoverSelectors;
+  const renderedActivation = (el) => {
+    const style = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    return style.display !== "none" && !["hidden", "collapse"].includes(style.visibility) &&
+      rect.width > 0 && rect.height > 0 &&
+      (typeof el.checkVisibility !== "function" || el.checkVisibility({checkVisibilityCSS: true}));
+  };
   const presentCandidates = [];
   for (const cand of candidates.values()) {
-    let activationEl;
+    let activationMatches;
     try {
-      activationEl = document.querySelector(cand.activation);
+      activationMatches = Array.from(document.querySelectorAll(cand.activation));
       document.querySelector(cand.affected);
     } catch (e) {
       selectorsInvalid++;
       continue;
     }
-    if (!activationEl) {
+    if (!activationMatches.length) {
       selectorsAbsentFromPage++;
+      continue;
+    }
+    if (!activationMatches.some(renderedActivation)) {
+      selectorsHiddenOnPage.push(cand.activation);
       continue;
     }
     presentCandidates.push(cand);
@@ -564,7 +576,7 @@ EVAL_JS='(async () => {
   const results = [];
   for (const cand of orderedCandidates) {
     let activationEl = null;
-    try { activationEl = document.querySelector(cand.activation); }
+    try { activationEl = Array.from(document.querySelectorAll(cand.activation)).find(renderedActivation); }
     catch (e) {
       selectorsInvalid++;
       continue;
@@ -747,6 +759,7 @@ EVAL_JS='(async () => {
     candidatesProcessed: results.length,
     candidatesCappedAt: CAP,
     selectorsAbsentFromPage,
+    selectorsHiddenOnPage,
     selectorsInvalid,
     candidatesWithCssRule: cssCount,
     candidatesWithJsDiff: jsCount,
@@ -920,6 +933,7 @@ summary = {
     "candidatesProcessed": len(results),
     "candidatesCappedAt": parsed.get("candidatesCappedAt", 50),
     "selectorsAbsentFromPage": parsed.get("selectorsAbsentFromPage", 0),
+    "selectorsHiddenOnPage": parsed.get("selectorsHiddenOnPage", []),
     "selectorsInvalid": parsed.get("selectorsInvalid", 0),
     "candidatesWithCssRule": len([
         r for r in results

@@ -61,27 +61,33 @@ LIVE_JS = r"""
         props[name] = rule.style.getPropertyValue(name);
       }
     }
-    // Sampling hint only: absent/hidden nodes remain in the artifact for
-    // later overlay states, but visible activations should precede dormant
-    // library rules when the verifier has a bounded speculative sample.
-    const activationVisible = selectorText.split(",").some(part => {
+    // Keep dormant rules as evidence, with an explicit live visibility state.
+    const states = selectorText.split(",").map(part => {
       const activation = part.split(":hover", 1)[0].trim();
-      if (!activation) return false;
+      if (!activation) return "unknown";
       try {
-        return Array.from(document.querySelectorAll(activation)).some(element => {
+        const elements = Array.from(document.querySelectorAll(activation));
+        if (!elements.length) return "absent";
+        return elements.some(element => {
           const rect = element.getBoundingClientRect();
           const style = getComputedStyle(element);
+          if (typeof element.checkVisibility === "function" &&
+              !element.checkVisibility({checkVisibilityCSS: true})) return false;
           return rect.width > 0 && rect.height > 0 &&
-            style.display !== "none" && style.visibility !== "hidden";
-        });
-      } catch (_) { return false; }
+            style.display !== "none" && !["hidden", "collapse"].includes(style.visibility);
+        }) ? "visible" : "hidden";
+      } catch (_) { return "unknown"; }
     });
+    const activationState = states.includes("visible") ? "visible" :
+      states.includes("unknown") ? "unknown" : states.includes("hidden") ? "hidden" : "absent";
+    const activationVisible = activationState === "visible";
     out.push({
       selector: selectorText.slice(0, 500),
       css: String(rule.cssText || "").replace(/\s+/g, " ").slice(0, 1000),
       declarations: Object.entries(props).map(([k, v]) => `${k}: ${v}`).join("; "),
       cssProperties: props,
       activationVisible,
+      activationState,
       source: "live-cssom",
       context
     });

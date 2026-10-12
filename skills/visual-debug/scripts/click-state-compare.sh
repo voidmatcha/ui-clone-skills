@@ -394,6 +394,10 @@ for VP in "${VP_LIST[@]}"; do
       echo "❌ $TARGET_ID divergence [$VP_LABEL] — label: $NAME; inspect $TARGET_DIR/diff-frames/" >> "$RESULT"
       FAIL_COUNT=$((FAIL_COUNT + 1))
     fi
+    # Metrics and reference calibration have finished; retain failures and samples.
+    PYTHONPATH="$(cd "$(dirname "$0")/../../.." && pwd)${PYTHONPATH:+:$PYTHONPATH}" \
+      python3 -m ui_clone.interaction_frame_retention "$TARGET_DIR" \
+      --jitter "${UI_CLONE_VMC_JITTER_FRAMES:-1}" >> "$RESULT" 2>&1
     echo >> "$RESULT"
   done < "$TARGETS_FILE"
 done

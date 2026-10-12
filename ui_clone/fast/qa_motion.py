@@ -559,7 +559,11 @@ def _reveal_trigger_pass(
         impl_candidates = []
     matches = match_reveal_by_text(ref_candidates, impl_candidates)
     unresolved = [
-        {"text": candidate.get("text", ""), "reason": "no unambiguous semantic/text counterpart"}
+        {
+            "text": candidate.get("text", ""),
+            "signature": candidate.get("signature"),
+            "reason": "no unambiguous semantic/text counterpart",
+        }
         for candidate in ref_candidates
         if int(candidate["idx"]) not in matches
     ]
@@ -643,6 +647,45 @@ def _reveal_trigger_pass(
     }
 
 
+def _annotate_reveal_text_variance(
+    unresolved: list[dict[str, Any]], ref_session: str, qa: Any
+) -> list[dict[str, Any]]:
+    """Label changed text only when the same reference node changes on reload.
+
+    A missing implementation counterpart alone cannot distinguish rotating copy
+    from a clone omission. This diagnostic preserves the unresolved verdict.
+    """
+    if not any(entry.get("signature") for entry in unresolved):
+        return unresolved
+    try:
+        qa._reload(ref_session)
+        time.sleep(CONFIRM_SETTLE_S)
+        candidates = qa._unwrap_eval_json(qa._eval_text(ref_session, _TEXT_CANDIDATES_JS))
+        qa._eval_text(ref_session, _TEXT_CLEANUP_JS)
+    except Exception:
+        return unresolved
+    if not isinstance(candidates, list):
+        return unresolved
+    by_path = {
+        candidate["signature"]: candidate
+        for candidate in candidates
+        if isinstance(candidate, dict) and candidate.get("signature")
+    }
+    annotated = []
+    for entry in unresolved:
+        current = by_path.get(entry.get("signature"))
+        if (current and normalize_text(current.get("text")) and
+                normalize_text(current.get("text")) != normalize_text(entry.get("text"))):
+            entry = {
+                **entry,
+                "reason": "text-differs-per-load",
+                "comparisonReason": entry["reason"],
+                "referenceReloadText": current["text"],
+            }
+        annotated.append(entry)
+    return annotated
+
+
 def _run_reveal_trigger(
     ref_session: str, impl_session: str, motion: dict[str, Any] | None, out_dir: Path, qa: Any
 ) -> dict[str, Any]:
@@ -667,6 +710,7 @@ def _run_reveal_trigger(
     """
     first = _reveal_trigger_pass(ref_session, impl_session, motion, qa)
     if first.get("unresolved") and not first["failures"]:
+        first["unresolved"] = _annotate_reveal_text_variance(first["unresolved"], ref_session, qa)
         return {
             "name": "reveal-trigger",
             "pass": False,

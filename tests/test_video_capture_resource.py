@@ -179,7 +179,8 @@ def test_sufficient_projection_runs_producer_without_changing_output(tmp_path: P
 
 def test_resource_stop_is_not_swallowed_by_refcal_fallbacks() -> None:
     source = SCRIPT.read_text()
-    assert 'guard_materialization "${side}-extraction" video "$video"' in source
+    assert 'guard_materialization "${side}-extraction" reserve "$video"' in source
+    assert "lib/stream_video_frames.py" in source
     for marker in ("refcal frame extraction failed", "refcal recording failed"):
         before = source.split(marker, 1)[0].rsplit("else", 1)[1]
         assert "stop_on_resource_receipt" in before

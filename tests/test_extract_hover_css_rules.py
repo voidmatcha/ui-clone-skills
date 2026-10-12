@@ -152,3 +152,34 @@ const getComputedStyle = () => ({display: 'block', visibility: 'visible'});
     assert payload["rules"][1]["context"] == ["(min-width: 800px)"]
     assert payload["rules"][0]["activationVisible"] is True
     assert payload["rules"][1]["activationVisible"] is False
+
+
+def test_live_hover_discovery_marks_hidden_developer_controls() -> None:
+    """A missing clone dev panel must not become a visible hover obligation."""
+    if shutil.which("node") is None:
+        pytest.skip("node is required to execute the live CSSOM probe")
+    match = re.search(r'LIVE_JS = r"""\n(.*?)\n"""', SCRIPT.read_text(), re.DOTALL)
+    assert match is not None
+    harness = """
+const style = {0: 'opacity', length: 1, getPropertyValue: () => '.8'};
+const selectors = ['#tests-drawer', '.tp-dfwv', '.controls button', '.nav', '.missing'];
+const elements = selectors.slice(0, 4).map((selector, index) => ({
+  getBoundingClientRect: () => ({width: index === 0 ? 0 : 20, height: 20}),
+  checkVisibility: () => index !== 1,
+  style: {display: 'block', visibility: index === 2 ? 'hidden' : 'visible'}
+}));
+const document = {
+  querySelectorAll: selector => elements[selectors.indexOf(selector)] ? [elements[selectors.indexOf(selector)]] : [],
+  styleSheets: [{cssRules: selectors.map(selector => ({selectorText: selector + ':hover', style}))}]
+};
+const location = {href: 'https://example.test/'};
+const getComputedStyle = element => element.style;
+"""
+    proc = subprocess.run(
+        ["node", "-e", harness + "\nprocess.stdout.write(JSON.stringify(" + match.group(1) + "));"],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+    rows = json.loads(proc.stdout)["rules"]
+    assert [row["activationState"] for row in rows] == ["hidden", "hidden", "hidden", "visible", "absent"]
+    assert [row["activationVisible"] for row in rows] == [False, False, False, True, False]

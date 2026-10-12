@@ -854,3 +854,36 @@ def test_hover_parser_reads_nested_css_group_rules() -> None:
         ["node", "-e", program], capture_output=True, text=True, check=True, timeout=10,
     )
     assert json.loads(result.stdout) == [[".cta", ".cta"]]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_hidden_css_candidates_do_not_consume_capture_budget() -> None:
+    """Use live visibility before capping global stylesheet hover candidates."""
+    script = SCRIPT.read_text()
+    selection = script.split("  let selectorsAbsentFromPage =", 1)[1].split(
+        "  // Fixed property set", 1
+    )[0]
+    program = """
+const targets = ['#tests-drawer', '.tp-dfwv', '.controls button', '.nav'].map((selector, index) => ({
+  selector, getBoundingClientRect: () => ({width: index === 0 ? 0 : 20, height: 20}),
+  checkVisibility: () => index !== 1,
+  style: {display: 'block', visibility: index === 2 ? 'hidden' : 'visible'}
+}));
+const document = {
+  querySelector: selector => targets.find(el => el.selector === selector),
+  querySelectorAll: selector => targets.filter(el => el.selector === selector)
+};
+const getComputedStyle = element => element.style;
+targets.unshift({...targets[0], selector: '.nav'});
+const candidates = new Map(targets.map(el => [el.selector, {activation: el.selector, affected: el.selector}]));
+const unsupportedHoverSelectors = 0;
+const CAP = 1;
+let selectorsAbsentFromPage =""" + selection + """
+console.log(JSON.stringify({kept: orderedCandidates.map(row => row.activation), hidden: selectorsHiddenOnPage}));
+"""
+    result = subprocess.run(
+        ["node", "-e", program], capture_output=True, text=True, check=True, timeout=10,
+    )
+    assert json.loads(result.stdout) == {
+        "kept": [".nav"], "hidden": ["#tests-drawer", ".tp-dfwv", ".controls button"],
+    }

@@ -4,6 +4,9 @@
 
 ## [0.9.0] - 2026-10-01
 
+- Transition frame extraction uses a guarded native-frame stream with lossless duplicate sharing and a receipt that distinguishes active scratch from the advisory full-family cost. Hover and click comparisons retain failing frames plus a bounded passing sample and record dropped frames and bytes.
+- Fast QA calibrates failed rendered-canvas rows against independent reference reloads, marking bounded differences `noise-bound` without awarding a pass. DOM strategy detection permits small static SVG icon literals assigned to `innerHTML` while continuing to flag page markup injection.
+- Hover discovery records and excludes hidden speculative targets from the measured candidate set. Reveal-trigger receipts identify `text-differs-per-load` only when the same reference node changes text on an independent reload; grading remains unmeasurable.
 - Add `python -m ui_clone.fast routes`: an evidence-only route coverage report (reference home links, rendered fingerprints, `match` / `differs` / `clone-fallback` / `reference-unreachable` / `unmeasurable`; never a pass) and a `routeGatedLikely` hint on source-compare `refOnly` ranges whose selectors are absent from the captured DOM.
 - Opt-in `skills/visual-debug/scripts/transition-envelope.sh` and `ui_clone/transition_envelope.py`: for transitions whose source shows randomness, repeat the video compare N>=3 times per side and compare onset/duration spread (`envelope-consistent` / `envelope-exceeded` / `unmeasurable`; range-consistent, not frame-equal, not a pass; provisional margins). Default flows unchanged.
 - Fast scroll driver adds a dominant inner-scroller fallback for pages whose document cannot scroll (for example content inside a fixed `overflow-y-auto` container): recon and QA height/scroll/position share one selection rule, QA records `scrollDriver` per width, and a reference/clone driver mismatch is reported `UNMEASURABLE` instead of compared.

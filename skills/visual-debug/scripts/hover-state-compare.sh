@@ -2186,7 +2186,7 @@ except Exception:
   fi
   VP_TARGETS="$(mktemp)"
   track_temp_file "$VP_TARGETS"
-  python3 - "$TARGETS_FILE" "$REF_PRESENT" "$IMPL_PRESENT" "$RESULT" "$VP_LABEL" > "$VP_TARGETS" <<'PY'
+  python3 - "$TARGETS_FILE" "$REF_PRESENT" "$IMPL_PRESENT" "$RESULT" "$VP_LABEL" "$DECLARED_HOVER_FILE" > "$VP_TARGETS" <<'PY'
 import json, sys
 targets_path, ref_raw, impl_raw, result_path, vp_label = sys.argv[1:6]
 def parse(raw):
@@ -2196,6 +2196,10 @@ def parse(raw):
     except Exception:
         return {}
 ref_p, impl_p = parse(ref_raw), parse(impl_raw)
+try:
+    declared = {row[2] for row in json.load(open(sys.argv[6], encoding="utf-8"))}
+except (OSError, ValueError, IndexError, TypeError):
+    declared = None  # Missing obligation evidence must not suppress a target.
 kept, skipped = [], []
 for line in open(targets_path):
     line = line.rstrip("\n")
@@ -2203,9 +2207,11 @@ for line in open(targets_path):
     if len(parts) != 3 or not parts[2]:
         continue
     sel = parts[2]
-    # Skip only definitive parity states: absent on both or all matches hidden
-    # on both. Probe errors (None / missing key) keep the target in the run list.
-    if ref_p.get(sel) is False and impl_p.get(sel) is False:
+    # Hidden reference guesses are not visible obligations. Declared targets
+    # still require parity; probe errors keep every target in the run list.
+    if ref_p.get(sel) == "hidden" and declared is not None and sel not in declared:
+        skipped.append((parts[0], parts[1], sel, "hidden speculative target on ref at idle; no visible hover obligation observed"))
+    elif ref_p.get(sel) is False and impl_p.get(sel) is False:
         skipped.append((parts[0], parts[1], sel, "selector absent on BOTH ref and impl at idle (mount-gated UI; absence parity verified by live probe)"))
     elif ref_p.get(sel) == "hidden" and impl_p.get(sel) == "hidden":
         skipped.append((parts[0], parts[1], sel, "all selector matches hidden on BOTH ref and impl at idle; delegated to per-entry fallback probe"))
@@ -2234,6 +2240,7 @@ PY
     MEASURE_SESSION="$SESSION-hs${VP_SESSION_SUFFIX}-$RUN_COUNT"
     register_hover_session "$MEASURE_SESSION"
     MEASURE_STATUS=0
+    RETRY_DIR=""
     if [ -n "$AFFECTED_SELECTOR" ]; then
       VIDEO_COMPARE_AFFECTED_SELECTOR="$AFFECTED_SELECTOR" \
         bash "$COMPARE" "$MEASURE_SESSION" "$ORIG_URL" "$IMPL_URL" \
@@ -2353,6 +2360,13 @@ PY
         UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
         ;;
     esac
+    # Calibration needs the full sequences; prune only after the final verdict.
+    for RETENTION_DIR in "$TARGET_DIR" "$RETRY_DIR"; do
+      [ -d "$RETENTION_DIR" ] || continue
+      PYTHONPATH="$SCRIPT_PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
+        python3 -m ui_clone.interaction_frame_retention "$RETENTION_DIR" \
+        --jitter "${UI_CLONE_VMC_JITTER_FRAMES:-1}" >> "$RESULT" 2>&1
+    done
     echo >> "$RESULT"
   done < "$VP_TARGETS"
 done

@@ -171,3 +171,40 @@ def test_confirmed_failure_survives_another_pair_disappearing(monkeypatch: Any) 
     assert row["failures"] == [confirmed]
     assert row["observedFailures"] == [confirmed, missing]
     assert row["unresolved"][0]["candidateId"] == "zinc"
+
+
+@pytest.mark.parametrize("reload_text, expected_reason", [
+    ("another rotating tape", "text-differs-per-load"),
+    ("first rotating tape", "no unambiguous semantic/text counterpart"),
+])
+def test_unmatched_reveal_receipt_identifies_reference_text_changes(
+    monkeypatch: Any, reload_text: str, expected_reason: str
+) -> None:
+    monkeypatch.setattr(qm.time, "sleep", lambda _seconds: None)
+    first = _pass_result([])
+    first["checked"] = 0
+    first["matched"] = 0
+    first["note"] = "none matched"
+    first["unresolved"] = [{"text": "first rotating tape", "signature": "html>body>span",
+                            "reason": "no unambiguous semantic/text counterpart"}]
+    monkeypatch.setattr(qm, "_reveal_trigger_pass", MagicMock(return_value=first))
+    qa = MagicMock()
+    qa._unwrap_eval_json.return_value = [{"text": reload_text, "signature": "html>body>span"}]
+
+    row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), qa)
+
+    assert row["pass"] is False
+    assert row["status"] == "unmeasurable"
+    assert row["failures"] == []
+    assert row["unresolved"][0]["reason"] == expected_reason
+    qa._reload.assert_called_once_with("ref")
+
+
+def test_text_difference_at_another_node_does_not_claim_per_load_variance() -> None:
+    qa = MagicMock()
+    qa._unwrap_eval_json.return_value = [{"text": "new copy", "signature": "another>node"}]
+    unresolved = [{"text": "missing copy", "signature": "original>node", "reason": "no counterpart"}]
+    # Avoid the settle delay in this direct diagnostic check.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(qm.time, "sleep", lambda _seconds: None)
+        assert qm._annotate_reveal_text_variance(unresolved, "ref", qa) == unresolved

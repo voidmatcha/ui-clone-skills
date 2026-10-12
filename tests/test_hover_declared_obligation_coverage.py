@@ -187,3 +187,29 @@ def test_missing_obligation_takes_precedence_over_measured_divergence(tmp_path: 
         check=False,
     )
     assert result.returncode == 2
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_hidden_ref_target_is_speculative_only_without_declared_obligation(tmp_path: Path, declared: bool) -> None:
+    """Ref-only dev UI is recorded hidden; authored behavior stays measurable."""
+    targets = tmp_path / "targets.txt"
+    targets.write_text("Developer controls\tsynth-hover-css\t#tests-drawer\n")
+    declared_file = tmp_path / "declared.json"
+    declared_file.write_text(json.dumps([["Dev", "spec-hover", "#tests-drawer"]] if declared else []))
+    source = SCRIPT.read_text()
+    start = '  python3 - "$TARGETS_FILE" "$REF_PRESENT" "$IMPL_PRESENT"'
+    block = start + source.split(start, 1)[1].split("\n  while IFS=", 1)[0]
+    result_path = tmp_path / "result.txt"
+    output_path = tmp_path / "kept.txt"
+    proc = subprocess.run(
+        ["bash", "-c", block],
+        env={**os.environ, "TARGETS_FILE": str(targets),
+             "REF_PRESENT": json.dumps({"#tests-drawer": "hidden"}),
+             "IMPL_PRESENT": json.dumps({"#tests-drawer": False}),
+             "RESULT": str(result_path), "VP_LABEL": "1440x900",
+             "DECLARED_HOVER_FILE": str(declared_file), "VP_TARGETS": str(output_path)},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert ("#tests-drawer" in output_path.read_text()) is declared
+    assert ("hidden speculative target on ref" in result_path.read_text()) is not declared

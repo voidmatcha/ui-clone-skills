@@ -191,6 +191,7 @@ def test_real_media_artifact_is_decodable_after_resolution(
             **os.environ,
             "OUT_DIR": str(tmp_path),
             "FPS": "10",
+            "VIDEO_STREAM_HELPER": str(SCRIPT.parent / "lib/stream_video_frames.py"),
             "TARGET_ROI_REF_FILTER": "",
             "TARGET_ROI_IMPL_FILTER": "",
             "RED": "",

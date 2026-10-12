@@ -251,8 +251,8 @@ except ValueError:
     raise SystemExit(2)
 available = shutil.disk_usage(root).free
 if phase == "initial":
-    # Up-front PNG estimate (fps x duration x resolution-scaled frame size,
-    # including recomputable delta sets), checked before any recording.
+    # Keep the full-family estimate advisory. The active extraction stores
+    # complete frames incrementally and guards one native frame before each write.
     from ui_clone.frame_budget import estimate_extraction_bytes
 
     try:
@@ -262,13 +262,15 @@ if phase == "initial":
     except ValueError:
         print("INCOMPLETE: invalid frame estimate inputs", file=sys.stderr)
         raise SystemExit(2)
-    needed = est["totalBytes"] + minimum
+    scratch = int(width) * int(height) * 8 + 65536
+    needed = scratch + minimum
     blocked = available < needed
     (root / "frame-budget.json").write_text(
-        json.dumps({"schemaVersion": 1, **est, "availableBytes": available,
+        json.dumps({"schemaVersion": 1, **est, "mode": "streamed-lossless-deduplicated",
+                    "projectedAdditionalBytes": scratch, "availableBytes": available,
                     "reserveBytes": minimum, "requiredFreeBytes": needed,
                     "blocked": blocked}, indent=2) + "\n", encoding="utf-8")
-    if blocked and os.environ.get("UI_CLONE_VMC_ESTIMATE_BLOCK", "1") != "0":
+    if blocked:
         receipt = {
             "schemaVersion": 1,
             "invocationId": os.environ.get("UI_CLONE_VMC_INVOCATION_ID"),
@@ -276,16 +278,15 @@ if phase == "initial":
             "phase": phase,
             "availableBytes": available,
             "requiredFreeBytes": needed,
-            "projectedAdditionalBytes": est["totalBytes"],
+            "projectedAdditionalBytes": scratch,
+            "mode": "streamed-lossless-deduplicated",
             "recordingStarted": False,
         }
         (root / "resource-status.json").write_text(
             json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-        print(f"INCOMPLETE: estimated {est['totalBytes']} PNG bytes ({est['frames']} frames, "
-              f"{est['perFrameBytes']} B/frame incl. delta sets) plus {minimum} reserve; "
-              f"free {available}. Free {needed - available} bytes, e.g. run "
-              "skills/visual-debug/scripts/transition-frames-clean.sh --root <root> <dir> --apply, "
-              "lower FPS/RECORD_DURATION, or set UI_CLONE_VMC_ESTIMATE_BLOCK=0 to proceed.",
+        print(f"INCOMPLETE: streamed extraction needs {scratch} native-frame scratch bytes "
+              f"plus {minimum} reserve; free {available}. "
+              f"Free {needed - available} bytes before retrying.",
               file=sys.stderr)
         raise SystemExit(2)
 if phase == "initial" and action == "splash":
@@ -3221,8 +3222,28 @@ _extract_frames() {
   elif [ "$side" = "impl" ] && [ -n "$TARGET_ROI_IMPL_FILTER" ]; then
     filter="$filter,$TARGET_ROI_IMPL_FILTER"
   fi
-  if ! guard_materialization "${side}-extraction" video "$video" \
-      ffmpeg -y -i "$video" -vf "$filter" "$frames_dir/f-%06d.png" 2> "$fflog"; then
+  # Bound one native frame at a time. Complete source cadence and resolution
+  # are retained; byte-identical frames share storage through hardlinks.
+  local scratch_bound
+  scratch_bound=$(python3 - "$video" <<'PYBOUND'
+import json
+import subprocess
+import sys
+metadata = json.loads(subprocess.check_output([
+    "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+    "stream=width,height", "-of", "json", sys.argv[1],
+]))["streams"][0]
+print(int(metadata["width"]) * int(metadata["height"]) * 8 + 65536)
+PYBOUND
+  ) || {
+    echo "ERROR: ffmpeg frame extraction FAILED for $side recording (source probe failed)" >&2
+    exit 2
+  }
+  if ! guard_materialization "${side}-extraction" reserve "$video" \
+      python3 "${VIDEO_STREAM_HELPER:-$(dirname "${BASH_SOURCE[0]}")/lib/stream_video_frames.py}" \
+        "$OUT_DIR" "$frames_dir" "$side" "$scratch_bound" \
+        "${UI_CLONE_VMC_MIN_FREE_BYTES:-536870912}" \
+        ffmpeg -v error -i "$video" -vf "$filter" -f image2pipe -c:v png -compression_level 9 -pred mixed pipe:1 2> "$fflog"; then
     echo -e "${RED}ERROR: ffmpeg frame extraction FAILED for $side recording${NC}"
     echo "  ffmpeg stderr (tail):"
     tail -5 "$fflog" | sed 's/^/    /'
