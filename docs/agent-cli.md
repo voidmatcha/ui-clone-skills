@@ -40,6 +40,17 @@ error leaves recon partial instead of silently omitting the state.
 Viewport sweeps use the active native, element-backed Lenis, or Locomotive
 scroll driver. A sweep that cannot reach its requested offset fails as
 unmeasurable rather than saving repeated first-viewport images.
+A reference slice that is one flat colour (grayscale stddev <= 0.5; the loader or a blank overlay still
+covers the page) is an invalid measurement, not a diff: SSIM against content is meaningless. When the
+clone slice has content, or intro settle was incomplete, QA waits once for the intro to settle (the larger
+of `introSettleMs` and the last overlay exit in `load-lifecycle-summary.json`, capped at 15 s), recaptures
+the reference and its calibration frame, and records both attempts in the row's `frameUniformity` receipt
+(`width`, `offset`, `stddev`, `dominantValue`, `path`). Content after the settle makes a real comparison;
+a frame still flat is `UNMEASURABLE` with `reference-frame-uniform` and no pixel metric. It is neither FAIL
+nor PASS and never a checker limit, so it keeps the tier `INCOMPLETE` and cannot reach
+`PASS_WITH_CHECKER_LIMITS`. A flat clone slice over reference content stays a FAIL
+(`implementation-frame-uniform`, excluded from noise-bound calibration). Both sides flat with a settled
+intro (pure colour sections, or canvas-only content under the hidden-canvas DOM layer) compare normally.
 Fast QA calibrates each slice against a second same-session reference frame,
 which cannot see per-load randomness or time-based animation. A failing row
 that calibration left unwidened triggers K reference reloads per width (default 3,

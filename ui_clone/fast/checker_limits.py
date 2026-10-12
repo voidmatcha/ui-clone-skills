@@ -159,7 +159,8 @@ def completion_tier(report: dict[str, Any]) -> dict[str, Any]:
                 continue
             limit = slice_limit(row)
             if limit is None:
-                incomplete.append(f"width {label}: slice offset {row.get('offset')} {row.get('status') or 'failed'}")
+                why = f" ({row['reason']}; no checker-limit reason)" if row.get("status") == "unmeasurable" and row.get("reason") else ""
+                incomplete.append(f"width {label}: slice offset {row.get('offset')} {row.get('status') or 'failed'}{why}")
             else:
                 limits.append({"row": f"slice@{label}:{row.get('offset')}", "width": width.get("width", key),
                                "offset": row.get("offset"), **limit})

@@ -35,6 +35,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess  # noqa: S404 - fixed-arg agent-browser invocation, no shell
 import sys
 import time
@@ -49,7 +50,14 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from ui_clone import canvas_motion
-from ui_clone.fast import checker_limits, machine, motion_receipts, scroll_driver, stochastic
+from ui_clone.fast import (
+    checker_limits,
+    frame_uniformity,
+    machine,
+    motion_receipts,
+    scroll_driver,
+    stochastic,
+)
 from ui_clone.fast.recon import validate_component
 from ui_clone.impl_inputs import snapshot_impl_inputs
 from ui_clone.metrics import multiscale_ssim
@@ -321,7 +329,7 @@ def _capture_failures(captures: dict[str, tuple[bool, Path]]) -> dict[str, str |
 # --------------------------------------------------------------------------
 
 
-def wait_intro_settle(session: str, tmp_dir: Path, settle_ms: int | None) -> None:
+def wait_intro_settle(session: str, tmp_dir: Path, settle_ms: int | None) -> bool:
     """Wait out an intro overlay before any measurement/screenshot.
 
     ``settle_ms`` from recon.json is honored directly (clamped to the same
@@ -329,26 +337,29 @@ def wait_intro_settle(session: str, tmp_dir: Path, settle_ms: int | None) -> Non
     screenshotting the viewport repeatedly until two consecutive frames are
     visually stable (same delta scale as canvas_motion's animate check),
     capped at 15s so a page that never settles cannot stall QA forever.
+    Returns False only when polling ran out of time or could not screenshot:
+    the page may still be inside its intro, and a flat frame is then suspect.
     """
     if settle_ms is not None and settle_ms > 0:
         time.sleep(min(settle_ms, INTRO_SETTLE_POLL_CAP_MS) / 1000.0)
-        return
+        return True
     tmp_dir.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + INTRO_SETTLE_POLL_CAP_MS / 1000.0
     prev = tmp_dir / "_settle_a.png"
     cur = tmp_dir / "_settle_b.png"
     if not _screenshot(session, prev):
-        return
+        return False
     while time.monotonic() < deadline:
         time.sleep(INTRO_SETTLE_POLL_MS / 1000.0)
         if not _screenshot(session, cur):
-            return
+            return False
         delta = canvas_motion.frame_delta(prev, cur)
         if delta <= INTRO_SETTLE_STABLE_DELTA:
-            return
+            return True
         prev, cur = cur, prev
     # Ran out of time — proceed with whatever state the page is in; the
     # caller's diff still runs, it just may show a real (not overlay) delta.
+    return False
 
 
 # --------------------------------------------------------------------------
@@ -1684,6 +1695,90 @@ def wait_slice_settled(session: str, tmp_dir: Path, *, hide_gpu: bool) -> float:
     return time.monotonic() - start
 
 
+def _guard_reference_frame(
+    ref_session: str,
+    ref_path: Path,
+    refcal_path: Path,
+    impl_path: Path,
+    *,
+    layer: str,
+    width: int,
+    offset: int,
+    intro_settled: bool,
+    settle_ms: int | None,
+    settle_dir: Path,
+    initial_out: Path,
+) -> tuple[dict[str, Any] | None, dict[Path, tuple[bool, dict[str, Any], dict[str, Any]]]]:
+    """Detect a uniform slice frame and give a uniform reference one bounded recapture.
+
+    Returns the ``frameUniformity`` receipt (None when neither side is flat)
+    and the recaptured reference screenshots by path. A flat reference over a
+    clone with content waits for the intro/lifecycle to settle and recaptures
+    the reference (and its self-calibration frame) once; both attempts stay in
+    the receipt. If the frame is still flat, the receipt's reason is
+    ``reference-frame-uniform`` and the caller must not compare the pair.
+    """
+    ref_stats = frame_uniformity.frame_stats(ref_path)
+    impl_stats = frame_uniformity.frame_stats(impl_path)
+    reason = frame_uniformity.classify(ref_stats, impl_stats, intro_settled=intro_settled)
+    if reason != frame_uniformity.REASON_REFERENCE_UNIFORM:
+        if reason is None and not (ref_stats["uniform"] and impl_stats["uniform"]):
+            return None, {}
+        return frame_uniformity.receipt(
+            layer=layer, width=width, offset=offset, ref=ref_stats, impl=impl_stats,
+            reason=reason, intro_settled=intro_settled,
+        ), {}
+    initial_out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ref_path, initial_out)
+    attempts: list[dict[str, Any]] = [
+        {"stage": "initial", "introSettled": intro_settled, "ref": {**ref_stats, "path": str(initial_out)}}
+    ]
+    started = time.monotonic()
+    settled = wait_intro_settle(ref_session, settle_dir / "recapture", settle_ms) is not False
+    wait_slice_settled(ref_session, settle_dir / "recapture-slice", hide_gpu=False)
+    redo = {path: _image_observed_screenshot(ref_session, path) for path in (ref_path, refcal_path)}
+    captured = all(item[0] and item[1].get("ok") is not False for item in redo.values())
+    if captured:
+        new_stats = frame_uniformity.frame_stats(ref_path)
+    else:
+        shutil.copyfile(initial_out, ref_path)
+        new_stats = {**ref_stats, "path": str(ref_path)}
+    attempts.append({
+        "stage": "after-settle", "waitedMs": round((time.monotonic() - started) * 1000.0),
+        "settleMs": settle_ms, "introSettled": settled, "captured": captured, "ref": new_stats,
+    })
+    reason = (
+        frame_uniformity.classify(new_stats, impl_stats, intro_settled=settled)
+        if captured else frame_uniformity.REASON_REFERENCE_UNIFORM
+    )
+    return frame_uniformity.receipt(
+        layer=layer, width=width, offset=offset, ref=new_stats, impl=impl_stats, reason=reason,
+        intro_settled=settled, attempts=attempts,
+    ), redo
+
+
+def _persist_uniform_frames(
+    receipt: dict[str, Any], ref_src: Path, impl_src: Path, ref_out: Path, impl_out: Path,
+) -> None:
+    """Copy the compared frames to their kept evidence paths and point the receipt at them."""
+    for src, out in ((ref_src, ref_out), (impl_src, impl_out)):
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, out)
+    receipt["ref"]["path"] = str(ref_out)
+    receipt["impl"]["path"] = str(impl_out)
+    if receipt["attempts"]:
+        receipt["attempts"][-1]["ref"]["path"] = str(ref_out)
+
+
+def _uniform_reference_row(receipt: dict[str, Any], ref_out: Path, impl_out: Path) -> dict[str, Any]:
+    """UNMEASURABLE row for a flat reference frame: no pixel metric is computed or kept."""
+    return {
+        "diffFraction": None, "ssim": None, "pass": False, "status": "unmeasurable",
+        "reason": frame_uniformity.REASON_REFERENCE_UNIFORM, "layer": receipt["layer"],
+        "frameUniformity": receipt, "refPath": str(ref_out), "implPath": str(impl_out), "maskRects": [],
+    }
+
+
 def capture_and_compare_slice(
     ref_session: str,
     impl_session: str,
@@ -1698,6 +1793,8 @@ def capture_and_compare_slice(
     ssim_threshold: float,
     palette_check: bool = True,
     rendered_check: bool = True,
+    intro_settled: bool = True,
+    recapture_settle_ms: int | None = None,
 ) -> dict[str, Any]:
     """Compare one viewport slice.
 
@@ -1706,6 +1803,10 @@ def capture_and_compare_slice(
     against GPU_SLICE_SSIM_THRESHOLD — canvas-drawn content (FEConf's hero
     letters are WebGL) would otherwise go unchecked, and animation keeps two
     captures from matching exactly. Without it: painted masks, as before.
+
+    A flat reference frame over a clone with content is recaptured once after
+    the intro settles; if still flat the row is UNMEASURABLE
+    (``frame_uniformity``), never compared.
     """
     ref_vis = slice_dir / f"raw-{offset:06d}-ref.png"
     refcal_vis = slice_dir / f"raw-{offset:06d}-refcal.png"
@@ -1758,7 +1859,28 @@ def capture_and_compare_slice(
             "mediaPhase": raw_media_phase,
             "imagePhase": raw_image_phase,
         }
+    uniform_receipt: dict[str, Any] | None = None
     if not toggle:
+        masked_ref_out = slice_dir / f"masked-{offset:06d}-ref.png"
+        masked_impl_out = slice_dir / f"masked-{offset:06d}-impl.png"
+        uniform_receipt, redo = _guard_reference_frame(
+            ref_session, ref_vis, refcal_vis, impl_vis, layer="slice", width=width, offset=offset,
+            intro_settled=intro_settled, settle_ms=recapture_settle_ms,
+            settle_dir=slice_dir / "_settle", initial_out=slice_dir / f"masked-{offset:06d}-ref-initial.png",
+        )
+        if redo:
+            normalization["ref"], ref_images = redo[ref_vis][1], redo[ref_vis][2]
+            normalization["refSelfcal"], refcal_images = redo[refcal_vis][1], redo[refcal_vis][2]
+            raw_image_phase = _image_phase_receipt(ref_images, refcal_images, impl_images)
+            ref_media_after = _visible_video_state(ref_session)
+            raw_media_phase = _media_phase_receipt(ref_media_after, ref_media_after, impl_media_before, impl_media_after)
+        if uniform_receipt is not None:
+            _persist_uniform_frames(uniform_receipt, ref_vis, impl_vis, masked_ref_out, masked_impl_out)
+            if uniform_receipt["reason"] == frame_uniformity.REASON_REFERENCE_UNIFORM:
+                row = _uniform_reference_row(uniform_receipt, masked_ref_out, masked_impl_out)
+                for path in (ref_vis, refcal_vis, impl_vis):
+                    path.unlink(missing_ok=True)
+                return row
         live_ref = live_canvas_rects(ref_session, gpu_selectors)
         live_impl = live_canvas_rects(impl_session, [])
         if live_ref is None and live_impl is None:
@@ -1787,6 +1909,8 @@ def capture_and_compare_slice(
         row["videoPhaseSync"] = sync_receipt
         row["imagePhase"] = raw_image_phase
         row["maskRects"] = [list(rect) for rect in rects]
+        if uniform_receipt is not None:
+            row["frameUniformity"] = uniform_receipt
         return row
 
     canvases_on_screen = rendered_check and bool(
@@ -1804,6 +1928,21 @@ def capture_and_compare_slice(
     impl_dom_media_before = _visible_video_state(impl_session)
     impl_dom_captured, normalization["implDom"], impl_dom_images = _image_observed_screenshot(impl_session, impl_dom)
     impl_dom_media_after = _visible_video_state(impl_session)
+    dom_uniform: dict[str, Any] | None = None
+    dom_redo: dict[Path, tuple[bool, dict[str, Any], dict[str, Any]]] = {}
+    if (
+        ref_dom_captured and refcal_dom_captured and impl_dom_captured
+        and all(result.get("ok") is not False for result in normalization.values())
+    ):
+        dom_uniform, dom_redo = _guard_reference_frame(
+            ref_session, ref_dom, refcal_dom, impl_dom, layer="dom", width=width, offset=offset,
+            intro_settled=intro_settled, settle_ms=recapture_settle_ms, settle_dir=slice_dir / "_settle",
+            initial_out=slice_dir / f"dom-{offset:06d}-ref-initial.png",
+        )
+    if dom_redo:
+        normalization["refDom"], ref_dom_images = dom_redo[ref_dom][1], dom_redo[ref_dom][2]
+        normalization["refSelfcalDom"], refcal_dom_images = dom_redo[refcal_dom][1], dom_redo[refcal_dom][2]
+        ref_dom_media_before = ref_dom_media_after = _visible_video_state(ref_session)
     if not _synced_phase_stable(sync_receipt, ref_dom_media_after, impl_dom_media_after):
         set_gpu_hidden(ref_session, False)
         set_gpu_hidden(impl_session, False)
@@ -1843,6 +1982,33 @@ def capture_and_compare_slice(
             "mediaPhase": dom_media_phase,
             "imagePhase": dom_image_phase,
         }
+    dom_ref_out = slice_dir / f"dom-{offset:06d}-ref.png"
+    dom_impl_out = slice_dir / f"dom-{offset:06d}-impl.png"
+    if dom_uniform is not None:
+        _persist_uniform_frames(dom_uniform, ref_dom, impl_dom, dom_ref_out, dom_impl_out)
+        if dom_uniform["reason"] == frame_uniformity.REASON_REFERENCE_UNIFORM:
+            row = _uniform_reference_row(dom_uniform, dom_ref_out, dom_impl_out)
+            row.update(animationNormalization=normalization, mediaPhase=dom_media_phase,
+                       videoPhaseSync=sync_receipt, imagePhase=dom_image_phase)
+            for path in (ref_vis, refcal_vis, impl_vis, ref_dom, refcal_dom, impl_dom):
+                path.unlink(missing_ok=True)
+            return row
+    if dom_redo and canvases_on_screen:
+        vis_redo = {path: _image_observed_screenshot(ref_session, path) for path in (ref_vis, refcal_vis)}
+        if not all(item[0] and item[1].get("ok") is not False for item in vis_redo.values()):
+            return {
+                "diffFraction": None, "ssim": None, "pass": False, "reason": "screenshot capture failed",
+                "captureFailures": _capture_failures({
+                    "ref": (vis_redo[ref_vis][0], ref_vis), "refSelfcal": (vis_redo[refcal_vis][0], refcal_vis),
+                }),
+                "animationNormalization": normalization, "mediaPhase": dom_media_phase,
+                "imagePhase": dom_image_phase,
+            }
+        normalization["ref"], ref_images = vis_redo[ref_vis][1], vis_redo[ref_vis][2]
+        normalization["refSelfcal"], refcal_images = vis_redo[refcal_vis][1], vis_redo[refcal_vis][2]
+        raw_image_phase = _image_phase_receipt(ref_images, refcal_images, impl_images)
+        ref_media_after = _visible_video_state(ref_session)
+        raw_media_phase = _media_phase_receipt(ref_media_after, ref_media_after, impl_media_before, impl_media_after)
     with (
         Image.open(ref_dom) as ref_image,
         Image.open(refcal_dom) as refcal_image,
@@ -1862,6 +2028,8 @@ def capture_and_compare_slice(
     row["videoPhaseSync"] = sync_receipt
     row["imagePhase"] = dom_image_phase
     row["domPass"] = row["pass"]
+    if dom_uniform is not None:
+        row["frameUniformity"] = dom_uniform
     if canvases_on_screen:
         with (
             Image.open(ref_vis) as ref_image,
@@ -1944,6 +2112,8 @@ def needs_independent_calibration(row: dict[str, Any], slice_threshold: float, s
     """
     if row.get("pass") is not False or row.get("diffFraction") is None or row.get("reason"):
         return False
+    if (row.get("frameUniformity") or {}).get("reason") == frame_uniformity.REASON_IMPLEMENTATION_UNIFORM:
+        return False  # a flat clone slice over a reference with content is a clone failure candidate
     calibration = row.get("selfCalibration")
     if not isinstance(calibration, dict) or calibration.get("pass") is not True:
         return False
@@ -2348,8 +2518,12 @@ def run_width(
     viewport_widths = {"ref": _inner_width(ref_session), "impl": _inner_width(impl_session)}
     if any(w and w != width for w in viewport_widths.values()):
         raise RuntimeError(f"viewport did not apply at width {width}: {viewport_widths}")
-    wait_intro_settle(ref_session, ref_root / "_settle" / str(width) / "ref", intro_settle_ms)
+    # Only an explicit False (polling ran out of time) marks the intro unsettled.
+    intro_settled = (
+        wait_intro_settle(ref_session, ref_root / "_settle" / str(width) / "ref", intro_settle_ms) is not False
+    )
     wait_intro_settle(impl_session, ref_root / "_settle" / str(width) / "impl", intro_settle_ms)
+    recapture_settle_ms = frame_uniformity.recapture_wait_ms(source_root or ref_root, intro_settle_ms)
     variant: dict[str, Any] | None = None
     if has_reference_variants(recon):
         variant = align_reference_variant(
@@ -2443,6 +2617,8 @@ def run_width(
             ssim_threshold=ssim_threshold,
             palette_check=palette_check,
             rendered_check=not band,
+            intro_settled=intro_settled,
+            recapture_settle_ms=recapture_settle_ms,
         )
         row["offset"] = offset
         row["settleSeconds"] = round(waited, 2)
@@ -2586,6 +2762,21 @@ def slice_measurement_status(row: dict[str, Any]) -> str:
 def check_label(check: dict[str, Any]) -> str:
     """UNMEASURABLE for a check that could not be measured; FAIL only for a measured failure."""
     return "UNMEASURABLE" if check.get("status") == "unmeasurable" else "FAIL"
+
+
+def uniform_frame_text(row: dict[str, Any]) -> str:
+    """Receipt summary for a row whose reference or clone frame was one flat colour."""
+    receipt = row.get("frameUniformity")
+    if not isinstance(receipt, dict):
+        return ""
+    flat = receipt.get("impl") if receipt.get("reason") == frame_uniformity.REASON_IMPLEMENTATION_UNIFORM \
+        else receipt.get("ref")
+    flat = flat if isinstance(flat, dict) else {}
+    attempts = receipt.get("attempts") or []
+    return (
+        f" (width={receipt.get('width')} offset={receipt.get('offset')} stddev={flat.get('stddev')} "
+        f"dominant={flat.get('dominantValue')} attempts={len(attempts)} path={flat.get('path')}; not a pass)"
+    )
 
 
 def noise_bound_calibration_text(row: dict[str, Any]) -> str:
@@ -2921,7 +3112,10 @@ def build_markdown(report: dict[str, Any]) -> str:
             if slice_measurement_status(row) == "unmeasurable":
                 calibration = failed_reference_calibration(row) or {}
                 if row.get("status") == "unmeasurable":
-                    lines.append(f"  - slice offset={row.get('offset')}: UNMEASURABLE — {row.get('reason')}")
+                    lines.append(
+                        f"  - slice offset={row.get('offset')}: UNMEASURABLE — {row.get('reason')}"
+                        f"{uniform_frame_text(row)}"
+                    )
                 else:
                     lines.append(
                         f"  - slice offset={row.get('offset')}: UNMEASURABLE — reference unstable "
@@ -2932,6 +3126,11 @@ def build_markdown(report: dict[str, Any]) -> str:
                 lines.append(
                     f"  - slice offset={row.get('offset')}: NOISE-BOUND — {row.get('noiseBoundReason')} "
                     f"({noise_bound_calibration_text(row)})"
+                )
+            elif (row.get("frameUniformity") or {}).get("reason") == frame_uniformity.REASON_IMPLEMENTATION_UNIFORM:
+                lines.append(
+                    f"  - slice offset={row.get('offset')}: FAIL — {frame_uniformity.REASON_IMPLEMENTATION_UNIFORM}"
+                    f"{uniform_frame_text(row)}"
                 )
             elif not row.get("pass") and (row.get("mediaPhase") or {}).get("status") == "visible-video-phase-unverified":
                 lines.append(

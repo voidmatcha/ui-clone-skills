@@ -27,7 +27,8 @@ settling, and six widths (1440/768/390 fully; 1024/1280/1600 for height/DOM):
    Re-measure grading changes on a real run. Random-per-load widths are
    `stochastic`; their opt-in `envelope` status flipped between real runs, so it
    is a hint only; see `docs/agent-cli.md`.
-   Unreachable/repeated slices are `UNMEASURABLE`. If recorded content sections
+   Unreachable, repeated or flat-reference (`reference-frame-uniform`, recaptured
+   once) slices are `UNMEASURABLE`; a flat clone slice stays FAIL. If recorded content sections
    exceed the reachable driver range, retain top-slice metrics but mark whole-page
    coverage `UNMEASURABLE`; check lower states with source-observed input.
 4. **GPU surfaces** — require a live WebGL/WebGPU context and about six frames
@@ -90,7 +91,6 @@ compares settled positions and pin/sticky intervals; splash uses timed video.
 Zero verified observed/declared hover targets are `INCOMPLETE`; validated
 discovery plus a no-hover sweep supports `NOT_APPLICABLE`. Splash distribution
 similarity cannot certify failed temporal SSIM (`UNMEASURABLE`).
-For ambiguous splash timing or masking, see [media-phase.md](media-phase.md).
 For observed scroll motion absent from `motion.json`, set
 `UI_CLONE_OBSERVED_SCROLL=1`. Missing/malformed `motion.json` is `INCOMPLETE`.
 
@@ -141,4 +141,4 @@ limit stops work. Run full QA after the final edit. If two attempts leave a
 failure unexplained, follow [visual-debug](../visual-debug/SKILL.md).
 When a resource limit interrupts verification, retain the partial attempt and
 report the last completed phase, remaining checks as `NOTRUN` or `UNMEASURABLE`,
-and the next command. Interrupted motion is not a pass; keep existing captures.
+and the next command.

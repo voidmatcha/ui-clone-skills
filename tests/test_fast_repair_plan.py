@@ -118,6 +118,30 @@ def test_plan_routes_static_click_and_trajectory_failures(tmp_path: Path) -> Non
     assert "auto-diagnose.sh" in plan["nextCommand"]
 
 
+def test_plan_reports_flat_reference_slice_as_unmeasurable_not_a_video_or_pixel_defect(tmp_path: Path) -> None:
+    ref = tmp_path / "ref" / "demo"
+    receipt = {"reason": "reference-frame-uniform", "outcome": "unmeasurable", "width": 1280, "offset": 0,
+               "ref": {"stddev": 0.0, "dominantValue": 18, "path": "dom-000000-ref.png"}, "attempts": []}
+    _write(ref / "fast-qa.json", {
+        "pass": False, "health": {"pass": True, "checks": []},
+        "widths": {"1280": {
+            "pass": False, "heightPass": True, "docHeightRef": 900, "docHeightImpl": 900,
+            "checks": [], "slices": [
+                {"pass": False, "offset": 0, "diffFraction": None, "ssim": None, "status": "unmeasurable",
+                 "reason": "reference-frame-uniform", "videoPhaseSync": {"status": "no-paired-looping-video"},
+                 "frameUniformity": receipt},
+            ],
+        }}, "gpu": [],
+    })
+    plan = repair_plan.build_repair_plan(
+        "https://ref.test/", "http://impl.test/", "demo", "repair", ref_root=tmp_path / "ref"
+    )
+    assert [row["kind"] for row in plan["issues"]] == ["reference-frame-uniform"]
+    issue = plan["issues"][0]
+    assert issue["measurementStatus"] == "unmeasurable" and issue["frameUniformity"] == [receipt]
+    assert "diagnosisCommand" not in issue
+
+
 def test_plan_separates_unstable_reference_from_stable_visual_failure(tmp_path: Path) -> None:
     ref = tmp_path / "ref" / "demo"
     _write(ref / "fast-qa.json", {

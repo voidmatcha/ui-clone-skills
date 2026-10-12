@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ui_clone.fast import checker_limits, motion_receipts
+from ui_clone.fast import checker_limits, frame_uniformity, motion_receipts
 from ui_clone.fast.qa import (
     failed_reference_calibration,
     is_geometry_noise_candidate,
@@ -195,6 +195,10 @@ def _failed_fast_qa(
         all_unmeasurable = [
             row for row in failed_slices if slice_measurement_status(row) == "unmeasurable"
         ]
+        uniform_slices = [
+            row for row in all_unmeasurable if row.get("reason") == frame_uniformity.REASON_REFERENCE_UNIFORM
+        ]
+        all_unmeasurable = [row for row in all_unmeasurable if row not in uniform_slices]
         video_unmeasurable = [row for row in all_unmeasurable if row.get("videoPhaseSync")]
         unstable_slices = [row for row in all_unmeasurable if not row.get("videoPhaseSync")]
         measurable_slices = [
@@ -238,6 +242,23 @@ def _failed_fast_qa(
                     ),
                     "evidence": str(qa_path),
                     "videoPhaseSync": [row.get("videoPhaseSync") for row in video_unmeasurable],
+                    "rerunCommand": rerun,
+                }
+            )
+        if uniform_slices:
+            issues.append(
+                {
+                    "kind": "reference-frame-uniform",
+                    "target": str(width),
+                    "measurementStatus": "unmeasurable",
+                    "detail": (
+                        f"reference slice was one flat colour at offsets {[row.get('offset') for row in uniform_slices]} "
+                        "after one recapture; no pixel metric exists. The loader or a blank overlay may still cover "
+                        "the page, or the content may live only in hidden canvases: inspect the receipt, then rerun "
+                        "focused QA once the reference intro has finished"
+                    ),
+                    "evidence": str(qa_path),
+                    "frameUniformity": [row.get("frameUniformity") for row in uniform_slices],
                     "rerunCommand": rerun,
                 }
             )
@@ -297,7 +318,7 @@ def _failed_fast_qa(
                     "rerunCommand": rerun,
                 }
             )
-        if not measurable_slices and (unstable_slices or noise_slices or consistent) and report.get("heightPass") is not False \
+        if not measurable_slices and (uniform_slices or unstable_slices or noise_slices or consistent) and report.get("heightPass") is not False \
                 and not any(check.get("pass") is False for check in report.get("checks", []) if isinstance(check, dict)) \
                 and not any(section.get("status") not in ("pass", "skip", "missing")
                             for section in report.get("sections", []) if isinstance(section, dict)):
