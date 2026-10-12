@@ -656,7 +656,7 @@ def _motion_not_run_issue(
         "hover": ("hover-state-compare.sh", "hover"),
     }.get(family, ("video-motion-compare.sh", "motion"))
     return {
-        "kind": f"{family}-not-run",
+        "kind": f"{family}-{'stale' if state['status'] == 'stale' else 'not-run'}",
         "target": family,
         "measurementStatus": "unmeasurable",
         "detail": f"applicable {family} motion check {state['status']}: {state.get('detail') or 'no result'}",
@@ -759,10 +759,15 @@ def build_repair_plan(
                 ref_dir=ref_dir,
             )
         )
-    motion = motion_receipts.motion_coverage(ref_dir)
+    # The tier comes from the Fast QA rows and the motion results as they are now (never a stored label),
+    # and a motion result older than the implementation is stale, not a pass.
+    final = motion_receipts.final_completion(qa, ref_dir, impl_root) if qa_valid and qa is not None else None
+    motion = motion_receipts.motion_coverage(ref_dir) if final is None else {
+        "families": final["motionFamilies"], "evaluated": final["coverage"] == checker_limits.COVERAGE_WITH_MOTION,
+        "text": final["coverageText"]}
     for family, state in motion["families"].items():
         # An unfinished video-motion or hover file already routes through its own parser above.
-        unrouted = state["status"] == "not-run" or (
+        unrouted = state["status"] in ("not-run", "stale") or (
             state["status"] == "incomplete" and family == "click" and not any(i["kind"].startswith("click") for i in issues)
         )
         if unrouted:
@@ -775,6 +780,10 @@ def build_repair_plan(
         else checker_limits.TIER_LIMITS if limits
         else checker_limits.TIER_PASS
     )
+    if final is not None:
+        # Never better than the derivation, never better than the open issues.
+        order = (checker_limits.TIER_PASS, checker_limits.TIER_LIMITS, checker_limits.TIER_INCOMPLETE)
+        tier = max(tier, final["tier"], key=order.index)
     return {
         "schemaVersion": 2,
         "component": component,

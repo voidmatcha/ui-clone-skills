@@ -1,0 +1,194 @@
+"""Regression: split-text reveals are compared as one paragraph, not letter by letter.
+
+On run4 the reveal-trigger check reported "55 x no unambiguous semantic/text counterpart":
+the unresolved candidates were the one-character spans of a single split-text paragraph, and
+a letter repeats across the paragraph so no span can match its clone twin on its own. The
+spans are grouped under the paragraph they sit in; the paragraph's text and reveal timing are
+compared. A fragment that cannot be grouped stays unresolved.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ui_clone.fast import qa_motion as qm
+
+REF_PARENT = "html:nth-of-type(1)>body:nth-of-type(1)>div:nth-of-type(5)>section:nth-of-type(2)>div:nth-of-type(1)>p:nth-of-type(2)"
+IMPL_PARENT = "html:nth-of-type(1)>body:nth-of-type(1)>main:nth-of-type(1)>p:nth-of-type(1)"
+PARAGRAPH = "eat tea"  # e, a, t, t, e, a: every letter repeats, so no span matches alone
+SECTION = {"sectionKey": "philosophy", "sectionHeading": "philosophy"}
+
+
+def _ref_fragments(parent: str = REF_PARENT, text: str = PARAGRAPH) -> list[dict[str, Any]]:
+    letters = [ch for ch in text if ch != " "]
+    return [
+        {"idx": i, "text": ch, "signature": f"{parent}>span:nth-of-type({i + 1})", "parentSignature": parent,
+         "parentText": text, "parentW": 400, "parentH": 60, "opacity": 0.0, "transform": "none",
+         "x": 10 + 8 * i, "y": 100, "w": 8, "h": 20, **SECTION}
+        for i, ch in enumerate(letters)
+    ]
+
+
+def _impl_paragraph(text: str = PARAGRAPH, parent: str = IMPL_PARENT, split: bool = True) -> list[dict[str, Any]]:
+    paragraph = {"idx": 0, "text": text, "signature": parent, "opacity": 1.0, "transform": "none",
+                 "x": 10, "y": 100, "w": 400, "h": 60, **SECTION}
+    if not split:
+        return [paragraph]
+    letters = [ch for ch in text if ch != " "]
+    return [paragraph] + [
+        {"idx": i + 1, "text": ch, "signature": f"{parent}>span:nth-of-type({i + 1})", "opacity": 0.12, "transform": "none",
+         "x": 10 + 8 * i, "y": 100, "w": 8, "h": 20, **SECTION}
+        for i, ch in enumerate(letters)
+    ]
+
+
+class _FakeQa:
+    """Serves candidates and per-offset samples through the agent-browser helper surface the pass uses."""
+
+    DEFAULT_VIEWPORT_HEIGHT = 900
+
+    def __init__(self, ref: list[dict[str, Any]], impl: list[dict[str, Any]], impl_visible_at_load: bool = False) -> None:
+        self.ref, self.impl, self.impl_visible_at_load = ref, impl, impl_visible_at_load
+        self.offset = {"ref": 0, "impl": 0}
+
+    def _scroll_to(self, session: str, offset: int) -> None:
+        self.offset[session] = offset
+
+    def _doc_height(self, _session: str) -> int:
+        return 3000
+
+    def _reload(self, _session: str) -> None:
+        return None
+
+    def _unwrap_eval_json(self, raw: str) -> Any:
+        return json.loads(raw)
+
+    def _eval_text(self, session: str, js: str) -> str:
+        if js in (qm._REVEAL_CLEANUP_JS, qm._TEXT_CLEANUP_JS):
+            return "true"
+        if js == qm._TEXT_CANDIDATES_JS:
+            return json.dumps(self.ref if session == "ref" else self.impl)
+        if "data-ui-clone-reveal-probe" in js and "MAX" in js:
+            return json.dumps(self.ref)
+        if js == qm._REVEAL_SAMPLE_JS:  # reference: hidden at load, revealed once scrolled
+            shown = self.offset["ref"] > 0
+            return json.dumps({str(c["idx"]): {"opacity": 1.0 if shown else 0.0, "transform": "none"} for c in self.ref})
+        shown = self.offset["impl"] > 0 or self.impl_visible_at_load
+        return json.dumps({str(c["idx"]): {"opacity": 1.0 if shown else 0.12, "transform": "none"} for c in self.impl})
+
+
+def _pass(monkeypatch: pytest.MonkeyPatch, qa: _FakeQa) -> dict[str, Any]:
+    monkeypatch.setattr(qm.time, "sleep", lambda _seconds: None)
+    return qm._reveal_trigger_pass("ref", "impl", None, qa)
+
+
+def test_run4_shaped_fragments_group_under_their_paragraph() -> None:
+    saved = [
+        {"text": ch, "signature": f"{REF_PARENT}>span:nth-of-type({i + 2})", "reason": "no unambiguous semantic/text counterpart"}
+        for i, ch in enumerate("believegreatproducts")
+    ]
+
+    groups, rest = qm.group_split_fragments([dict(entry, idx=i) for i, entry in enumerate(saved)])
+
+    assert list(groups) == [REF_PARENT]
+    assert len(groups[REF_PARENT]) == len(saved)
+    assert rest == []
+
+
+def test_a_lone_fragment_and_non_span_candidates_are_not_groups() -> None:
+    lone = {"idx": 0, "text": "x", "signature": "html>body>p:nth-of-type(1)>span:nth-of-type(1)"}
+    heading = {"idx": 1, "text": "x", "signature": "html>body>h1:nth-of-type(1)"}
+    word = {"idx": 2, "text": "two words", "signature": "html>body>p:nth-of-type(2)>span:nth-of-type(1)"}
+    other_a = {"idx": 3, "text": "a", "signature": "html>body>p:nth-of-type(3)>span:nth-of-type(1)"}
+
+    groups, rest = qm.group_split_fragments([lone, heading, word, other_a])
+
+    assert groups == {}
+    assert rest == [lone, heading, word, other_a]
+
+
+def test_matching_paragraph_makes_the_group_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _pass(monkeypatch, _FakeQa(_ref_fragments(), _impl_paragraph()))
+
+    assert result["unresolved"] == []
+    assert result["failures"] == []
+    assert result["checked"] == 1  # one paragraph, not six letters
+    assert result["matched"] == 1
+    outcome = result["outcomes"][0]
+    assert outcome["status"] == "pass" and outcome["fragments"] == 6
+    assert "text-group=eat tea" in outcome["candidateId"]
+
+
+def test_paragraph_shown_statically_in_the_clone_fails_after_two_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(qm.time, "sleep", lambda _seconds: None)
+    qa = _FakeQa(_ref_fragments(), _impl_paragraph(), impl_visible_at_load=True)
+
+    row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), qa)
+
+    assert row["pass"] is False
+    assert [f["category"] for f in row["failures"]] == ["static-at-load"]
+    assert row["failures"][0]["text"] == PARAGRAPH
+
+
+def test_clone_paragraph_with_other_text_leaves_one_unresolved_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    ref = _ref_fragments()
+    result = _pass(monkeypatch, _FakeQa(ref, _impl_paragraph(text="tea eat tea")))
+
+    assert result["checked"] == 0
+    assert len(result["unresolved"]) == 1  # was one entry per fragment
+    entry = result["unresolved"][0]
+    assert entry["fragments"] == len(ref)
+    assert entry["signature"] == REF_PARENT and entry["reason"] == "no unambiguous semantic/text counterpart"
+    summary = qm.unresolved_summary(result["unresolved"])
+    assert summary["reasonCounts"] == {"no unambiguous semantic/text counterpart": 1}
+
+
+def test_two_equal_clone_paragraphs_are_ambiguous_and_stay_unresolved() -> None:
+    twin = [dict(c, idx=c["idx"] + 100, signature=c["signature"].replace("main", "aside")) for c in _impl_paragraph(split=False)]
+    groups, _ = qm.group_split_fragments(_ref_fragments())
+
+    resolved, unresolved = qm.match_split_text_groups(groups, _impl_paragraph(split=False) + twin)
+
+    assert resolved == []
+    assert [e["fragments"] for e in unresolved] == [6]
+
+
+def test_group_without_parent_text_is_not_compared() -> None:
+    saved_shape = [{k: v for k, v in c.items() if k not in ("parentSignature", "parentText")} for c in _ref_fragments()]
+    groups, _ = qm.group_split_fragments(saved_shape)
+
+    resolved, unresolved = qm.match_split_text_groups(groups, _impl_paragraph())
+
+    assert resolved == []
+    assert unresolved[0]["fragments"] == 6 and unresolved[0]["fragmentText"] == "eattea"
+
+
+def test_truncated_clone_candidate_list_is_not_read_as_a_static_paragraph() -> None:
+    groups, _ = qm.group_split_fragments(_ref_fragments())
+    filler = [{"idx": 500 + i, "text": f"filler {i}", "signature": f"html>body>div:nth-of-type({i})"} for i in range(qm.MAX_TEXT_CANDIDATES)]
+
+    resolved, unresolved = qm.match_split_text_groups(groups, _impl_paragraph(split=False) + filler)
+
+    assert resolved == []
+    assert "cut off" in unresolved[0]["reason"]
+
+
+def test_group_samples_are_visible_when_any_member_is() -> None:
+    hidden = {"opacity": 0.0, "transform": "none"}
+    shown = {"opacity": 1.0, "transform": "none"}
+
+    merged = qm.aggregate_group_samples([[hidden, hidden, shown], [hidden, shown, shown]])
+
+    assert merged == [hidden, shown, shown]
+    assert qm.reveal_verdict(merged, merged)[0] == "pass"
+
+
+def test_the_candidate_probe_reports_the_split_parent() -> None:
+    js = qm._reveal_candidates_js([])
+
+    assert "parentSignature" in js and "splitParentOf(el, text)" in js
+    assert js.index("const splitParentOf") < js.index("const consider")  # defined before the closure that calls it

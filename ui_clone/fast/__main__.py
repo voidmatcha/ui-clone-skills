@@ -9,6 +9,7 @@ USAGE = """usage:
   python -m ui_clone.fast gpu <impl-url> <component> <session> [options]
   python -m ui_clone.fast qa <ref-url> <impl-url> <component> <session> [options]
   python -m ui_clone.fast repair-plan <ref-url> <impl-url> <component> <session> [options]
+  python -m ui_clone.fast completion <component> [--ref-root <dir>]   (final tier, after the motion checks)
   python -m ui_clone.fast routes <ref-url> <impl-url> <component> <session> [options]
 Run a subcommand with --help for its options."""
 
@@ -35,6 +36,10 @@ def main(argv: list[str] | None = None) -> int:
         from ui_clone.fast import repair_plan
 
         return repair_plan.main(rest)
+    if command == "completion":
+        from ui_clone.fast import completion
+
+        return completion.main(rest)
     if command == "routes":
         from ui_clone.fast import routes
 

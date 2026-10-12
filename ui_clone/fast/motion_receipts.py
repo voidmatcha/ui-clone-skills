@@ -23,8 +23,10 @@ from pathlib import Path
 from typing import Any
 
 from ui_clone.fast import checker_limits as cl
+from ui_clone.impl_inputs import implementation_files
 
 RECEIPT_NAME = "checker-limit.json"
+VERDICT_NAME = "network-probe-verdict.json"
 
 CLICK_RESULT_RE = re.compile(
     r"^(?P<icon>❌|⚠️)\s+(?P<target>.+?)\s+(?P<status>divergence|UNMEASURABLE)"
@@ -60,6 +62,12 @@ MOTION_SETUP_RE = re.compile(
 )
 _VIDEO_SENTINEL = "# video-motion-compare: COMPLETE"
 _FPS_RE = re.compile(r"FPS:\s*(\d+)")
+_ARC_FAIL_RE = re.compile(
+    r"arc\(cal\): ref (?P<ref>\d+) impl (?P<impl>\d+) refcal (?P<refcal>\d+) frames.*?"
+    r"impl-vs-nearer-ref delta (?P<delta>\d+).*?tol (?P<tol>\d+)\s*\n"
+    r"\s*❌ arc\(cal\)",
+    re.DOTALL,
+)
 
 
 def safe_name(target_id: str) -> str:
@@ -137,15 +145,61 @@ def click_failing_frames(result_text: str, wrapper_text: str) -> dict[str, Any] 
     return {"count": len(fails), "spanMs": round(span, 1)}
 
 
+def click_arc_failure(wrapper_text: str) -> dict[str, Any] | None:
+    """The calibrated arc verdict a click row failed on, in frames and milliseconds; None when the arc did not fail."""
+    match = _ARC_FAIL_RE.search(wrapper_text)
+    fps = _FPS_RE.search(wrapper_text)
+    if not match or not fps or int(fps.group(1)) <= 0:
+        return None
+    rate = int(fps.group(1))
+    delta = int(match.group("delta"))
+    return {"refFrames": int(match.group("ref")), "implFrames": int(match.group("impl")),
+            "refcalFrames": int(match.group("refcal")), "deltaFrames": delta, "tolFrames": int(match.group("tol")),
+            "deltaMs": round(delta * 1000.0 / rate, 1)}
+
+
 def write_click_receipt(target_dir: Path, probe: Any, wrapper_text: str) -> Path | None:
-    """Write ``checker-limit.json`` next to a failing click recording when the first-fetch probe explains it."""
+    """Write ``checker-limit.json`` next to a failing click recording when the first-fetch probe explains it.
+
+    Either way it records ``network-probe-verdict.json`` (which condition held or failed), so a row left
+    without a receipt says why.
+    """
     result_text = _read_text(target_dir / "result.txt") or ""
     limit = None
     frames = click_failing_frames(result_text, wrapper_text)
     receipt = cl.network_latency_receipt(probe, frames)
     if receipt is not None:
         limit = {"reason": cl.REASON_NETWORK_LATENCY, "receipt": receipt}
+    verdict = cl.network_probe_verdict(probe, frames, click_arc_failure(wrapper_text))
+    (target_dir / VERDICT_NAME).unlink(missing_ok=True)
+    sha = _sha256(target_dir / "result.txt")
+    if sha is not None:
+        (target_dir / VERDICT_NAME).write_text(
+            json.dumps({**verdict, "boundFile": "result.txt", "boundSha256": sha}, indent=2) + "\n", encoding="utf-8")
     return _write_receipt(target_dir, limit, target_dir / "result.txt", {"row": "click"})
+
+
+def read_probe_verdict(directory: Path) -> dict[str, Any] | None:
+    """The stored network-probe verdict next to a recording, or None when absent, edited, or stale."""
+    stored = _json(directory / VERDICT_NAME)
+    if not isinstance(stored, dict) or stored.get("boundFile") != "result.txt":
+        return None
+    if _sha256(directory / "result.txt") != stored.get("boundSha256"):
+        return None
+    return stored
+
+
+def probe_verdict_text(verdict: dict[str, Any] | None) -> str:
+    """One clause saying why the network probe did not explain a click row ('' when it did or there is none)."""
+    if not verdict or verdict.get("explained"):
+        return ""
+    text = f"network-probe: {verdict.get('failedCondition')} — {verdict.get('detail')}"
+    arc, versus = verdict.get("arcFailure"), verdict.get("arcVsFetch")
+    if isinstance(arc, dict) and isinstance(versus, dict):
+        text += (f"; row failed on its arc verdict (clone {arc.get('implFrames')} vs reference {arc.get('refFrames')} frames, "
+                 f"delta {versus.get('arcDeltaMs')} ms; slowest reference fetch {versus.get('slowestRefFetchMs')} ms "
+                 f"plus slack {versus.get('fetchPlusSlackMs')} ms)")
+    return text
 
 
 def read_receipt(directory: Path, reason: str) -> dict[str, Any] | None:
@@ -302,7 +356,8 @@ def _click_status(ref_dir: Path, applicable: dict[str, str]) -> tuple[dict[str, 
             if limit is not None:
                 limits.append({"row": f"motion:click:{target}", **limit})
                 continue
-            problems.append(f"motion click {target}: divergence without a validated receipt")
+            why = probe_verdict_text(read_probe_verdict(directory / safe_name(target)))
+            problems.append(f"motion click {target}: divergence without a validated receipt" + (f" ({why})" if why else ""))
         else:
             problems.append(f"motion click {target}: UNMEASURABLE")
     problems += [f"motion click: {line.strip()[:120]}" for line in dict.fromkeys(CLICK_SETUP_RE.findall(text))]
@@ -332,7 +387,56 @@ def _hover_status(ref_dir: Path, applicable: dict[str, str]) -> tuple[dict[str, 
     return _family("pass"), []
 
 
-def motion_coverage(ref_dir: Path) -> dict[str, Any]:
+RESULT_FILES = {"splash": "video-motion-result.txt", "scroll": "video-motion-result.txt",
+                "click": "click-state-result.txt", "hover": "hover-state-result.txt"}
+
+
+def newest_impl_mtime(impl_root: Path | None) -> float | None:
+    """Modification time of the newest implementation input (source, assets, config); None when unreadable."""
+    if impl_root is None or not impl_root.is_dir():
+        return None
+    try:
+        files = implementation_files(impl_root)
+    except (OSError, RuntimeError):
+        return None
+    newest: float | None = None
+    for path in files:
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if newest is None or mtime > newest:
+            newest = mtime
+    return newest
+
+
+def _mark_stale(
+    ref_dir: Path, not_before: float, families: dict[str, dict[str, Any]],
+    limits: list[dict[str, Any]], unresolved: list[str],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Demote families whose result file was written before ``not_before`` (the newest implementation input).
+
+    A result recorded against an older implementation says nothing about this one, so it neither
+    passes nor carries a limit: it is unresolved until the check runs again.
+    """
+    for family, state in families.items():
+        try:
+            written = (ref_dir / "transitions" / RESULT_FILES[family]).stat().st_mtime
+        except OSError:
+            continue
+        if written >= not_before:
+            continue
+        state["status"] = "stale"
+        state["detail"] = "result file is older than the implementation it covers"
+        prefix = f"motion {family}"
+        unresolved = [item for item in unresolved if not item.startswith(prefix)]
+        unresolved.append(f"motion {family}: result file is older than the implementation it covers")
+        limits = [limit for limit in limits if not str(limit.get("row", "")).startswith(f"motion:{family}")]
+        state.pop("covered", None)
+    return limits, unresolved
+
+
+def motion_coverage(ref_dir: Path, *, not_before: float | None = None) -> dict[str, Any]:
     """What the motion checks say about ``ref_dir`` right now.
 
     ``unresolved``: applicable or evaluated motion checks that did not run, did
@@ -340,6 +444,8 @@ def motion_coverage(ref_dir: Path) -> dict[str, Any]:
     ``limits``: failing rows covered by a validated receipt. ``evaluated``:
     families with a result file or an applicability basis. No motion evidence
     at all means ``evaluated`` is empty and the tier is Fast QA only.
+    ``not_before``: result files written earlier than this time (the newest
+    implementation input) are ``stale`` and unresolved.
     """
     applicable = applicable_families(ref_dir)
     families: dict[str, dict[str, Any]] = {}
@@ -358,15 +464,31 @@ def motion_coverage(ref_dir: Path) -> dict[str, Any]:
     if hover:
         families["hover"] = hover[0]
         unresolved += hover[1]
-    result_files = {"splash": "video-motion-result.txt", "scroll": "video-motion-result.txt",
-                    "click": "click-state-result.txt", "hover": "hover-state-result.txt"}
     for family in FAMILIES:
         if family in families:
             families[family]["applicable"] = family in applicable
-            families[family]["resultFile"] = f"transitions/{result_files[family]}"
+            families[family]["resultFile"] = f"transitions/{RESULT_FILES[family]}"
+    if not_before is not None:
+        limits, unresolved = _mark_stale(ref_dir, not_before, families, limits, unresolved)
     unresolved = list(dict.fromkeys(unresolved))
     return {"families": families, "limits": limits, "unresolved": unresolved,
             "evaluated": sorted(families), "text": coverage_text(families)}
+
+
+def final_completion(report: dict[str, Any], ref_dir: Path, impl_root: Path | None = None) -> dict[str, Any]:
+    """The completion tier from the Fast QA rows and the motion artifacts as they are now.
+
+    Every consumer (the stored report, the repair plan, ``default_done``, the teardown) derives
+    the tier here, from ``report``'s rows and the current ``transitions/*-result.txt`` files, never
+    from a label stored earlier: Fast QA usually finishes before the motion checks, so its own
+    stored block can describe older motion files. A motion result older than the newest
+    implementation input is stale and cannot keep a limit tier or a pass. The implementation root
+    is the one the report recorded, else ``impl_root``.
+    """
+    inputs = report.get("implementationInputs")
+    recorded = inputs.get("root") if isinstance(inputs, dict) else None
+    root = Path(recorded) if isinstance(recorded, str) else impl_root
+    return cl.with_motion(cl.completion_tier(report), motion_coverage(ref_dir, not_before=newest_impl_mtime(root)))
 
 
 def coverage_text(families: dict[str, dict[str, Any]]) -> str:
@@ -390,6 +512,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args[:1] == ["click"] and len(args) == 6:
             wrapper = _read_text(Path(args[3])) or ""
             written = write_click_receipt(Path(args[1]), _json(Path(args[2])), click_section(wrapper, args[4], args[5]))
+            if written is None:
+                why = probe_verdict_text(read_probe_verdict(Path(args[1])))
+                print("checker-limit receipt: none (failure not explained" + (f"; {why}" if why else "") + ")")
+                return 0
         else:
             print(__doc__, file=sys.stderr)
             return 2

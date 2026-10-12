@@ -317,8 +317,8 @@ def _settled_equal(a: Any, b: Any) -> bool:
                for key in ("transform", "backdropFilter", "backdropColor"))
 
 
-def network_receipt_holds(receipt: Any) -> bool:
-    """True when a network receipt's pairs satisfy all three conditions and the failing frames sit in the fetch window.
+def _network_failed_condition(receipt: Any) -> tuple[str, str] | None:
+    """The first condition a network receipt fails, as (key, detail); None when all hold.
 
     Per pair: both sides fetched the asset after the click, the decoded byte
     counts are equal and non-zero, and the settled open states are equal. At
@@ -327,27 +327,82 @@ def network_receipt_holds(receipt: Any) -> bool:
     slow fetch plus NETWORK_FRAME_SLACK_MS.
     """
     if not isinstance(receipt, dict) or not isinstance(receipt.get("pairs"), list) or not receipt["pairs"]:
-        return False
+        return "fetch-pairing", "no reference fetch is paired with a clone fetch"
+    window: float | None = None
+    for pair in receipt["pairs"]:
+        if not isinstance(pair, dict) or not isinstance(pair.get("ref"), dict) or not isinstance(pair.get("impl"), dict):
+            return "fetch-pairing", "a fetch pair is malformed"
+        ref, impl = pair["ref"], pair["impl"]
+        asset = pair.get("asset")
+        ref_ms, impl_ms = _num(ref.get("durationMs")), _num(impl.get("durationMs"))
+        ref_bytes, impl_bytes = _num(ref.get("decodedBytes")), _num(impl.get("decodedBytes"))
+        if ref_ms is None or impl_ms is None:
+            return "fetch-timing", f"{asset}: a fetch has no duration"
+        if ref_bytes is None or ref_bytes <= 0 or ref_bytes != impl_bytes:
+            return "byte-equality", f"{asset}: decoded bytes ref {ref.get('decodedBytes')} vs clone {impl.get('decodedBytes')}"
+        settled = pair.get("settled")
+        if not isinstance(settled, dict) or not _settled_equal(settled.get("ref"), settled.get("impl")):
+            return "settled-open-state", f"{asset}: the settled open states differ"
+        if ref_ms - impl_ms >= NETWORK_MIN_DELTA_MS:
+            window = max(window or 0.0, ref_ms)
+    if window is None:
+        return "fetch-timing", f"no reference fetch outlasts the clone's by {NETWORK_MIN_DELTA_MS} ms"
     fails = receipt.get("failingFrames")
     count = _num(fails.get("count")) if isinstance(fails, dict) else None
     span_ms = _num(fails.get("spanMs")) if isinstance(fails, dict) else None
     if count is None or count < 1 or span_ms is None:
-        return False
-    window: float | None = None
-    for pair in receipt["pairs"]:
-        if not isinstance(pair, dict) or not isinstance(pair.get("ref"), dict) or not isinstance(pair.get("impl"), dict):
-            return False
-        ref, impl = pair["ref"], pair["impl"]
-        ref_ms, impl_ms = _num(ref.get("durationMs")), _num(impl.get("durationMs"))
-        ref_bytes, impl_bytes = _num(ref.get("decodedBytes")), _num(impl.get("decodedBytes"))
-        if ref_ms is None or impl_ms is None or ref_bytes is None or ref_bytes <= 0 or ref_bytes != impl_bytes:
-            return False
-        settled = pair.get("settled")
-        if not isinstance(settled, dict) or not _settled_equal(settled.get("ref"), settled.get("impl")):
-            return False
-        if ref_ms - impl_ms >= NETWORK_MIN_DELTA_MS:
-            window = max(window or 0.0, ref_ms)
-    return window is not None and span_ms <= window + NETWORK_FRAME_SLACK_MS
+        return "failing-frame-window", "the result has no failing frame rows to place in the fetch window"
+    if span_ms > window + NETWORK_FRAME_SLACK_MS:
+        return "failing-frame-window", (
+            f"failing frames span {span_ms:.0f} ms, past the {window:.0f} ms fetch plus {NETWORK_FRAME_SLACK_MS} ms slack"
+        )
+    return None
+
+
+def network_receipt_holds(receipt: Any) -> bool:
+    """True when a network receipt's pairs satisfy all three conditions and the failing frames sit in the fetch window."""
+    return _network_failed_condition(receipt) is None
+
+
+def _network_probe_receipt(probe: Any, failing_frames: dict[str, Any] | None) -> tuple[dict[str, Any] | None, tuple[str, str]]:
+    """The receipt built from a click-fetch probe (None when the probe cannot pair every fetch) and its failed condition."""
+    if not isinstance(probe, dict):
+        return None, ("probe", "no click-fetch probe was saved")
+    sides: dict[str, list[dict[str, Any]]] = {}
+    settled: dict[str, dict[str, Any]] = {}
+    for side in ("ref", "impl"):
+        data = probe.get(side)
+        if not isinstance(data, dict) or data.get("clicked") is not True:
+            return None, ("probe", f"{side}: the click was not dispatched ({data.get('error') if isinstance(data, dict) else 'no data'})")
+        if data.get("fetchesTruncated"):
+            return None, ("probe", f"{side}: the fetch list was truncated")
+        if not isinstance(data.get("fetches"), list) or not isinstance(data.get("settled"), list):
+            return None, ("probe", f"{side}: the probe has no fetch or settled-state list")
+        sides[side] = [f for f in data["fetches"] if isinstance(f, dict) and f.get("initiator") not in _BEACON_INITIATORS]
+        settled[side] = {key: s for s in data["settled"] if isinstance(s, dict) and (key := _asset_key(s.get("asset")))}
+    for side in ("ref", "impl"):
+        if not sides[side]:
+            return None, ("fetch-pairing", f"{side}: no fetch after the click")
+    pairs: list[dict[str, Any]] = []
+    for fetch in sides["ref"]:
+        key = _asset_key(fetch.get("name"))
+        matches = [f for f in sides["impl"] if _asset_key(f.get("name")) == key]
+        if key is None or len(matches) != 1 or key not in settled["ref"] or key not in settled["impl"]:
+            return None, ("fetch-pairing", f"{key or fetch.get('name')}: no single clone fetch with a settled state on both sides")
+        counterpart = matches[0]
+        pairs.append({
+            "asset": key,
+            "ref": {k: fetch.get(k) for k in ("startMs", "durationMs", "decodedBytes", "encodedBytes")},
+            "impl": {k: counterpart.get(k) for k in ("startMs", "durationMs", "decodedBytes", "encodedBytes")},
+            "settled": {"ref": settled["ref"][key], "impl": settled["impl"][key]},
+        })
+    frames = failing_frames if isinstance(failing_frames, dict) else {}
+    receipt = {
+        "selector": probe.get("selector"),
+        "pairs": pairs,
+        "failingFrames": {"count": frames.get("count"), "spanMs": frames.get("spanMs")},
+    }
+    return receipt, _network_failed_condition(receipt) or ("", "")
 
 
 def network_latency_receipt(probe: Any, failing_frames: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -358,40 +413,41 @@ def network_latency_receipt(probe: Any, failing_frames: dict[str, Any] | None) -
     durationMs, decodedBytes) and the settled open state of each fetched
     image (``settled``). Every non-beacon reference fetch needs exactly one
     clone fetch of the same asset, so a fetch the clone never makes is not
-    excused; the pair conditions live in ``network_receipt_holds``.
+    excused; the pair conditions live in ``_network_failed_condition``.
     """
-    if not isinstance(probe, dict) or not isinstance(failing_frames, dict):
+    if not isinstance(failing_frames, dict):
         return None
-    sides: dict[str, list[dict[str, Any]]] = {}
-    settled: dict[str, dict[str, Any]] = {}
-    for side in ("ref", "impl"):
-        data = probe.get(side)
-        if (not isinstance(data, dict) or data.get("clicked") is not True or data.get("fetchesTruncated")
-                or not isinstance(data.get("fetches"), list) or not isinstance(data.get("settled"), list)):
-            return None
-        sides[side] = [f for f in data["fetches"] if isinstance(f, dict) and f.get("initiator") not in _BEACON_INITIATORS]
-        settled[side] = {key: s for s in data["settled"] if isinstance(s, dict) and (key := _asset_key(s.get("asset")))}
-    if not sides["ref"] or not sides["impl"]:
-        return None
-    pairs: list[dict[str, Any]] = []
-    for fetch in sides["ref"]:
-        key = _asset_key(fetch.get("name"))
-        matches = [f for f in sides["impl"] if _asset_key(f.get("name")) == key]
-        if key is None or len(matches) != 1 or key not in settled["ref"] or key not in settled["impl"]:
-            return None
-        counterpart = matches[0]
-        pairs.append({
-            "asset": key,
-            "ref": {k: fetch.get(k) for k in ("startMs", "durationMs", "decodedBytes", "encodedBytes")},
-            "impl": {k: counterpart.get(k) for k in ("startMs", "durationMs", "decodedBytes", "encodedBytes")},
-            "settled": {"ref": settled["ref"][key], "impl": settled["impl"][key]},
-        })
-    receipt = {
-        "selector": probe.get("selector"),
-        "pairs": pairs,
-        "failingFrames": {"count": failing_frames.get("count"), "spanMs": failing_frames.get("spanMs")},
-    }
-    return receipt if network_receipt_holds(receipt) else None
+    receipt, failed = _network_probe_receipt(probe, failing_frames)
+    return receipt if receipt is not None and not failed[0] else None
+
+
+def network_probe_verdict(
+    probe: Any, failing_frames: dict[str, Any] | None, arc_failure: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Which condition of the network-latency receipt held or failed for one click row.
+
+    Evidence for the report only: it never counts as a limit. ``arc_failure``
+    (``motion_receipts.click_arc_failure``) is recorded when the row failed on
+    its arc verdict instead of on frame rows, with the arc gap in milliseconds
+    next to the slowest paired fetch; neither is compared to a threshold here.
+    """
+    receipt, (condition, detail) = _network_probe_receipt(probe, failing_frames)
+    verdict: dict[str, Any] = {"explained": receipt is not None and not condition}
+    if condition:
+        verdict["failedCondition"] = condition
+        verdict["detail"] = detail
+    pairs = receipt["pairs"] if receipt else []
+    if pairs:
+        verdict["fetches"] = [{"asset": p["asset"], "refMs": p["ref"].get("durationMs"), "implMs": p["impl"].get("durationMs"),
+                               "decodedBytes": p["ref"].get("decodedBytes")} for p in pairs]
+    if isinstance(failing_frames, dict):
+        verdict["failingFrames"] = {"count": failing_frames.get("count"), "spanMs": failing_frames.get("spanMs")}
+    if arc_failure:
+        verdict["arcFailure"] = arc_failure
+        slow = max((_num(p["ref"].get("durationMs")) or 0.0 for p in pairs), default=0.0)
+        verdict["arcVsFetch"] = {"arcDeltaMs": arc_failure.get("deltaMs"), "slowestRefFetchMs": slow,
+                                 "fetchPlusSlackMs": slow + NETWORK_FRAME_SLACK_MS}
+    return verdict
 
 
 # --- Fast QA tier + motion coverage -----------------------------------------------

@@ -25,8 +25,7 @@ settling, and six widths (1440/768/390 fully; 1024/1280/1600 for height/DOM):
    Bounded ref-vs-ref calibration separates noisy references. A failing row
    within the worst of K reloads (default 3) is `noise-bound`: not a pass.
    Re-measure grading changes on a real run. Random-per-load widths are
-   `stochastic`; their opt-in `envelope` status flipped between real runs, so it
-   is a hint only; see `docs/agent-cli.md`.
+   `stochastic`; `envelope` is a hint only (`docs/agent-cli.md`).
    Unreachable, repeated or flat-reference (`reference-frame-uniform`, recaptured
    once) slices are `UNMEASURABLE`; a flat clone slice stays FAIL. If recorded content sections
    exceed the reachable driver range, retain top-slice metrics but mark whole-page
@@ -55,7 +54,8 @@ A parent canvas cannot certify embedded content. Older manifests use
 `surface-map.json`; unknown never means no frames.
 
 Default `--jobs 2` isolates browser pairs; `--jobs 1` under pressure.
-Run applicable video/click/hover recorders sequentially.
+Run applicable video/click/hover recorders sequentially, then
+`python -m ui_clone.fast completion <component>` for the final tier (a result older than the clone is `stale`).
 `--widths <w>` writes iteration-only `fast-qa-iteration.md`; omit it for final six-width QA.
 
 ## 2. Motion QA
@@ -69,8 +69,8 @@ Resampling cannot certify native timing; unsupported cadence stays unmeasurable.
 Reconcile `ROUTING.md` interactions with fresh checks. Missing applicable
 results or behavior remain incomplete even when the repair queue is empty.
 For gated or virtual-scroll pages, verify post-unlock states with the input
-that reaches them; use [stateful experiences](stateful-experience.md) when
-recon found substantial gated states. Zero physical scroll range makes the
+that reaches them; use [stateful experiences](stateful-experience.md) for
+substantial gated states. Zero physical scroll range makes the
 settled-position pre-filter inapplicable. Name the sampled state for each pass.
 
 | Found in recon | Check |
@@ -123,7 +123,7 @@ It writes schema-v2 `repair-plan.json` with failing widths/states, unmatched
 sections, evidence, diagnosis, and rerun commands. `queueEmpty` means no routed
 failure remains; `needsFullVerification` stays true. Follow `nextCommand`, fix
 the source defect, and rebuild the plan. Use `CLICK_TARGET_IDS` for targeted
-click reruns. This is routing, not acceptance: rerun full Fast QA and applicable
+click reruns. Routing is not acceptance: rerun Fast QA and the
 motion checks after the queue empties.
 
 For every failing row, decide before editing:

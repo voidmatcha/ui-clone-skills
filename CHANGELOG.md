@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+- Reveal-trigger groups split-text spans (one per character or word, two or more under
+  the same text-bearing parent) and compares the paragraph: identical clone text
+  and the group's any-member-visible reveal timing. Un-groupable candidates and groups
+  without an unambiguous counterpart stay unresolved (a group is one entry with its
+  `fragments` count). Run4 replay: 55 single-character entries became 1 unresolved group;
+  the saved JSON has no parent text, so its verdict is unchanged.
+- Click rows left without a receipt record `network-probe-verdict.json` naming the failed
+  condition; the run4 `awards-cert` row failed `failing-frame-window` (its failure is an
+  `arc(cal)` verdict, 800 ms against a 521.7 ms fetch plus 250 ms slack, with no frame rows).
+  No threshold changed.
+- Hover and click target loops read their target file on descriptor 3. A body command that read
+  stdin (ffmpeg, a browser CLI) had consumed the start of the next target line, which cut
+  `.nav-link` to `v-link`, `.nav-icon` to `con` and `.expertise-card` to `xpertise-card`. The
+  `unmeasurable-after-retry` status on those rows came from the measurements, not from the cut name.
+- The completion tier is derived in one place (`motion_receipts.final_completion`) from the Fast QA
+  rows and the motion files as they are now; `python -m ui_clone.fast completion <component>`
+  rewrites the stored block after the motion checks and prints the one final tier. A motion result
+  older than the newest implementation input is `stale` and cannot keep a limit tier.
+
 ## [0.9.0] - 2026-10-01
 
 - Fast QA treats a uniform (single-colour, grayscale stddev <= 0.5) reference slice over clone content as an invalid measurement: the reference is recaptured once after the intro/lifecycle settles (larger of `introSettleMs` and the last overlay exit in `load-lifecycle-summary.json`, 15 s cap), both attempts go into the row's `frameUniformity` receipt, and a frame that stays flat makes the row `UNMEASURABLE` (`reference-frame-uniform`, no pixel metric), never FAIL, PASS or a checker limit (tier stays `INCOMPLETE`). A flat clone slice over reference content stays a FAIL (`implementation-frame-uniform`, never noise-bound); both sides flat with a settled intro still compare normally. Replayed on the risk.film evidence (3 attempts, 6 widths): 10 flat-reference DOM rows (4 in the final attempt: 1024@900, 1280@0, 1440@900, 1600@0, previously diff ~0.005 / SSIM ~0.025 FAIL) become `UNMEASURABLE`, the 1 flat clone row (768@21600) stays FAIL, and 85 both-flat pairs (84 feconf-2026 white, 1 risk black) among 10773 saved slice pairs are unchanged. `wait_intro_settle` returns whether the intro settled.

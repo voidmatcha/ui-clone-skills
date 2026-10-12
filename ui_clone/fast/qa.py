@@ -2969,6 +2969,22 @@ def apply_completion_scope(report: dict[str, Any]) -> None:
         scope["stochasticWidths"] = report["stochastic"]["widths"]
 
 
+def refresh_completion(report: dict[str, Any], ref_dir: Path, impl_root: Path | None = None) -> None:
+    """Set the report's completion block, verdict and scope tier from its rows and the motion results now on disk.
+
+    Fast QA usually finishes before the motion checks, so the block written with the report can describe
+    older motion files; this is the one place that block (and ``python -m ui_clone.fast completion``) is derived.
+    """
+    completion = motion_receipts.final_completion(report, ref_dir, impl_root)
+    report["completion"] = completion
+    noise = report.get("noiseBound")
+    base = "PASS" if report.get("pass") else "NOISE-BOUND" if isinstance(noise, dict) and noise.get("onlyNoiseBound") else "FAIL"
+    # pass stays False under the limit tier: nothing here is a complete pass
+    report["verdict"] = checker_limits.TIER_LIMITS if completion["tier"] == checker_limits.TIER_LIMITS else base
+    if isinstance(report.get("scope"), dict):
+        report["scope"]["completionTier"] = completion["tier"]
+
+
 def completion_lines(completion: Any) -> list[str]:
     """Markdown for the completion tier; a limited tier always lists what it did not measure."""
     if not isinstance(completion, dict) or not completion.get("tier"):
@@ -3608,6 +3624,7 @@ def run_qa(
             "bandWidths": list(band_widths or []),
             "artifactRoot": str(artifact_root),
         }
+        refresh_completion(report, out_root, impl_root)
         apply_completion_scope(report)
         if crash_error:
             report["scope"]["error"] = crash_error[0]

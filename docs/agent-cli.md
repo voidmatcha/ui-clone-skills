@@ -81,6 +81,15 @@ keeps `acceptanceEligible` true past noise-bound or stochastic rows, and
 `default_done` re-derives it from the stored rows, so an edited label or receipt
 blocks.
 
+The tier is always derived from the Fast QA rows and the motion result files as they are
+now (`motion_receipts.final_completion`), by `fast qa`, `repair-plan`, `default_done` and
+the teardown alike. Fast QA usually finishes before the motion checks, so run
+`python -m ui_clone.fast completion <component>` last: it rewrites the stored `completion`
+block, `verdict`, `scope.completionTier` and `fast-qa.md`, keeps the files' modification
+times, prints the single final tier, and exits 0 only for `PASS`. A motion result written
+before the newest implementation input is `stale` (family status `stale`, unresolved) and
+cannot keep a limit tier; `repair-plan` routes it as `<family>-stale`.
+
 The tier covers Fast QA plus the motion checks that apply. `completion.fastQaTier`
 is the Fast QA verdict alone; `completion.tier` also reads
 `transitions/*-result.txt` (`ui_clone/fast/motion_receipts.py`) and
@@ -122,12 +131,24 @@ older than the newest implementation file. Reasons:
   frames span no longer than that fetch plus 250 ms. Frames outside the fetch window
   stay unmeasured.
 
+When a click row gets no receipt, `network-probe-verdict.json` (same directory, bound
+to `result.txt`) names the first condition that failed (`probe`, `fetch-pairing`,
+`byte-equality`, `settled-open-state`, `fetch-timing`, or `failing-frame-window`) and the
+wrapper and coverage text repeat it. A row that failed on its calibrated `arc(cal)`
+verdict has no failing frame rows, so it fails `failing-frame-window`; the verdict records
+the arc gap in milliseconds next to the slowest reference fetch as evidence only. No
+threshold depends on it.
+
 A receipt is bound to the `result.txt` it was written for (`boundSha256`) and
 removed when the wrapper reruns, so a later rerun cannot inherit it. Generic
 `noise-bound` rows, stochastic widths, hover divergences, and a `reveal-trigger`
 that is `UNMEASURABLE` carry no limit reason and stay `INCOMPLETE`. The
 `reveal-trigger` row carries `reasonCounts` (unresolved candidates per reason) and
-`singleCharacterTexts` for diagnosis; it becomes a limit only if every reason is a
+`singleCharacterTexts` for diagnosis. Split-text spans (one per character or word, two or more under
+the same text-bearing parent) are compared as that paragraph: the clone paragraph must have
+identical text, unambiguously, and the group's reveal timing is the any-member-visible
+sequence of its fragments. A group with no such counterpart stays one unresolved entry
+(`fragments`: its span count); a lone span stays an ordinary candidate; it becomes a limit only if every reason is a
 verified checker limit such as `text-differs-per-load` on both sides.
 `fast-qa.json#machine` records load average, CPU count and concurrent Chromium
 processes at start and end (`peakLoadAvg1`, `peakBrowsers`) for diagnosing
@@ -285,6 +306,10 @@ retries select one manifest id with `CLICK_TARGET_IDS`, and trajectory retries
 point `auto-diagnose.sh` at the failed sample. Exit 1 means the queue is not
 empty; it is not a new acceptance gate. After repairing the queue, rerun the
 full final QA and applicable motion checks.
+
+After the motion checks, `python -m ui_clone.fast completion <component> [--ref-root tmp/ref]`
+re-derives the stored `completion` block from the Fast QA rows and the current motion results and
+prints the single final tier (see Completion tiers).
 
 ## Route coverage
 

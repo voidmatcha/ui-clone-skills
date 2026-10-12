@@ -329,6 +329,102 @@ def match_reveal_by_text(
     return matches
 
 
+_SPAN_SEGMENT_RE = re.compile(r"^span:nth-of-type\(\d+\)$")
+_NO_COUNTERPART = "no unambiguous semantic/text counterpart"
+
+
+def split_text_parent(candidate: dict[str, Any]) -> str | None:
+    """Signature of the text-bearing parent a split-text fragment sits under; None for any other candidate.
+
+    The probe reports ``parentSignature`` for a leaf span holding one word or character. A saved
+    candidate without it is a fragment only when it is a whitespace-free ``span`` child of its path.
+    """
+    parent = candidate.get("parentSignature")
+    if isinstance(parent, str) and parent:
+        return parent
+    signature, text = candidate.get("signature"), normalize_text(candidate.get("text"))
+    if isinstance(signature, str) and ">" in signature and text and " " not in text:
+        head, tail = signature.rsplit(">", 1)
+        if _SPAN_SEGMENT_RE.match(tail):
+            return head
+    return None
+
+
+def group_split_fragments(
+    candidates: list[dict[str, Any]],
+) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+    """Split ``candidates`` into groups of fragments that share a parent (two or more) and everything else.
+
+    A lone fragment is not a split-text group, so it stays an ordinary candidate.
+    """
+    by_parent: dict[str, list[dict[str, Any]]] = {}
+    for candidate in candidates:
+        parent = split_text_parent(candidate)
+        if parent:
+            by_parent.setdefault(parent, []).append(candidate)
+    groups = {parent: members for parent, members in by_parent.items() if len(members) >= 2}
+    grouped = {id(member) for members in groups.values() for member in members}
+    return groups, [c for c in candidates if id(c) not in grouped]
+
+
+def _group_unresolved(parent: str, members: list[dict[str, Any]], reason: str = _NO_COUNTERPART) -> dict[str, Any]:
+    text = next((m["parentText"] for m in members if m.get("parentText")), "")
+    entry: dict[str, Any] = {"text": text, "signature": parent, "reason": reason, "fragments": len(members)}
+    if not text:
+        entry["fragmentText"] = "".join(str(m.get("text") or "") for m in members)[:80]
+    return entry
+
+
+def match_split_text_groups(
+    groups: dict[str, list[dict[str, Any]]], impl_candidates: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Pair each split-text group with the clone paragraph whose text is identical, refusing ambiguous pairs.
+
+    Returns ``(resolved, unresolved)``. A resolved group carries its reference fragments and the clone
+    elements to sample: the matched paragraph's own fragments, else the paragraph itself. A group stays
+    unresolved, as one entry naming its fragment count, when the parent text is unknown, no clone paragraph
+    matches unambiguously, or the clone candidate list was cut off before any of its fragments.
+    """
+    resolved: list[dict[str, Any]] = []
+    unresolved: list[dict[str, Any]] = []
+    for parent, members in groups.items():
+        first = members[0]
+        if not first.get("parentText"):
+            unresolved.append(_group_unresolved(parent, members))
+            continue
+        paragraph = {"idx": -1, "text": first["parentText"], "sectionKey": first.get("sectionKey"),
+                     "sectionHeading": first.get("sectionHeading"), "w": first.get("parentW"), "h": first.get("parentH")}
+        match = match_reveal_by_text([paragraph], impl_candidates).get(-1)
+        impl_parent = next((c for c in impl_candidates if int(c.get("idx", -1)) == match), None) if match is not None else None
+        if impl_parent is None:
+            unresolved.append(_group_unresolved(parent, members))
+            continue
+        prefix = f"{impl_parent.get('signature')}>"
+        fragments = [c for c in impl_candidates if str(c.get("signature") or "").startswith(prefix)]
+        if not fragments and len(impl_candidates) >= MAX_TEXT_CANDIDATES:
+            unresolved.append(_group_unresolved(parent, members, "clone candidate list was cut off before the matched paragraph's fragments"))
+            continue
+        resolved.append({"parent": parent, "ref": members, "impl_parent": impl_parent, "impl": fragments or [impl_parent]})
+    return resolved, unresolved
+
+
+def aggregate_group_samples(sequences: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """One sample sequence for a group: visible at an offset when any member is visible there.
+
+    A group is hidden at load only while every member is, and has revealed once any member has.
+    """
+    length = max((len(seq) for seq in sequences), default=0)
+    merged: list[dict[str, Any]] = []
+    for position in range(length):
+        states = [seq[position] for seq in sequences if position < len(seq) and seq[position].get("opacity") is not None]
+        if not states:
+            merged.append({"opacity": None, "transform": None})
+            continue
+        visible = any(not _is_hidden_style(s.get("opacity"), s.get("transform")) for s in states)
+        merged.append({"opacity": 1.0 if visible else 0.0, "transform": "none"})
+    return merged
+
+
 def reveal_verdict(
     ref_samples: list[dict[str, Any]], impl_samples: list[dict[str, Any]]
 ) -> tuple[str, str]:
@@ -379,6 +475,20 @@ _SECTION_IDENTITY_JS = (
 )
 
 
+# A leaf <span> holding one word or character (split-text animation) names the nearest text-bearing
+# ancestor, skipping word-wrapper spans, so its siblings can be compared as one paragraph.
+_SPLIT_PARENT_JS = (
+    " const splitParentOf = (el, text) => { if (el.tagName !== 'SPAN' || el.children.length || /\\s/.test(text)) return {};"
+    "  let p = el.parentElement;"
+    "  while (p && p.tagName === 'SPAN' && !/\\s/.test((p.innerText || '').trim())) p = p.parentElement;"
+    "  if (!p || SKIP.has(p.tagName)) return {};"
+    "  const parentText = (p.innerText || '').trim().slice(0, 80).toLowerCase();"
+    "  if (!parentText || parentText === text) return {};"
+    "  const pr = p.getBoundingClientRect();"
+    "  return {parentSignature: pathOf(p), parentText, parentW: Math.round(pr.width), parentH: Math.round(pr.height)}; };"
+)
+
+
 def _reveal_candidates_js(io_selectors: list[str], max_n: int = MAX_REVEAL_CANDIDATES) -> str:
     io_json = json.dumps(io_selectors[:40])
     return (
@@ -395,6 +505,7 @@ def _reveal_candidates_js(io_selectors: list[str], max_n: int = MAX_REVEAL_CANDI
         "   parts.push(node.tagName.toLowerCase() + ':nth-of-type(' + nth + ')'); node = node.parentElement; }"
         "  return parts.reverse().join('>'); };"
         + _SECTION_IDENTITY_JS
+        + _SPLIT_PARENT_JS
         + " const consider = (el) => { if (n >= MAX || seen.has(el)) return; seen.add(el);"
         "  if (SKIP.has(el.tagName)) return; const cs = getComputedStyle(el);"
         "  if (cs.display === 'none' || cs.visibility === 'hidden') return;"
@@ -410,7 +521,8 @@ def _reveal_candidates_js(io_selectors: list[str], max_n: int = MAX_REVEAL_CANDI
         "  const text = (el.innerText || '').trim().slice(0, 80).toLowerCase(); if (!text) return;"
         "  const textOccurrence = textCounts.get(text) || 0; textCounts.set(text, textOccurrence + 1);"
         "  el.setAttribute('data-ui-clone-reveal-probe', String(n));"
-        "  out.push({ idx: n, text, textOccurrence, parallaxOnly, ...sectionOf(el), signature: pathOf(el), ariaHidden: el.getAttribute('aria-hidden'),"
+        "  out.push({ idx: n, text, textOccurrence, parallaxOnly, ...sectionOf(el), ...splitParentOf(el, text), signature: pathOf(el),"
+        "    ariaHidden: el.getAttribute('aria-hidden'),"
         "    x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY),"
         "    opacity, transform, w: Math.round(r.width), h: Math.round(r.height) }); n++; };"
         " const ioSelectors = " + io_json + ";"
@@ -558,16 +670,19 @@ def _reveal_trigger_pass(
     if not isinstance(impl_candidates, list):
         impl_candidates = []
     matches = match_reveal_by_text(ref_candidates, impl_candidates)
+    # Split-text fragments (one span per character or word) never match one by one: the same letter repeats
+    # across the paragraph. Compare each paragraph's text and reveal timing instead.
+    groups, loose = group_split_fragments([c for c in ref_candidates if int(c["idx"]) not in matches])
+    resolved_groups, group_unresolved = match_split_text_groups(groups, impl_candidates)
     unresolved = [
         {
             "text": candidate.get("text", ""),
             "signature": candidate.get("signature"),
-            "reason": "no unambiguous semantic/text counterpart",
+            "reason": _NO_COUNTERPART,
         }
-        for candidate in ref_candidates
-        if int(candidate["idx"]) not in matches
-    ]
-    if not matches:
+        for candidate in loose
+    ] + group_unresolved
+    if not matches and not resolved_groups:
         qa._eval_text(ref_session, _REVEAL_CLEANUP_JS)
         qa._eval_text(impl_session, _TEXT_CLEANUP_JS)
         return {
@@ -637,9 +752,40 @@ def _reveal_trigger_pass(
             outcome["category"] = _reveal_failure_category(reason)
             failures.append({key: value for key, value in outcome.items() if key != "status"})
 
+    for group in resolved_groups:
+        ref_ids, impl_ids = [str(m["idx"]) for m in group["ref"]], [str(m["idx"]) for m in group["impl"]]
+        identity = (
+            f"ref:text-group={normalize_text(group['ref'][0].get('parentText'))}|path={group['parent']}"
+            f"|impl:text-group={normalize_text(group['impl_parent'].get('text'))}|path={group['impl_parent'].get('signature')}"
+        )
+        if all(m.get("parallaxOnly") for m in group["ref"]):
+            status, reason = "routed", "parallax-only motion requires scroll-motion comparison"
+        else:
+            ref_seq = aggregate_group_samples([ref_samples[i] for i in ref_ids if ref_samples.get(i)])
+            impl_seq = aggregate_group_samples([impl_samples[i] for i in impl_ids if impl_samples.get(i)])
+            status, reason = ("missing", "missing reveal state samples") if not ref_seq or not impl_seq \
+                else reveal_verdict(ref_seq, impl_seq)
+        outcome = {
+            "text": group["ref"][0].get("parentText", ""),
+            "reason": reason,
+            "candidateId": identity,
+            "status": status,
+            "fragments": len(group["ref"]),
+        }
+        outcomes.append(outcome)
+        if status in ("missing", "routed"):
+            unresolved.append(dict(outcome))
+            continue
+        if status == "skip":
+            continue
+        checked += 1
+        if status == "fail":
+            outcome["category"] = _reveal_failure_category(reason)
+            failures.append({key: value for key, value in outcome.items() if key != "status"})
+
     return {
         "checked": checked,
-        "matched": len(matches),
+        "matched": len(matches) + len(resolved_groups),
         "failures": failures,
         "outcomes": outcomes,
         "note": None,

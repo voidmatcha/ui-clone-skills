@@ -360,7 +360,9 @@ for VP in "${VP_LIST[@]}"; do
     } >> "$RESULT"
   fi
 
-  while IFS=$'\t' read -r TARGET_ID NAME TTYPE SELECTOR; do
+  # Read targets from fd 3: a child that reads stdin (ffmpeg, a browser CLI) would
+  # otherwise consume the next target line and cut its name.
+  while IFS=$'\t' read -r TARGET_ID NAME TTYPE SELECTOR <&3; do
     [ -z "$SELECTOR" ] && continue
     RUN_COUNT=$((RUN_COUNT + 1))
     SAFE_NAME="${TARGET_ID//[^A-Za-z0-9_-]/_}"
@@ -410,7 +412,7 @@ for VP in "${VP_LIST[@]}"; do
           "$TARGET_DIR" "$TARGET_DIR/network-probe.json" "$RESULT" "$TARGET_ID" "$VP_LABEL" >> "$RESULT" 2>&1 || true
     fi
     echo >> "$RESULT"
-  done < "$TARGETS_FILE"
+  done 3< "$TARGETS_FILE"
 done
 
 {

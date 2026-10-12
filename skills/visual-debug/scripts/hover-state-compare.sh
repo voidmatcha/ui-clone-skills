@@ -2222,7 +2222,9 @@ with open(result_path, "a") as r:
         r.write(f"## {sel} ({ttype}) [{vp_label}] — known-skip: {reason}\n")
 print("\n".join(kept))
 PY
-  while IFS=$'\t' read -r NAME TTYPE SELECTOR; do
+  # Read targets from fd 3: a child that reads stdin (ffmpeg, a browser CLI) would
+  # otherwise consume the next target line and cut its name.
+  while IFS=$'\t' read -r NAME TTYPE SELECTOR <&3; do
     [ -z "$SELECTOR" ] && continue
     AFFECTED_SELECTOR="$(affected_selector_for_hover "$SELECTOR" 2>/dev/null || true)"
     RUN_COUNT=$((RUN_COUNT + 1))
@@ -2376,7 +2378,7 @@ PY
         --jitter "${UI_CLONE_VMC_JITTER_FRAMES:-1}" >> "$RESULT" 2>&1
     done
     echo >> "$RESULT"
-  done < "$VP_TARGETS"
+  done 3< "$VP_TARGETS"
 done
 
 # Review-2 finding 2: the fallback probe runs when there are unmeasured

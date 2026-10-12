@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -735,3 +736,203 @@ def test_fast_qa_report_and_markdown_carry_the_machine_load(tmp_path: Path, monk
     assert stored["machine"]["peakLoadAvg1"] == 251.0 and stored["machine"]["peakBrowsers"] == 12
     assert "machine load (diagnosis only)" in (tmp_path / "demo" / "fast-qa-iteration.md").read_text()
     assert stored["completion"]["tier"] == cl.TIER_INCOMPLETE  # load is diagnosis only: grading is unchanged
+
+
+# --- network-probe verdict: which condition left a click row without a receipt ---------------
+
+ARC_WRAPPER = (
+    "## awards (click) [single] — id: awards-cert\nselector: #awards-cert-btn\n\n"
+    "Duration: 5s, FPS: 60, SSIM threshold: 0.90\n"
+    "  arc(cal): ref 79 impl 31 refcal 31 frames (ref/impl budget 236, cal budget 236); impl-vs-nearer-ref delta 48, "
+    "live ref-vs-ref noise 48, refcal-nearer limit 46, refcal eligible 0, usable noise 18, tol 28\n"
+    "  ❌ arc(cal): impl arc differs from both ref recordings by 48 frames (> live-calibrated tol 28) — wrong splash timeline\n\n"
+    "| Frame | SSIM | Status |\n|-------|------|--------|\n\n"
+    "❌ awards-cert divergence [single] — label: awards\n\n"
+    "❌ 1/1 click target-run(s) diverged, 0/1 UNMEASURABLE; discovery incomplete=0\n"
+)
+
+
+def run4_probe() -> dict[str, Any]:
+    """The saved run4 awards-cert probe: one fetch each side, 521.7 ms vs 2.3 ms, equal bytes, equal settled state."""
+    return click_probe(ref=side([fetch(521.7, decoded=83290)], [settled()]),
+                       impl=side([fetch(2.3, name="http://127.0.0.1:4184/assets/certificate-full.webp", decoded=83290)],
+                                 [settled()]))
+
+
+def test_run4_row_failed_on_the_frame_window_not_on_fetch_timing_bytes_or_settled_state() -> None:
+    verdict = cl.network_probe_verdict(run4_probe(), None)
+
+    assert verdict["explained"] is False
+    assert verdict["failedCondition"] == "failing-frame-window"
+    assert "no failing frame rows" in verdict["detail"]
+    assert verdict["fetches"] == [{"asset": "certificate-full.webp", "refMs": 521.7, "implMs": 2.3, "decodedBytes": 83290}]
+
+
+@pytest.mark.parametrize(("name", "probe", "frames", "condition"), [
+    ("bytes differ", click_probe(impl=side([fetch(3.0, decoded=83000)])), FRAMES, "byte-equality"),
+    ("rect moved", click_probe(impl=side([fetch(3.0)], [settled(rect={"x": 320, "y": 140, "w": 800, "h": 600})])), FRAMES,
+     "settled-open-state"),
+    ("latency gap is jitter", click_probe(ref=side([fetch(80.0)]), impl=side([fetch(3.0)])), FRAMES, "fetch-timing"),
+    ("clone never fetched the asset", click_probe(impl=side([])), FRAMES, "fetch-pairing"),
+    ("clone fetched a different asset", click_probe(impl=side([fetch(3.0, name="http://x/other.webp")])), FRAMES,
+     "fetch-pairing"),
+    ("failing frames outlast the fetch", click_probe(), {"count": 40, "spanMs": 900.0}, "failing-frame-window"),
+    ("click not dispatched on the clone", click_probe(impl=side(clicked=False)), FRAMES, "probe"),
+    ("fetch list truncated", click_probe(ref=side(fetchesTruncated=True)), FRAMES, "probe"),
+])
+def test_each_failed_receipt_condition_is_named(name: str, probe: dict[str, Any], frames: dict[str, Any] | None,
+                                                condition: str) -> None:
+    verdict = cl.network_probe_verdict(probe, frames)
+
+    assert verdict["explained"] is False and verdict["failedCondition"] == condition, name
+    assert cl.network_latency_receipt(probe, frames) is None  # the verdict never loosens the receipt
+
+
+def test_a_holding_probe_is_explained() -> None:
+    assert cl.network_probe_verdict(click_probe(), FRAMES) == {
+        "explained": True, "fetches": [{"asset": "certificate-full.webp", "refMs": 539.0, "implMs": 3.0, "decodedBytes": 83590}],
+        "failingFrames": FRAMES}
+
+
+def test_the_run4_arc_gap_is_recorded_but_does_not_become_a_limit() -> None:
+    frames = motion_receipts.click_failing_frames("no rows", ARC_WRAPPER)
+    arc = motion_receipts.click_arc_failure(ARC_WRAPPER)
+
+    assert frames is None
+    assert arc == {"refFrames": 79, "implFrames": 31, "refcalFrames": 31, "deltaFrames": 48, "tolFrames": 28, "deltaMs": 800.0}
+    verdict = cl.network_probe_verdict(run4_probe(), frames, arc)
+    assert verdict["arcVsFetch"] == {"arcDeltaMs": 800.0, "slowestRefFetchMs": 521.7, "fetchPlusSlackMs": 771.7}
+    # the same gap as failing-frame rows is still outside the fetch window: no threshold moved
+    assert cl.NETWORK_FRAME_SLACK_MS == 250 and cl.NETWORK_MIN_DELTA_MS == 100
+    assert cl.network_latency_receipt(run4_probe(), {"count": 48, "spanMs": 800.0}) is None
+
+
+def test_click_cli_records_why_a_row_has_no_receipt_and_the_coverage_repeats_it(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    ref_dir = motion_ref(tmp_path, splash=False, spec=[{"id": "awards-cert", "trigger": "click", "selector": "#a"}])
+    target = ref_dir / "transitions" / "click-state" / "awards-cert"
+    target.mkdir(parents=True)
+    (target / "result.txt").write_text("Verdict: FAIL\nTotal frames: 300\nPass: 237\nFail: 1\n")  # no failing frame rows
+    (target / "network-probe.json").write_text(json.dumps(run4_probe()))
+    result = ref_dir / "transitions" / "click-state-result.txt"
+    result.write_text(ARC_WRAPPER)
+
+    code = motion_receipts.main(["click", str(target), str(target / "network-probe.json"), str(result), "awards-cert", "single"])
+
+    assert code == 0 and not (target / motion_receipts.RECEIPT_NAME).exists()
+    assert "failure not explained; network-probe: failing-frame-window" in capsys.readouterr().out
+    stored = json.loads((target / motion_receipts.VERDICT_NAME).read_text())
+    assert stored["failedCondition"] == "failing-frame-window" and stored["arcFailure"]["deltaFrames"] == 48
+    problem = motion_receipts.motion_coverage(ref_dir)["unresolved"][0]
+    assert problem.startswith("motion click awards-cert: divergence without a validated receipt (network-probe: failing-frame-window")
+    assert "delta 800.0 ms" in problem
+    (target / "result.txt").write_text("edited after the verdict\n")  # a verdict bound to other bytes is ignored
+    assert motion_receipts.read_probe_verdict(target) is None
+    assert motion_receipts.motion_coverage(ref_dir)["unresolved"] == [
+        "motion click awards-cert: divergence without a validated receipt"]
+
+
+# --- order of evaluation: the final tier is derived from the motion artifacts as they are now ---------
+
+SPLASH_CLEAN = "## Splash / intro (splash)\n\n✅ Splash / intro clean\n\n# video-motion-compare: COMPLETE\n"
+
+
+def final_ref(tmp_path: Path, *, fast_pass: bool = True) -> tuple[Path, Path, dict[str, Any]]:
+    """A ref dir with an applicable splash check, a clone directory, and a Fast QA report recorded against it."""
+    ref_dir = motion_ref(tmp_path)
+    impl = tmp_path / "impl"
+    (impl / "src").mkdir(parents=True)
+    (impl / "src" / "App.tsx").write_text("export const App = () => null;\n")
+    rows = report({"1440": width([limited_row()], docHeightRef=3000.0, docHeightImpl=3000.0)},
+                  implementationInputs={"root": str(impl), "files": {}})
+    return ref_dir, impl, rows if fast_pass else {**rows, "health": {"pass": False, "checks": []}}
+
+
+def write_motion(ref_dir: Path, text: str, *, age_s: float = 0.0) -> Path:
+    path = ref_dir / "transitions" / "video-motion-result.txt"
+    path.write_text(text)
+    when = path.stat().st_mtime - age_s
+    os.utime(path, (when, when))
+    return path
+
+
+def test_the_final_tier_follows_the_motion_files_as_they_are_now_not_the_stored_block(tmp_path: Path) -> None:
+    ref_dir, _impl, rows = final_ref(tmp_path)
+    write_motion(ref_dir, SPLASH_CLEAN)
+    rows["completion"] = motion_receipts.final_completion(rows, ref_dir)  # what QA stored when motion was clean
+    assert rows["completion"]["tier"] == cl.TIER_LIMITS
+
+    write_motion(ref_dir, SPLASH_DIVERGED)  # the motion check ran again afterwards and failed
+
+    assert rows["completion"]["tier"] == cl.TIER_LIMITS  # the stored label is stale
+    current = motion_receipts.final_completion(rows, ref_dir)
+    assert current["tier"] == cl.TIER_INCOMPLETE and current["motionFamilies"]["splash"]["status"] == "fail"
+    assert any("splash" in reason for reason in current["incompleteReasons"])
+
+
+def test_a_motion_file_older_than_the_implementation_cannot_keep_a_better_tier(tmp_path: Path) -> None:
+    ref_dir, impl, rows = final_ref(tmp_path)
+    write_motion(ref_dir, SPLASH_CLEAN, age_s=3600)
+    assert motion_receipts.final_completion(rows, ref_dir)["tier"] == cl.TIER_INCOMPLETE  # impl is newer than the result
+
+    now = (impl / "src" / "App.tsx").stat().st_mtime
+    write_motion(ref_dir, SPLASH_CLEAN)
+    os.utime(impl / "src" / "App.tsx", (now - 7200, now - 7200))
+    assert motion_receipts.final_completion(rows, ref_dir)["tier"] == cl.TIER_LIMITS  # same text, written after the clone
+
+    stale = write_motion(ref_dir, SPLASH_CLEAN)
+    os.utime(stale, (now - 10800, now - 10800))
+    current = motion_receipts.final_completion(rows, ref_dir)
+    assert current["tier"] == cl.TIER_INCOMPLETE
+    assert current["motionFamilies"]["splash"]["status"] == "stale"
+    assert "motion splash: result file is older than the implementation it covers" in current["incompleteReasons"]
+    assert current["checkerLimits"] == [] or all(not str(x["row"]).startswith("motion:") for x in current["checkerLimits"])
+
+
+def test_an_incomplete_fast_qa_stays_incomplete_whatever_the_old_motion_files_say(tmp_path: Path) -> None:
+    ref_dir, _impl, rows = final_ref(tmp_path, fast_pass=False)
+    write_motion(ref_dir, SPLASH_CLEAN)
+
+    assert motion_receipts.final_completion(rows, ref_dir)["tier"] == cl.TIER_INCOMPLETE
+
+
+def test_completion_command_rewrites_the_stored_block_after_the_motion_checks(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from ui_clone.fast import completion
+
+    ref_dir, _impl, rows = final_ref(tmp_path)
+    write_motion(ref_dir, SPLASH_CLEAN)
+    rows.update(verdict="PASS_WITH_CHECKER_LIMITS", noiseBound={"rows": 1, "onlyNoiseBound": True},
+                scope={"mode": "final", "acceptanceEligible": True})
+    qa.refresh_completion(rows, ref_dir)  # QA time: motion clean
+    assert rows["completion"]["tier"] == cl.TIER_LIMITS and rows["verdict"] == cl.TIER_LIMITS
+    stored = ref_dir / "fast-qa.json"
+    stored.write_text(json.dumps(rows))
+    (ref_dir / "fast-qa.md").write_text(qa.build_markdown(rows))
+    before = stored.stat().st_mtime_ns
+
+    write_motion(ref_dir, SPLASH_DIVERGED)
+    code = completion.main(["demo", "--ref-root", str(ref_dir.parent)])
+
+    out = capsys.readouterr().out
+    assert code == 1 and out.count("completion:") == 1 and "completion: INCOMPLETE" in out
+    final = json.loads(stored.read_text())
+    assert final["completion"]["tier"] == cl.TIER_INCOMPLETE and final["verdict"] == "NOISE-BOUND"
+    assert final["scope"]["completionTier"] == cl.TIER_INCOMPLETE
+    assert "completion: INCOMPLETE" in (ref_dir / "fast-qa.md").read_text()
+    assert stored.stat().st_mtime_ns == before  # the refresh cannot hide a later source edit from the staleness checks
+    write_motion(ref_dir, SPLASH_CLEAN)
+    assert completion.main(["demo", "--ref-root", str(ref_dir.parent)]) == 1
+    assert "completion: PASS_WITH_CHECKER_LIMITS" in capsys.readouterr().out
+
+
+def test_repair_plan_tier_is_derived_from_the_current_motion_files(tmp_path: Path) -> None:
+    ref_dir, _impl, rows = final_ref(tmp_path)
+    write_motion(ref_dir, SPLASH_CLEAN, age_s=3600)  # older than the clone
+    (ref_dir / "fast-qa.json").write_text(json.dumps(rows))
+
+    plan = repair_plan.build_repair_plan("https://r.test/", "http://i.test/", "demo", "s", ref_root=ref_dir.parent)
+
+    assert plan["completion"]["tier"] == cl.TIER_INCOMPLETE
+    assert plan["completion"]["motionFamilies"]["splash"]["status"] == "stale"
+    assert any(issue["kind"] == "splash-stale" for issue in plan["issues"])
