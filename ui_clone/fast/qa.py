@@ -49,7 +49,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from ui_clone import canvas_motion
-from ui_clone.fast import scroll_driver, stochastic
+from ui_clone.fast import checker_limits, scroll_driver, stochastic
 from ui_clone.fast.recon import validate_component
 from ui_clone.impl_inputs import snapshot_impl_inputs
 from ui_clone.metrics import multiscale_ssim
@@ -2025,6 +2025,13 @@ def apply_independent_calibration_samples(
         reload_masked.save(cal_path)
         paths.append(cal_path)
         item: dict[str, Any] = {"diffFraction": round(cal_diff, 4), "ssim": round(multiscale_ssim(ref_path, cal_path), 4)}
+        impl_path = Path(str(row.get("implPath")))
+        if impl_path.is_file():
+            with Image.open(impl_path) as impl_masked:
+                impl_arr = np.asarray(impl_masked.convert("RGB"), dtype=np.float32) / 255.0
+            if impl_arr.shape == reload_arr.shape:
+                item["cloneDiff"] = round(pixel_diff_fraction(impl_arr, reload_arr), 4)
+                item["cloneSsim"] = round(multiscale_ssim(impl_path, cal_path), 4)
         if impl_delta is not None:
             reload_delta = None
             try:
@@ -2065,6 +2072,11 @@ def apply_independent_calibration_samples(
             and impl_delta <= geometry["reloadDelta"] + NOISE_BOUND_GEOMETRY_MARGIN_PX
         )
     noise_bound = measurable and informative and within_diff and within_ssim and geometry_ok
+    outlier = checker_limits.baseline_outlier_receipt(
+        [{"cloneDiff": i.get("cloneDiff"), "cloneSsim": i.get("cloneSsim"),
+          "baselineDiff": i["diffFraction"], "baselineSsim": i["ssim"]} for i in items],
+        requested=asked, slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
+    ) if impl_delta is None else None
     row["independentCalibration"] = {
         "source": "independentReload",
         "diffFraction": worst_diff,
@@ -2077,7 +2089,16 @@ def apply_independent_calibration_samples(
         "samples": {"count": count, "requested": asked, "shortfall": asked - count, "items": items},
         **({"geometry": geometry} if geometry is not None else {}),
     }
-    if noise_bound:
+    if outlier is not None:
+        # The clone matches every independent reload; only the first capture disagrees.
+        row["status"] = "noise-bound"
+        row["checkerLimit"] = {"reason": checker_limits.REASON_BASELINE_OUTLIER, "receipt": outlier}
+        row["noiseBoundReason"] = (
+            f"first reference capture (diff={impl_diff:.4f} ssim={impl_ssim:.4f} against the clone) differs from all "
+            f"{count} independent reload(s) of the reference, while the clone matches every reload within "
+            f"{slice_threshold}/{ssim_threshold}; the reference baseline is the outlier, the checker is the limit"
+        )
+    elif noise_bound:
         row["status"] = "noise-bound"
         row["noiseBoundReason"] = (
             f"clone differs from reference (diff={impl_diff:.4f} ssim={impl_ssim:.4f}) no more than "
@@ -2738,11 +2759,45 @@ def opaque_frame_summary(recon: dict[str, Any] | None) -> dict[str, Any]:
     return {"pass": passed, "status": "resolved" if passed else "incomplete", "frames": results}
 
 
+def apply_completion_scope(report: dict[str, Any]) -> None:
+    """Record the tier in ``scope`` and veto acceptance for unexplained noise-bound or stochastic rows.
+
+    Only a receipted PASS_WITH_CHECKER_LIMITS keeps a final sweep eligible past
+    such rows; the tier is a label for eligibility, never a pass.
+    """
+    scope = report["scope"]
+    scope["completionTier"] = report["completion"]["tier"]
+    limited = report["completion"]["tier"] == checker_limits.TIER_LIMITS
+    if report["noiseBound"]["rows"]:
+        scope["acceptanceEligible"] = scope["acceptanceEligible"] and limited
+        scope["noiseBoundRows"] = report["noiseBound"]["rows"]
+    if report["stochastic"]["widths"]:
+        # Envelope verdicts are aggregate range evidence: never acceptance.
+        scope["acceptanceEligible"] = scope["acceptanceEligible"] and limited
+        scope["stochasticWidths"] = report["stochastic"]["widths"]
+
+
+def completion_lines(completion: Any) -> list[str]:
+    """Markdown for the completion tier; a limited tier always lists what it did not measure."""
+    if not isinstance(completion, dict) or not completion.get("tier"):
+        return []
+    tier = completion["tier"]
+    lines = [f"completion: {tier}" + (" (not a complete pass)" if tier == checker_limits.TIER_LIMITS else "")]
+    for limit in completion.get("checkerLimits") or []:
+        lines.append(f"  - checker limit {limit.get('row')}: {limit.get('reason')}")
+    if tier == checker_limits.TIER_LIMITS:
+        lines.extend(f"  - not measured: {item}" for item in completion.get("notMeasured") or [])
+    elif tier == checker_limits.TIER_INCOMPLETE:
+        lines.extend(f"  - incomplete: {item}" for item in (completion.get("incompleteReasons") or [])[:8])
+    return lines
+
+
 def build_markdown(report: dict[str, Any]) -> str:
     lines = [f"# fast QA — {report.get('component')}", ""]
     lines.append(f"ref: {report.get('refUrl')}")
     lines.append(f"impl: {report.get('implUrl')}")
     lines.append(f"overall: {report.get('verdict') or ('PASS' if report.get('pass') else 'FAIL')}")
+    lines.extend(completion_lines(report.get("completion")))
     noise = report.get("noiseBound") or {}
     if noise.get("rows"):
         lines.append(
@@ -2846,6 +2901,7 @@ def build_markdown(report: dict[str, Any]) -> str:
                     "UNMEASURABLE — no overlapping slice" if section.get("coverage") == "none"
                     else "UNMEASURABLE — partial section coverage" if section.get("coverage") == "partial"
                     else "UNMEASURABLE — reference unstable" if section.get("status") == "unmeasurable"
+                    else "NOISE-BOUND (not a pass)" if section.get("status") == "noise-bound"
                     else "FAIL"
                 )
                 lines.append(
@@ -2969,6 +3025,7 @@ def build_report(
         and (health is None or bool(health.get("pass"))) and opaque_frames["pass"]
     report: dict[str, Any] = {
         "verdict": "PASS" if overall_pass else "NOISE-BOUND" if only_noise else "FAIL",
+        "completion": {},
         "noiseBound": {"rows": noise_rows, "widths": sorted(noise_widths), "onlyNoiseBound": only_noise},
         "stochastic": stochastic_summary(width_reports),
         "component": component,
@@ -2981,6 +3038,9 @@ def build_report(
         "pass": overall_pass,
     }
     report["worstSlices"] = worst_slices(width_reports)
+    report["completion"] = checker_limits.completion_tier(report)
+    if report["completion"]["tier"] == checker_limits.TIER_LIMITS:
+        report["verdict"] = checker_limits.TIER_LIMITS  # pass stays False: nothing here is a complete pass
     return report
 
 
@@ -3337,14 +3397,7 @@ def run_qa(
             "bandWidths": list(band_widths or []),
             "artifactRoot": str(artifact_root),
         }
-        if report["noiseBound"]["rows"]:
-            # Noise-bound rows are checker-limited: they never support acceptance.
-            report["scope"]["acceptanceEligible"] = False
-            report["scope"]["noiseBoundRows"] = report["noiseBound"]["rows"]
-        if report["stochastic"]["widths"]:
-            # Envelope verdicts are aggregate range evidence: never acceptance.
-            report["scope"]["acceptanceEligible"] = False
-            report["scope"]["stochasticWidths"] = report["stochastic"]["widths"]
+        apply_completion_scope(report)
         if crash_error:
             report["scope"]["error"] = crash_error[0]
         report_json = json.dumps(report, indent=2) + "\n"
@@ -3503,10 +3556,11 @@ def run_qa(
     if report["noiseBound"]["rows"]:
         print(
             f"qa: {report['verdict']}: {report['noiseBound']['rows']} slice row(s) are noise-bound "
-            f"(widths {report['noiseBound']['widths']}); indistinguishable from reference reload noise, "
-            "not a pass, not acceptance-eligible",
+            f"(widths {report['noiseBound']['widths']}); checker-limited, not frame-verified, "
+            "not a pass" + ("" if report["scope"]["acceptanceEligible"] else ", not acceptance-eligible"),
             file=sys.stderr,
         )
+    print(f"qa: completion {report['completion']['tier']}", file=sys.stderr)
 
     if report["stochastic"]["widths"]:
         print(

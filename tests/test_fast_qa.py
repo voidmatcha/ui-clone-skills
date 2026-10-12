@@ -828,6 +828,7 @@ def test_targeted_qa_writes_iteration_report_without_overwriting_final(
         "requestedWidths": [390],
         "executedWidths": [390],
         "bandWidths": [],
+        "completionTier": "PASS",
     }
     assert "does not certify full motion" in (out / "fast-qa-iteration.md").read_text()
 

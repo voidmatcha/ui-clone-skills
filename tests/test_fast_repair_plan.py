@@ -269,6 +269,13 @@ def test_plan_is_complete_when_recorded_checks_have_no_failures(tmp_path: Path) 
         "component": "demo",
         "queueEmpty": True,
         "needsFullVerification": True,
+        "completion": {
+            "tier": "PASS",
+            "basis": plan["completion"]["basis"],
+            "checkerLimits": [],
+            "notMeasured": [],
+            "unresolvedCount": 0,
+        },
         "issueCount": 0,
         "issues": [],
         "nextCommand": None,

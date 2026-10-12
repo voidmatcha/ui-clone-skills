@@ -39,6 +39,12 @@ Main widths check typography/images; 1440 adds keyframes, reveals, and hover.
 After QA, read `<ref-root>/<component>/fast-qa.md` (`tmp/ref` by default),
 then failing JSON rows. Exit 0 requires all rows to pass.
 
+`completion.tier` is `PASS`, `PASS_WITH_CHECKER_LIMITS`, or `INCOMPLETE`. The
+limit tier needs zero failing rows, a receipt per non-passing row
+(`reference-baseline-outlier`, `load-latency-driven`), and every applicable check
+run. It is never complete and exits 1: report its `notMeasured`. Failing,
+unexplained `UNMEASURABLE`, or unrun rows stay `INCOMPLETE`.
+
 Reconcile every `opaqueFrameInspections` row with `ROUTING.md`, even without GPU.
 Unknown/malformed rows are `INCOMPLETE`; auxiliary frames need
 `classificationEvidence`, content frames also need `evidenceStatus: verified`
@@ -46,7 +52,7 @@ and `verificationEvidence` for layout/assets, motion, interactions, and renderer
 A parent canvas cannot certify embedded content. Older manifests use
 `surface-map.json`; unknown never means no frames.
 
-Default `--jobs 2` isolates browser pairs; use `--jobs 1` under pressure.
+Default `--jobs 2` isolates browser pairs; `--jobs 1` under pressure.
 Run applicable video/click/hover recorders sequentially with Fast QA.
 `--widths <w>` writes iteration-only `fast-qa-iteration.md`; omit it for final six-width QA.
 

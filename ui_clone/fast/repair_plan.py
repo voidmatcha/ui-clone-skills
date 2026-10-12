@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ui_clone.fast import checker_limits
 from ui_clone.fast.qa import (
     failed_reference_calibration,
     is_geometry_noise_candidate,
@@ -273,6 +274,12 @@ def _failed_fast_qa(
                     "rerunCommand": rerun,
                 }
             )
+            rows_limits = [checker_limits.slice_limit(row) for row in noise_slices]
+            if all(rows_limits):
+                limit_issues[-1]["checkerLimits"] = [
+                    {**limit, "row": f"slice@{width}:{row.get('offset')}"}
+                    for limit, row in zip(rows_limits, noise_slices, strict=True) if limit
+                ]
         if consistent:
             limit_issues.append(
                 {
@@ -446,6 +453,7 @@ def _failed_supplemental_motion(
     impl_url: str,
     session: str,
     ref_dir: Path,
+    impl_lifecycle: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Read final wrapper verdicts, not provisional frame rows or archived attempts."""
     try:
@@ -493,6 +501,10 @@ def _failed_supplemental_motion(
             target_dir = ref_dir / "transitions" / "video-motion" / mode
         if not unmeasurable:
             issue["diffPath"] = str(target_dir / "diff-frames")
+            if not hover and target == "Splash / intro":
+                limit = checker_limits.splash_load_latency_limit(ref_dir, impl_lifecycle, target_dir, text)
+                if limit:
+                    issue["checkerLimits"] = [{**limit, "row": "splash"}]
         issues.append(issue)
     if hover:
         for selector in dict.fromkeys(match.group("selector") for match in _HOVER_DECLARED_GAP_RE.finditer(text)):
@@ -641,9 +653,12 @@ def build_repair_plan(
     *,
     ref_root: Path,
     impl_root: Path | None = None,
+    impl_recon_dir: Path | None = None,
 ) -> dict[str, Any]:
     validate_component(component)
     ref_dir = ref_root / component
+    recon_dir = impl_recon_dir or ref_root.parent / "impl-recon" / f"{component}-impl"
+    impl_lifecycle = recon_dir / "load-lifecycle-summary.json"
     qa_path = ref_dir / "fast-qa.json"
     qa = _load_json(qa_path)
     issues: list[dict[str, Any]] = []
@@ -722,19 +737,34 @@ def build_repair_plan(
                 impl_url=impl_url,
                 session=session,
                 ref_dir=ref_dir,
+                impl_lifecycle=impl_lifecycle,
             )
         )
+    repairable = [issue for issue in issues if not issue.get("checkerLimits")]
+    limits = [limit for issue in issues for limit in issue.get("checkerLimits", [])]
+    tier = (
+        checker_limits.TIER_INCOMPLETE if repairable
+        else checker_limits.TIER_LIMITS if limits
+        else checker_limits.TIER_PASS
+    )
     return {
         "schemaVersion": 2,
         "component": component,
-        "queueEmpty": not issues,
+        "queueEmpty": not repairable,
         "needsFullVerification": True,
+        "completion": {
+            "tier": tier,
+            "basis": "fast-qa.json and transitions/*-result.txt present in this ref dir; a check with no result file is not evaluated here",
+            "checkerLimits": limits,
+            "notMeasured": sorted({checker_limits.NOT_MEASURED[limit["reason"]] for limit in limits}),
+            "unresolvedCount": len(repairable),
+        },
         "issueCount": len(issues),
         "issues": issues,
         "nextCommand": next(
             (
                 str(issue.get("diagnosisCommand") or issue.get("rerunCommand"))
-                for issue in issues
+                for issue in repairable
                 if issue.get("diagnosisCommand") or issue.get("rerunCommand")
             ),
             None,
@@ -750,6 +780,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("session")
     parser.add_argument("--ref-root", default="tmp/ref")
     parser.add_argument("--impl-root", default=None)
+    parser.add_argument("--impl-recon-dir", default=None,
+                        help="clone recon output with load-lifecycle-summary.json (default: <ref-root>/../impl-recon/<component>-impl)")
     return parser
 
 
@@ -764,6 +796,7 @@ def main(argv: list[str] | None = None) -> int:
             args.session,
             ref_root=ref_root,
             impl_root=Path(args.impl_root) if args.impl_root else None,
+            impl_recon_dir=Path(args.impl_recon_dir) if args.impl_recon_dir else None,
         )
     except ValueError as exc:
         print(f"repair-plan: {exc}", file=sys.stderr)

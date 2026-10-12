@@ -552,3 +552,72 @@ def test_guard_reports_budget_exhaustion_as_unmeasurable(
     qa.write_text(json.dumps(report))
     monkeypatch.setattr(inputs, "SNAPSHOT_TIMEOUT_SECONDS", 0.0)
     assert "unmeasurable" in (_qa_problem(ref, tmp_path) or "")
+
+
+# ── PASS_WITH_CHECKER_LIMITS ───────────────────────────────────────────────
+
+
+def _limit_qa(ref: Path, *, extra_check: bool = False, tamper: bool = False, stored_tier: str = "PASS_WITH_CHECKER_LIMITS") -> None:
+    samples = [
+        {"cloneDiff": 0.0, "cloneSsim": 1.0, "baselineDiff": 0.0586, "baselineSsim": 0.8824} for _ in range(3)
+    ]
+    if tamper:
+        samples[1]["cloneDiff"] = 0.2
+    row = {
+        "offset": 6300, "pass": False, "status": "noise-bound",
+        "checkerLimit": {"reason": "reference-baseline-outlier", "receipt": {
+            "requested": 3, "sliceThreshold": 0.03, "ssimThreshold": 0.9, "samples": samples}},
+    }
+    checks = [{"name": "reveal-trigger", "pass": False, "status": "unmeasurable"}] if extra_check else []
+    (ref / "fast-qa.json").write_text(json.dumps({
+        "pass": False, "completion": {"tier": stored_tier}, "health": {"pass": True, "checks": []},
+        "opaqueFrames": {"pass": True}, "gpu": [],
+        "widths": {"1440": {"width": 1440, "pass": False, "heightPass": True, "checks": checks,
+                            "sections": [], "slices": [row]}},
+        "scope": {"mode": "final", "acceptanceEligible": True},
+    }))
+
+
+def test_stop_allows_a_receipted_checker_limit_tier(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _limit_qa(ref)
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert not _blocked(r.stdout), r.stdout[:400]
+
+
+def test_stop_blocks_a_limit_tier_beside_an_unexplained_unmeasurable_row(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _limit_qa(ref, extra_check=True)
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(r.stdout), r.stdout[:400]
+    assert "reveal-trigger" in r.stdout and "tier=INCOMPLETE" in r.stdout
+
+
+def test_stop_blocks_a_limit_tier_whose_receipt_no_longer_holds(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _limit_qa(ref, tamper=True)
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(r.stdout), r.stdout[:400]
+
+
+def test_stop_blocks_when_the_stored_tier_label_is_missing(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _limit_qa(ref, stored_tier="INCOMPLETE")
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(r.stdout), r.stdout[:400]
+
+
+def test_stop_blocks_a_limit_tier_that_is_not_final_scope(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _limit_qa(ref)
+    report = json.loads((ref / "fast-qa.json").read_text())
+    report["scope"] = {"mode": "iteration", "acceptanceEligible": False}
+    (ref / "fast-qa.json").write_text(json.dumps(report))
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(r.stdout), r.stdout[:400]
+    assert "iteration-only" in r.stdout

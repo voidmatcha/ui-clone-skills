@@ -48,14 +48,44 @@ worst sample does (diff within 0.005, SSIM within 0.01) the row is `noise-bound`
 not pass, not fail. Every sample must be measurable; a failed capture is skipped
 and recorded in `independentCalibration.samples` (count, requested, shortfall,
 per-sample diff/ssim/geometry), and no sample means no grade. The report carries
-`independentReloads`, `verdict: NOISE-BOUND`, `noiseBound`, `acceptanceEligible: false`,
-a repair-plan issue, a stderr line, and exit 1. Reference-variant sites and
+`independentReloads`, `verdict: NOISE-BOUND`, `noiseBound`, `acceptanceEligible: false`
+(unless the tier below applies), a repair-plan issue, a stderr line, and exit 1. Reference-variant sites and
 worse-than-noise rows keep FAIL. A bounds-only `paired visible image state differs`
 row (same assets, kind, opacity, near-equal transform) is also eligible: the
 reload's image state is captured and the row is `noise-bound` only if the pixel
 criteria hold, the largest reload geometry delta is at least 2 px and the clone's
 delta is within it plus 2 px (`independentCalibration.geometry`). Ambiguous
 pairing keeps FAIL. Repair plans list checker limits last, aimed at a non-noise row.
+
+### Completion tiers
+
+`fast-qa.json#completion` and `repair-plan.json#completion` label a run:
+`PASS` (everything measured passes), `PASS_WITH_CHECKER_LIMITS`, or `INCOMPLETE`
+(everything else: any failing row, any `UNMEASURABLE` row without a limit
+reason, a health, GPU, or opaque-frame problem). `PASS_WITH_CHECKER_LIMITS`
+requires zero failing rows, every non-passing row carrying a receipt below, and
+all applicable checks run. It is never a complete pass: `pass` stays false, exit
+is 1, and `completion.notMeasured` states what was not verified. Only this tier
+keeps `acceptanceEligible` true past noise-bound or stochastic rows, and
+`default_done` re-derives it from the stored rows, so an edited label or receipt
+blocks. Reasons:
+
+- `reference-baseline-outlier`: with every requested reload captured (at least
+  2), the clone is within both slice thresholds of each reload and the first
+  reference capture is outside at least one threshold of each reload
+  (`checkerLimit.receipt.samples`: clone and baseline diff/SSIM per reload).
+- `load-latency-driven` (repair plan, splash only): the clone and reference list
+  the same overlays in order, the splash overlay and load event end 500 ms or
+  more apart in the same direction, the failing aligned frames end 30 or more
+  frames before the arc, span no longer than the slower overlay lived, and stay
+  at or above SSIM 0.5. The progress phase itself stays unmeasured. The clone's
+  `load-lifecycle-summary.json` comes from `--impl-recon-dir` (default
+  `<ref-root>/../impl-recon/<component>-impl`).
+
+Generic `noise-bound` rows, stochastic widths, hover or click divergences, and a
+`reveal-trigger` that is `UNMEASURABLE` carry no limit reason and stay
+`INCOMPLETE`. Click rows that wait on a lazily fetched asset have no reason yet:
+no checker records that fetch's timing.
 
 `runtime-image-validity` is reference-relative: a clone-broken visible image whose
 normalized asset name (query, fragment, `url()` stripped; or a clone name that

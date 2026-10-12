@@ -21,6 +21,11 @@ Two call sites:
     and `command`/`env` wrappers (handled by `_is_declaration_command`'s
     `CMD_WRAPPED_POSITION_PREFIX`).
 
+A report that did not fully pass is accepted only at tier PASS_WITH_CHECKER_LIMITS
+(`ui_clone.fast.checker_limits.completion_tier`): zero failing rows, every
+non-passing row carrying a receipt the hook re-validates. Any unexplained
+unmeasurable row, health, GPU, or opaque-frame problem still blocks.
+
 Escape hatch: `UI_RE_SKIP_DEFAULT_DONE=1` disables both call sites.
 
 Usage: python -m ui_clone.hooks.default_done
@@ -35,6 +40,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ui_clone.fast.checker_limits import TIER_LIMITS, completion_tier
 from ui_clone.hooks._default import (
     CMD_WRAPPED_POSITION_PREFIX,
     _flag_value,
@@ -183,10 +189,15 @@ def _qa_problem(ref_dir: Path, project_root: Path) -> str | None:
             f"--ref-root {ref_dir.parent} --impl-root impl"
         )
     if report.get("pass") is not True:
-        return (
-            f"'{component}': fast QA did not pass (pass={report.get('pass')!r}) at {qa_path}. "
-            f"Fix the reported diffs, then re-run fast qa."
-        )
+        # PASS_WITH_CHECKER_LIMITS is re-derived from the stored rows, never read from the stored label.
+        derived = completion_tier(report)
+        stored = report.get("completion")
+        if not (derived["tier"] == TIER_LIMITS and isinstance(stored, dict) and stored.get("tier") == TIER_LIMITS):
+            reasons = "; ".join(derived["incompleteReasons"][:3])
+            return (
+                f"'{component}': fast QA did not pass (pass={report.get('pass')!r}, tier={derived['tier']}) at "
+                f"{qa_path}" + (f": {reasons}" if reasons else "") + ". Fix the reported diffs, then re-run fast qa."
+            )
     scope = report.get("scope")
     if not isinstance(scope, dict) or scope.get("acceptanceEligible") is not True:
         return (
