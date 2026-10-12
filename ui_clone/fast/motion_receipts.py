@@ -1,0 +1,404 @@
+"""Motion-check results, checker-limit receipts, and motion coverage for the completion tier.
+
+The motion wrappers (``video-motion-compare.sh``, ``click-state-compare.sh``)
+write ``transitions/*-result.txt``. A failing splash or click row may carry a
+receipt next to its recording (``checker-limit.json``) that this module writes
+from the recording's own artifacts and later re-validates; ``motion_coverage``
+reads the result files and receipts and says, per applicable motion family,
+whether it passed, failed with or without a validated receipt, or did not run.
+
+Stdlib only: the completion hook imports this module on every Stop.
+
+CLI (called by the wrappers):
+    python -m ui_clone.fast.motion_receipts splash <ref-dir> <splash-dir> <wrapper-log> [<impl-lifecycle-summary>]
+    python -m ui_clone.fast.motion_receipts click <target-dir> <probe.json> <click-state-result.txt> <target-id> <viewport-label>
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+from ui_clone.fast import checker_limits as cl
+
+RECEIPT_NAME = "checker-limit.json"
+
+CLICK_RESULT_RE = re.compile(
+    r"^(?P<icon>❌|⚠️)\s+(?P<target>.+?)\s+(?P<status>divergence|UNMEASURABLE)"
+    r"\s+\[(?P<viewport>single|[0-9]+x[0-9]+)\]",
+    re.MULTILINE,
+)
+CLICK_SETUP_RE = re.compile(
+    r"^⚠️\s+(?:UNMEASURABLE:|requested click target ids were not found:).*$",
+    re.MULTILINE,
+)
+TRAJECTORY_FAIL_RE = re.compile(r"^\|\s*([0-9]+)%\s*\|.*?❌", re.MULTILINE)
+VIDEO_RESULT_RE = re.compile(
+    r"^❌\s+(?P<target>Splash / intro|Scroll-driven motion)\s+"
+    r"(?P<status>divergence|UNMEASURABLE|produced no measurement rows|did not converge)\b",
+    re.MULTILINE,
+)
+HOVER_RESULT_RE = re.compile(
+    r"^(?:❌|⚠️)\s+(?P<target>.+?)\s+"
+    r"(?P<status>divergence(?:-after-retry|-after-clean-reference-self)?|"
+    r"unmeasurable(?:-after-retry)?)\s+\[(?P<viewport>single|[0-9]+x[0-9]+)\]",
+    re.MULTILINE,
+)
+HOVER_DECLARED_GAP_RE = re.compile(
+    r"^INCOMPLETE: declared hover selector has no measured run, known-skip, or fallback verdict: (?P<selector>.+)$",
+    re.MULTILINE,
+)
+MOTION_SETUP_RE = re.compile(
+    r"^(?:❌|⚠️)\s+(?:UNMEASURABLE:|motion evidence is|hover expected|"
+    r"fallback probe returned status|fallback session cleanup failed|presence-probe session cleanup failed)"
+    r".*$|^INCOMPLETE: (?:declared hover coverage snapshot is unavailable|"
+    r"no selected hover target was measured and fallback verified none;.*)$",
+    re.MULTILINE,
+)
+_VIDEO_SENTINEL = "# video-motion-compare: COMPLETE"
+_FPS_RE = re.compile(r"FPS:\s*(\d+)")
+
+
+def safe_name(target_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]", "_", target_id)
+
+
+def _read_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _sha256(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def default_impl_lifecycle(ref_dir: Path) -> Path:
+    """Where fast recon of the clone writes its lifecycle summary (``<ref-root>/../impl-recon/<component>-impl``)."""
+    return ref_dir.parent.parent / "impl-recon" / f"{ref_dir.name}-impl" / "load-lifecycle-summary.json"
+
+
+def mode_section(text: str, heading: str) -> str:
+    """The wrapper text of one ``## <heading>`` block, up to the next ``## ``/``### `` heading."""
+    match = re.search(rf"^## {re.escape(heading)}.*?$", text, re.MULTILINE)
+    if not match:
+        return ""
+    rest = text[match.end():]
+    end = re.search(r"^#{2,3} ", rest, re.MULTILINE)
+    return rest[: end.start()] if end else rest
+
+
+def click_section(text: str, target_id: str, viewport: str = "single") -> str:
+    """The wrapper text of one click target-run (matched by its ``id:`` header and viewport label)."""
+    for match in re.finditer(r"^## .*\[(?P<vp>[^\]]+)\] — id: (?P<id>.+)$", text, re.MULTILINE):
+        if match.group("id").strip() == target_id and match.group("vp") == viewport:
+            rest = text[match.end():]
+            end = re.search(r"^#{2,3} ", rest, re.MULTILINE)
+            return rest[: end.start()] if end else rest
+    return ""
+
+
+# --- receipt writers -----------------------------------------------------------
+
+
+def _write_receipt(directory: Path, limit: dict[str, Any] | None, bound: Path, extra: dict[str, Any]) -> Path | None:
+    path = directory / RECEIPT_NAME
+    path.unlink(missing_ok=True)  # a rerun must never inherit the previous run's receipt
+    sha = _sha256(bound)
+    if limit is None or sha is None:
+        return None
+    path.write_text(json.dumps({**limit, **extra, "boundFile": bound.name, "boundSha256": sha}, indent=2) + "\n",
+                    encoding="utf-8")
+    return path
+
+
+def write_splash_receipt(
+    ref_dir: Path, splash_dir: Path, wrapper_text: str, impl_lifecycle: Path | None = None,
+) -> Path | None:
+    """Write ``checker-limit.json`` next to the splash recording when load latency explains its failure."""
+    impl_lifecycle = impl_lifecycle or default_impl_lifecycle(ref_dir)
+    limit = cl.splash_load_latency_limit(ref_dir, impl_lifecycle, splash_dir, wrapper_text)
+    return _write_receipt(splash_dir, limit, splash_dir / "result.txt", {"row": "splash"})
+
+
+def click_failing_frames(result_text: str, wrapper_text: str) -> dict[str, Any] | None:
+    fails = [int(m.group(1)) for m in cl._FAIL_ROW_RE.finditer(result_text)]
+    fps = _FPS_RE.search(wrapper_text) or _FPS_RE.search(result_text)
+    if not fails or not fps or int(fps.group(1)) <= 0:
+        return None
+    span = (max(fails) - min(fails) + 1) * 1000.0 / int(fps.group(1))
+    return {"count": len(fails), "spanMs": round(span, 1)}
+
+
+def write_click_receipt(target_dir: Path, probe: Any, wrapper_text: str) -> Path | None:
+    """Write ``checker-limit.json`` next to a failing click recording when the first-fetch probe explains it."""
+    result_text = _read_text(target_dir / "result.txt") or ""
+    limit = None
+    frames = click_failing_frames(result_text, wrapper_text)
+    receipt = cl.network_latency_receipt(probe, frames)
+    if receipt is not None:
+        limit = {"reason": cl.REASON_NETWORK_LATENCY, "receipt": receipt}
+    return _write_receipt(target_dir, limit, target_dir / "result.txt", {"row": "click"})
+
+
+def read_receipt(directory: Path, reason: str) -> dict[str, Any] | None:
+    """Validated limit stored next to a recording, or None when absent, edited, stale, or of another reason."""
+    try:
+        stored = json.loads((directory / RECEIPT_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(stored, dict) or stored.get("reason") != reason or not cl.validate_limit(stored):
+        return None
+    bound = stored.get("boundFile")
+    if bound != "result.txt" or _sha256(directory / bound) != stored.get("boundSha256"):
+        return None
+    return {"reason": reason, "receipt": stored["receipt"]}
+
+
+# --- coverage --------------------------------------------------------------------
+
+FAMILIES = ("splash", "scroll", "click", "hover")
+
+
+def _json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def applicable_families(ref_dir: Path) -> dict[str, str]:
+    """Motion families the recorded evidence says apply, each with its basis. Evidence only; a family with
+    a result file is evaluated whether or not this lists it."""
+    found: dict[str, str] = {}
+    motion = _json(ref_dir / "motion.json")
+    if isinstance(motion, dict):
+        lifecycle = motion.get("loadLifecycle")
+        if isinstance(lifecycle, dict) and lifecycle.get("hasTransientOverlay") is True:
+            found["splash"] = "motion.json loadLifecycle.hasTransientOverlay"
+        if any(isinstance(motion.get(key), list) and motion[key] for key in ("scrollTrigger", "scrollTimelines")) \
+                or motion.get("lenis"):
+            found["scroll"] = "motion.json scroll-driven signals"
+    spec = _json(ref_dir / "transition-spec.json")
+    transitions = spec.get("transitions") if isinstance(spec, dict) else None
+    for item in transitions if isinstance(transitions, list) else []:
+        trigger = item.get("trigger") if isinstance(item, dict) else None
+        if isinstance(trigger, str):
+            for family in ("click", "hover"):
+                if re.match(rf"^{family}($|[- :])", trigger):
+                    found.setdefault(family, "transition-spec.json declares a trigger")
+    manifest = _json(ref_dir / "states" / "click" / "manifest.json")
+    entries = manifest.get("entries") if isinstance(manifest, dict) else None
+    if isinstance(entries, list) and any(
+        isinstance(e, dict) and e.get("navigationOnly") is not True and (e.get("changedCount") or 0) > 0
+        for e in entries
+    ):
+        found.setdefault("click", "states/click/manifest.json observed a same-page mutation")
+    return found
+
+
+def _family(status: str, detail: str = "", **extra: Any) -> dict[str, Any]:
+    return {"status": status, "detail": detail, **extra}
+
+
+def _splash_status(ref_dir: Path, text: str) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+    section = mode_section(text, "Splash / intro")
+    if not section:
+        return _family("not-run", "no Splash / intro section in video-motion-result.txt"), [], \
+            ["motion splash: no Splash / intro section in video-motion-result.txt"]
+    match = VIDEO_RESULT_RE.search(section)
+    if not match:
+        if "✅ Splash / intro clean" in section:
+            return _family("pass"), [], []
+        return _family("incomplete", "no verdict line"), [], ["motion splash: no verdict line in the splash section"]
+    if match.group("status") != "divergence":
+        return _family("unmeasurable", match.group("status")), [], [f"motion splash: {match.group('status')}"]
+    limit = read_receipt(ref_dir / "transitions" / "video-motion" / "splash", cl.REASON_LOAD_LATENCY)
+    if limit is None:
+        return _family("fail", "divergence without a validated receipt"), [], ["motion splash: divergence without a validated receipt"]
+    return _family("limit", cl.REASON_LOAD_LATENCY), [{"row": "motion:splash", **limit}], []
+
+
+_SCROLL_PASS_MARKERS = (
+    "✅ Scroll-driven motion clean",
+    "✅ structural motion trajectory passed",
+    "✅ target-local scroll state-machine trajectory passed",
+)
+
+
+def _scroll_status(ref_dir: Path, text: str) -> tuple[dict[str, Any], list[str]]:
+    """Scroll verdict from the mode's own lines; the wrapper's closing summary counts other modes too."""
+    section = mode_section(text, "Scroll-driven motion")
+    lines = section.splitlines()
+    structural_closeout = not section and "✅ structural motion trajectory passed" in text
+    if not section and not structural_closeout:
+        return _family("not-run", "no Scroll-driven motion section in video-motion-result.txt"), \
+            ["motion scroll: no Scroll-driven motion section in video-motion-result.txt"]
+    problems: list[str] = []
+    if any(line.startswith("❌ Scroll-driven motion") for line in lines):
+        problems.append("motion scroll: failing or unmeasurable scroll row")
+    elif not structural_closeout and not any(line.startswith(marker) for line in lines for marker in _SCROLL_PASS_MARKERS):
+        problems.append("motion scroll: no verdict line in the scroll section")
+    if any(line.startswith("❌ trajectory pre-filter") for line in mode_section(
+            text, "pre-filter: settled-position trajectory probe").splitlines()):
+        problems.append("motion scroll: trajectory pre-filter failed or was unmeasurable")
+    trajectory = _read_text(ref_dir / "transitions" / "trajectory-result.txt") or ""
+    if TRAJECTORY_FAIL_RE.search(trajectory):
+        problems.append("motion scroll: trajectory sample exceeded the AE ceiling")
+    if problems:
+        return _family("fail", "; ".join(problems)), problems
+    return _family("pass"), []
+
+
+def _video_motion(ref_dir: Path, applicable: dict[str, str]) -> dict[str, tuple[dict[str, Any], list[dict[str, Any]], list[str]]]:
+    path = ref_dir / "transitions" / "video-motion-result.txt"
+    text = _read_text(path)
+    out: dict[str, tuple[dict[str, Any], list[dict[str, Any]], list[str]]] = {}
+    wanted = [f for f in ("splash", "scroll") if f in applicable or (text and mode_section(
+        text, "Splash / intro" if f == "splash" else "Scroll-driven motion"))]
+    for family in wanted:
+        if text is None:
+            out[family] = (_family("not-run", "video-motion-result.txt is missing"), [], [f"motion {family}: video-motion-compare has not run"])
+            continue
+        if _VIDEO_SENTINEL not in text.splitlines():
+            out[family] = (_family("incomplete", "completion sentinel is missing"), [],
+                           [f"motion {family}: video-motion-result.txt has no completion sentinel"])
+            continue
+        if family == "splash":
+            out[family] = _splash_status(ref_dir, text)
+        else:
+            status, problems = _scroll_status(ref_dir, text)
+            out[family] = (status, [], problems)
+    return out
+
+
+def _click_status(ref_dir: Path, applicable: dict[str, str]) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]] | None:
+    path = ref_dir / "transitions" / "click-state-result.txt"
+    text = _read_text(path)
+    if text is None:
+        if "click" in applicable:
+            return _family("not-run", "click-state-result.txt is missing"), [], ["motion click: click-state-compare has not run"]
+        return None
+    problems: list[str] = []
+    limits: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for match in CLICK_RESULT_RE.finditer(text):
+        target, status, viewport = match.group("target"), match.group("status"), match.group("viewport")
+        if (target, status, viewport) in seen:
+            continue
+        seen.add((target, status, viewport))
+        if status == "divergence":
+            directory = ref_dir / "transitions" / "click-state"
+            if viewport != "single":
+                directory /= viewport
+            limit = read_receipt(directory / safe_name(target), cl.REASON_NETWORK_LATENCY)
+            if limit is not None:
+                limits.append({"row": f"motion:click:{target}", **limit})
+                continue
+            problems.append(f"motion click {target}: divergence without a validated receipt")
+        else:
+            problems.append(f"motion click {target}: UNMEASURABLE")
+    problems += [f"motion click: {line.strip()[:120]}" for line in dict.fromkeys(CLICK_SETUP_RE.findall(text))]
+    lines = [line for line in text.splitlines() if line.startswith(("✅ all ", "❌ ", "✅ no click-*"))]
+    if not lines:
+        return _family("incomplete", "no final verdict line (the run did not finish)"), limits, \
+            problems + ["motion click: click-state-result.txt has no final verdict line (the run did not finish)"]
+    if "discovery incomplete=1" in lines[-1]:
+        problems.append("motion click: click discovery was incomplete")
+    if problems:
+        return _family("fail", "; ".join(problems[:3]), covered=len(limits)), limits, problems
+    return _family("limit" if limits else "pass", cl.REASON_NETWORK_LATENCY if limits else ""), limits, []
+
+
+def _hover_status(ref_dir: Path, applicable: dict[str, str]) -> tuple[dict[str, Any], list[str]] | None:
+    text = _read_text(ref_dir / "transitions" / "hover-state-result.txt")
+    if text is None:
+        if "hover" in applicable:
+            return _family("not-run", "hover-state-result.txt is missing"), ["motion hover: hover-state-compare has not run"]
+        return None
+    problems = [f"motion hover {m.group('target')}: {m.group('status')}" for m in HOVER_RESULT_RE.finditer(text)]
+    problems += [f"motion hover {m.group('selector')}: declared selector has no verdict" for m in HOVER_DECLARED_GAP_RE.finditer(text)]
+    problems += [f"motion hover: {line.strip()[:120]}" for line in dict.fromkeys(MOTION_SETUP_RE.findall(text))]
+    problems = list(dict.fromkeys(problems))
+    if problems:
+        return _family("fail", "; ".join(problems[:3])), problems
+    return _family("pass"), []
+
+
+def motion_coverage(ref_dir: Path) -> dict[str, Any]:
+    """What the motion checks say about ``ref_dir`` right now.
+
+    ``unresolved``: applicable or evaluated motion checks that did not run, did
+    not finish, were unmeasurable, or failed without a validated receipt.
+    ``limits``: failing rows covered by a validated receipt. ``evaluated``:
+    families with a result file or an applicability basis. No motion evidence
+    at all means ``evaluated`` is empty and the tier is Fast QA only.
+    """
+    applicable = applicable_families(ref_dir)
+    families: dict[str, dict[str, Any]] = {}
+    limits: list[dict[str, Any]] = []
+    unresolved: list[str] = []
+    for family, (status, found, problems) in _video_motion(ref_dir, applicable).items():
+        families[family] = status
+        limits += found
+        unresolved += problems
+    click = _click_status(ref_dir, applicable)
+    if click:
+        families["click"] = click[0]
+        limits += click[1]
+        unresolved += click[2]
+    hover = _hover_status(ref_dir, applicable)
+    if hover:
+        families["hover"] = hover[0]
+        unresolved += hover[1]
+    result_files = {"splash": "video-motion-result.txt", "scroll": "video-motion-result.txt",
+                    "click": "click-state-result.txt", "hover": "hover-state-result.txt"}
+    for family in FAMILIES:
+        if family in families:
+            families[family]["applicable"] = family in applicable
+            families[family]["resultFile"] = f"transitions/{result_files[family]}"
+    unresolved = list(dict.fromkeys(unresolved))
+    return {"families": families, "limits": limits, "unresolved": unresolved,
+            "evaluated": sorted(families), "text": coverage_text(families)}
+
+
+def coverage_text(families: dict[str, dict[str, Any]]) -> str:
+    if not families:
+        return "Fast QA only; no applicable motion check was evaluated"
+    parts = [f"{name} {families[name]['status']}" for name in FAMILIES if name in families]
+    return "Fast QA plus motion checks (" + ", ".join(parts) + ")"
+
+
+# --- CLI ---------------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    try:
+        if args[:1] == ["splash"] and len(args) in (4, 5):
+            ref_dir, splash_dir = Path(args[1]), Path(args[2])
+            wrapper = _read_text(Path(args[3])) or ""
+            written = write_splash_receipt(ref_dir, splash_dir, mode_section(wrapper, "Splash / intro") or wrapper,
+                                           Path(args[4]) if len(args) == 5 else None)
+        elif args[:1] == ["click"] and len(args) == 6:
+            wrapper = _read_text(Path(args[3])) or ""
+            written = write_click_receipt(Path(args[1]), _json(Path(args[2])), click_section(wrapper, args[4], args[5]))
+        else:
+            print(__doc__, file=sys.stderr)
+            return 2
+    except OSError as exc:
+        print(f"motion_receipts: {exc}", file=sys.stderr)
+        return 2
+    print(f"checker-limit receipt: {written}" if written else "checker-limit receipt: none (failure not explained)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

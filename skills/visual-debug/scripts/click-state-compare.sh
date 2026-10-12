@@ -398,6 +398,17 @@ for VP in "${VP_LIST[@]}"; do
     PYTHONPATH="$(cd "$(dirname "$0")/../../.." && pwd)${PYTHONPATH:+:$PYTHONPATH}" \
       python3 -m ui_clone.interaction_frame_retention "$TARGET_DIR" \
       --jitter "${UI_CLONE_VMC_JITTER_FRAMES:-1}" >> "$RESULT" 2>&1
+    rm -f "$TARGET_DIR/checker-limit.json" "$TARGET_DIR/network-probe.json"
+    if [ "$COMPARE_STATUS" -eq 1 ]; then
+      # A diverging click may be a lazily fetched asset arriving over the network on one side only.
+      # Record both sides' first-fetch timing, bytes and settled open state; the receipt is written only
+      # when all hold, and is never a pass.
+      PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.click_probe \
+        "$ORIG_URL" "$IMPL_URL" "$SELECTOR" "$SESSION-cp${VP_SESSION_SUFFIX}-$RUN_COUNT" \
+        "$TARGET_DIR/network-probe.json" >> "$RESULT" 2>&1 \
+        && PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.motion_receipts click \
+          "$TARGET_DIR" "$TARGET_DIR/network-probe.json" "$RESULT" "$TARGET_ID" "$VP_LABEL" >> "$RESULT" 2>&1 || true
+    fi
     echo >> "$RESULT"
   done < "$TARGETS_FILE"
 done

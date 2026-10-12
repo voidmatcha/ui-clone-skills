@@ -41,8 +41,9 @@ then failing JSON rows. Exit 0 requires all rows to pass.
 
 `completion.tier` is `PASS`, `PASS_WITH_CHECKER_LIMITS`, or `INCOMPLETE`. The
 limit tier needs zero failing rows, a receipt per non-passing row
-(`reference-baseline-outlier`, `load-latency-driven`), and every applicable check
-run. It is never complete and exits 1: report its `notMeasured`. Failing,
+(`reference-baseline-outlier`; motion wrappers write `load-latency-driven`,
+`network-latency-driven`), and every applicable Fast QA and motion check run.
+Report its `coverageText` and `notMeasured`; never complete, exits 1. Failing,
 unexplained `UNMEASURABLE`, or unrun rows stay `INCOMPLETE`.
 
 Reconcile every `opaqueFrameInspections` row with `ROUTING.md`, even without GPU.
@@ -53,12 +54,12 @@ A parent canvas cannot certify embedded content. Older manifests use
 `surface-map.json`; unknown never means no frames.
 
 Default `--jobs 2` isolates browser pairs; `--jobs 1` under pressure.
-Run applicable video/click/hover recorders sequentially with Fast QA.
+Run applicable video/click/hover recorders sequentially.
 `--widths <w>` writes iteration-only `fast-qa-iteration.md`; omit it for final six-width QA.
 
 ## 2. Motion QA
 
-Select `skills/visual-debug/scripts/` checks by reference behavior.
+Select `skills/visual-debug/scripts/` checks by behavior.
 Record `APPLICABLE` with results, evidenced `NOT_APPLICABLE`, or `UNMEASURABLE`
 in `ROUTING.md`. If absence, media phase, or raw IO/WAAPI signals are ambiguous,
 read [media-phase.md](media-phase.md) before skipping or attributing checks.
@@ -82,7 +83,7 @@ settled-position pre-filter inapplicable. Name the sampled state for each pass.
 
 When `transition-spec.json` declares observed controls, use
 `MAX_CLICK_TARGETS=0` or `MAX_HOVER_TARGETS=0` for the corresponding check:
-declarations still run without speculative discovery.
+declarations still run without discovery.
 
 A failed or missing hover-discovery artifact is `UNMEASURABLE`, not proof of no hover. Scroll mode
 compares settled positions and pin/sticky intervals; splash uses timed video.

@@ -22,9 +22,13 @@ Two call sites:
     `CMD_WRAPPED_POSITION_PREFIX`).
 
 A report that did not fully pass is accepted only at tier PASS_WITH_CHECKER_LIMITS
-(`ui_clone.fast.checker_limits.completion_tier`): zero failing rows, every
-non-passing row carrying a receipt the hook re-validates. Any unexplained
-unmeasurable row, health, GPU, or opaque-frame problem still blocks.
+(`ui_clone.fast.checker_limits.completion_tier` combined with
+`ui_clone.fast.motion_receipts.motion_coverage`): zero failing rows, every
+non-passing row carrying a receipt the hook re-validates, and every applicable
+motion check run with its failing rows covered by a validated receipt. Any
+unexplained unmeasurable row, health, GPU, opaque-frame problem, or failed or
+unrun applicable motion check still blocks. Both outcomes name what the tier
+covered (Fast QA only, or Fast QA plus motion checks).
 
 Escape hatch: `UI_RE_SKIP_DEFAULT_DONE=1` disables both call sites.
 
@@ -40,7 +44,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ui_clone.fast.checker_limits import TIER_LIMITS, completion_tier
+from ui_clone.fast.checker_limits import TIER_LIMITS, completion_tier, with_motion
+from ui_clone.fast.motion_receipts import motion_coverage
 from ui_clone.hooks._default import (
     CMD_WRAPPED_POSITION_PREFIX,
     _flag_value,
@@ -171,6 +176,24 @@ def _newest_impl_mtime(impl_root: Path) -> float | None:
     return newest
 
 
+def _stale_motion_results(ref_dir: Path, project_root: Path, report: dict[str, Any], families: dict[str, Any]) -> str:
+    """Motion result files last written before the newest implementation file, as a comma list ('' when fresh)."""
+    inputs = report.get("implementationInputs")
+    root = inputs.get("root") if isinstance(inputs, dict) else None
+    impl_root = Path(root) if isinstance(root, str) else _resolve_impl_root(ref_dir, project_root)
+    newest = _newest_impl_mtime(impl_root) if impl_root.is_dir() else None
+    if newest is None:
+        return ""
+    stale = []
+    for name in sorted({str(f.get("resultFile")) for f in families.values() if isinstance(f, dict) and f.get("resultFile")}):
+        try:
+            if (ref_dir / name).stat().st_mtime < newest:
+                stale.append(name)
+        except OSError:
+            stale.append(name)
+    return ", ".join(stale)
+
+
 def _qa_problem(ref_dir: Path, project_root: Path) -> str | None:
     """Blocking reason for `ref_dir`'s fast QA, or None when it is clean."""
     component = ref_dir.name
@@ -190,13 +213,23 @@ def _qa_problem(ref_dir: Path, project_root: Path) -> str | None:
         )
     if report.get("pass") is not True:
         # PASS_WITH_CHECKER_LIMITS is re-derived from the stored rows, never read from the stored label.
-        derived = completion_tier(report)
+        derived = with_motion(completion_tier(report), motion_coverage(ref_dir))
         stored = report.get("completion")
-        if not (derived["tier"] == TIER_LIMITS and isinstance(stored, dict) and stored.get("tier") == TIER_LIMITS):
+        stored_fast = (stored.get("fastQaTier") or stored.get("tier")) if isinstance(stored, dict) else None
+        if derived["tier"] == TIER_LIMITS and stored_fast == TIER_LIMITS:
+            stale = _stale_motion_results(ref_dir, project_root, report, derived["motionFamilies"])
+            if stale:
+                return (
+                    f"'{component}': motion results are older than the implementation they cover ({stale}). "
+                    "Re-run the applicable motion checks, then fast qa."
+                )
+        else:
             reasons = "; ".join(derived["incompleteReasons"][:3])
             return (
-                f"'{component}': fast QA did not pass (pass={report.get('pass')!r}, tier={derived['tier']}) at "
-                f"{qa_path}" + (f": {reasons}" if reasons else "") + ". Fix the reported diffs, then re-run fast qa."
+                f"'{component}': fast QA did not pass (pass={report.get('pass')!r}, tier={derived['tier']}, "
+                f"covers: {derived['coverageText']}) at {qa_path}"
+                + (f": {reasons}" if reasons else "")
+                + ". Fix the reported diffs, then re-run fast qa and the applicable motion checks."
             )
     scope = report.get("scope")
     if not isinstance(scope, dict) or scope.get("acceptanceEligible") is not True:
@@ -242,6 +275,19 @@ def _qa_problem(ref_dir: Path, project_root: Path) -> str | None:
                 f"--impl-root {impl_root}"
             )
     return None
+
+
+def _tier_notice(ref_dir: Path) -> str | None:
+    """One line saying which tier a clean ref was accepted at and what that tier covered."""
+    report = load_json_safe(ref_dir / "fast-qa.json")
+    if not isinstance(report, dict):
+        return None
+    derived = with_motion(completion_tier(report), motion_coverage(ref_dir))
+    tier = derived["tier"]
+    if tier == TIER_LIMITS:
+        measured = "; ".join(f"not measured: {item}" for item in derived["notMeasured"])
+        return f"'{ref_dir.name}': PASS_WITH_CHECKER_LIMITS (not a complete pass; covers: {derived['coverageText']}; {measured})"
+    return f"'{ref_dir.name}': {tier} (covers: {derived['coverageText']})"
 
 
 def _touched_default_mode_refs(project_root: Path, session_id: str) -> list[Path]:
@@ -326,6 +372,9 @@ def main() -> None:
     session_id = session_id_from_payload(data)
     reason = _block_reason(project_root, session_id)
     if reason is None:
+        notices = [n for ref in _touched_default_mode_refs(project_root, session_id) if (n := _tier_notice(ref))]
+        if notices:
+            print(json.dumps({"systemMessage": "default-done accepted: " + " | ".join(notices)}, ensure_ascii=False))
         sys.exit(0)
     print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
 

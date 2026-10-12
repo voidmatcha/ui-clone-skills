@@ -43,7 +43,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ui_clone.fast.checker_limits import TIER_LIMITS, completion_tier
+from ui_clone.fast.checker_limits import TIER_LIMITS, completion_tier, with_motion
+from ui_clone.fast.motion_receipts import motion_coverage
 
 CONFIRMED = "CONFIRMED"
 OBSERVED = "OBSERVED"
@@ -603,9 +604,10 @@ def _verification_section(ref_dir: Path) -> list[str]:
             and scope.get("mode") == "final"
             and scope.get("acceptanceEligible") is True
         )
-        completion = completion_tier(fast_qa)
+        completion = with_motion(completion_tier(fast_qa), motion_coverage(ref_dir))
         if acceptance_eligible and fast_qa.get("pass") is not True and completion["tier"] == TIER_LIMITS:
             lines.append("- Final Fast QA: PASS_WITH_CHECKER_LIMITS, not a complete pass (fast-qa.json)")
+            lines.append(f"- Tier covers: {completion['coverageText']}")
             lines.extend(f"- Not measured: {item}" for item in completion["notMeasured"])
         elif acceptance_eligible:
             status = "PASS" if fast_qa.get("pass") is True else "FAIL"

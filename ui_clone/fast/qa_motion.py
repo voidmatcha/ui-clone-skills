@@ -647,6 +647,21 @@ def _reveal_trigger_pass(
     }
 
 
+def unresolved_summary(unresolved: list[dict[str, Any]]) -> dict[str, Any]:
+    """Per-reason counts of unresolved reveal candidates, plus how many are single-character texts.
+
+    Diagnosis only: it does not turn an unresolved reason into a checker limit.
+    """
+    counts: dict[str, int] = {}
+    for entry in unresolved:
+        reason = str(entry.get("reason") or "unspecified")
+        counts[reason] = counts.get(reason, 0) + 1
+    return {
+        "reasonCounts": dict(sorted(counts.items(), key=lambda item: (-item[1], item[0]))),
+        "singleCharacterTexts": sum(1 for e in unresolved if len(normalize_text(e.get("text")) or "") == 1),
+    }
+
+
 def _annotate_reveal_text_variance(
     unresolved: list[dict[str, Any]], ref_session: str, qa: Any
 ) -> list[dict[str, Any]]:
@@ -719,6 +734,7 @@ def _run_reveal_trigger(
             "checked": first["checked"],
             "failures": [],
             "unresolved": first["unresolved"],
+            **unresolved_summary(first["unresolved"]),
         }
     if first["note"] is not None:
         return {"name": "reveal-trigger", "pass": True, "detail": first["note"]}
@@ -787,6 +803,7 @@ def _run_reveal_trigger(
             "failures": confirmed,
             "observedFailures": first["failures"],
             "unresolved": unresolved,
+            **unresolved_summary(unresolved),
         }
     ok = not confirmed
     if ok:

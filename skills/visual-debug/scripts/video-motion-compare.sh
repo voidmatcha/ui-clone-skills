@@ -420,6 +420,7 @@ run_mode() {
   local label="$2"
   local mode_dir="$OUT_DIR/$mode"
   mkdir -p "$mode_dir"
+  rm -f "$mode_dir/checker-limit.json"  # a receipt belongs to the run that wrote it
   RUN_COUNT=$((RUN_COUNT + 1))
   {
     echo "## $label ($mode)"
@@ -496,6 +497,12 @@ PY
   else
     echo "❌ $label divergence — inspect $mode_dir/diff-frames/" >> "$RESULT"
     FAIL_COUNT=$((FAIL_COUNT + 1))
+    if [ "$mode" = "splash" ]; then
+      # Receipt when load latency explains the failure (never a pass); the clone's lifecycle
+      # summary comes from UI_CLONE_IMPL_LIFECYCLE or <ref-root>/../impl-recon/<component>-impl.
+      PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.motion_receipts splash \
+        "$REF_DIR" "$mode_dir" "$mode_log" ${UI_CLONE_IMPL_LIFECYCLE:+"$UI_CLONE_IMPL_LIFECYCLE"} >> "$RESULT" 2>&1 || true
+    fi
   fi
   rm -f "$mode_log"
   echo >> "$RESULT"

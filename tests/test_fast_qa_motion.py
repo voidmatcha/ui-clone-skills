@@ -779,3 +779,47 @@ def test_initial_non_revealing_pair_remains_inapplicable(monkeypatch: Any) -> No
     row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), MagicMock())
     assert row["pass"] is True
     assert row["checked"] == 0
+
+
+def test_reveal_unresolved_receipt_counts_each_reason_and_single_character_texts(monkeypatch: Any) -> None:
+    unresolved = (
+        [{"text": ch, "reason": "no unambiguous semantic/text counterpart"} for ch in "believe"]
+        + [{"text": "Rotating headline", "reason": "text-differs-per-load"}]
+        + [{"text": "x", "reason": "text-differs-per-load"}]
+    )
+    monkeypatch.setattr(
+        qm, "_reveal_trigger_pass",
+        lambda *_: {"checked": 2, "matched": 2, "failures": [], "note": None, "unresolved": list(unresolved)},
+    )
+    monkeypatch.setattr(qm, "_annotate_reveal_text_variance", lambda entries, *_: entries)
+    row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), MagicMock())
+    assert row["status"] == "unmeasurable" and row["pass"] is False  # counting never turns a reason into a limit
+    assert row["reasonCounts"] == {
+        "no unambiguous semantic/text counterpart": 7, "text-differs-per-load": 2}
+    assert row["singleCharacterTexts"] == 8
+
+
+def test_reveal_confirmation_unresolved_also_carries_reason_counts(monkeypatch: Any) -> None:
+    monkeypatch.setattr(qm.time, "sleep", lambda _: None)
+    first: dict[str, Any] = {"checked": 1, "matched": 1, "note": None, "unresolved": [], "outcomes": [],
+             "failures": [{"text": "zinc", "candidateId": "c1", "category": "never-reveals", "reason": "static"}]}
+    second: dict[str, Any] = {"checked": 1, "matched": 1, "note": None, "unresolved": [], "outcomes": [], "failures": []}
+    monkeypatch.setattr(qm, "_reveal_trigger_pass", MagicMock(side_effect=[first, second]))
+    qa = MagicMock()
+    row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), qa)
+    assert row["status"] == "unmeasurable" and row["reasonCounts"] == {
+        "first failing pair absent from confirmation outcomes": 1}
+    assert row["singleCharacterTexts"] == 0
+
+
+def test_tier_message_names_the_dominant_unresolved_reason() -> None:
+    from ui_clone.fast import checker_limits as cl
+
+    check = {"name": "reveal-trigger", "pass": False, "status": "unmeasurable",
+             "reasonCounts": {"no unambiguous semantic/text counterpart": 55}}
+    tier = cl.completion_tier({
+        "pass": False, "health": {"pass": True}, "opaqueFrames": {"pass": True}, "gpu": [],
+        "widths": {"1440": {"width": 1440, "pass": False, "heightPass": True, "checks": [check], "sections": [], "slices": []}},
+    })
+    assert tier["tier"] == cl.TIER_INCOMPLETE
+    assert any("55 x no unambiguous semantic/text counterpart" in reason for reason in tier["incompleteReasons"])

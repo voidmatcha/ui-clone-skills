@@ -49,7 +49,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from ui_clone import canvas_motion
-from ui_clone.fast import checker_limits, scroll_driver, stochastic
+from ui_clone.fast import checker_limits, machine, motion_receipts, scroll_driver, stochastic
 from ui_clone.fast.recon import validate_component
 from ui_clone.impl_inputs import snapshot_impl_inputs
 from ui_clone.metrics import multiscale_ssim
@@ -2767,7 +2767,8 @@ def apply_completion_scope(report: dict[str, Any]) -> None:
     """
     scope = report["scope"]
     scope["completionTier"] = report["completion"]["tier"]
-    limited = report["completion"]["tier"] == checker_limits.TIER_LIMITS
+    # Eligibility is a Fast QA property; motion coverage gates the combined tier (default_done re-derives both).
+    limited = report["completion"].get("fastQaTier", report["completion"]["tier"]) == checker_limits.TIER_LIMITS
     if report["noiseBound"]["rows"]:
         scope["acceptanceEligible"] = scope["acceptanceEligible"] and limited
         scope["noiseBoundRows"] = report["noiseBound"]["rows"]
@@ -2783,6 +2784,8 @@ def completion_lines(completion: Any) -> list[str]:
         return []
     tier = completion["tier"]
     lines = [f"completion: {tier}" + (" (not a complete pass)" if tier == checker_limits.TIER_LIMITS else "")]
+    if completion.get("coverageText"):
+        lines.append(f"  - covers: {completion['coverageText']}")
     for limit in completion.get("checkerLimits") or []:
         lines.append(f"  - checker limit {limit.get('row')}: {limit.get('reason')}")
     if tier == checker_limits.TIER_LIMITS:
@@ -2798,6 +2801,9 @@ def build_markdown(report: dict[str, Any]) -> str:
     lines.append(f"impl: {report.get('implUrl')}")
     lines.append(f"overall: {report.get('verdict') or ('PASS' if report.get('pass') else 'FAIL')}")
     lines.extend(completion_lines(report.get("completion")))
+    machine_line = machine.markdown_line(report.get("machine"))
+    if machine_line:
+        lines.append(machine_line)
     noise = report.get("noiseBound") or {}
     if noise.get("rows"):
         lines.append(
@@ -3004,6 +3010,7 @@ def build_report(
     gpu_results: list[dict[str, Any]],
     health: dict[str, Any] | None = None,
     recon: dict[str, Any] | None = None,
+    ref_dir: Path | None = None,
 ) -> dict[str, Any]:
     opaque_frames = opaque_frame_summary(recon)
     overall_pass = (
@@ -3038,7 +3045,10 @@ def build_report(
         "pass": overall_pass,
     }
     report["worstSlices"] = worst_slices(width_reports)
-    report["completion"] = checker_limits.completion_tier(report)
+    report["completion"] = checker_limits.with_motion(
+        checker_limits.completion_tier(report),
+        motion_receipts.motion_coverage(ref_dir) if ref_dir is not None else None,
+    )
     if report["completion"]["tier"] == checker_limits.TIER_LIMITS:
         report["verdict"] = checker_limits.TIER_LIMITS  # pass stays False: nothing here is a complete pass
     return report
@@ -3353,6 +3363,7 @@ def run_qa(
         except OSError:
             pass
     crash_error: list[str] = []
+    machine_start = machine.snapshot()
     intro_settle_ms = resolve_intro_settle_ms(recon)
     implementation_inputs = snapshot_impl_inputs(impl_root, (out_root,)) if impl_root is not None else None
 
@@ -3383,7 +3394,8 @@ def run_qa(
             })
             health["checks"] = checks
             health["pass"] = health["pass"] and unchanged
-        report = build_report(component, ref_url, impl_url, width_reports, gpu_results, health, recon)
+        report = build_report(component, ref_url, impl_url, width_reports, gpu_results, health, recon, out_root)
+        report["machine"] = machine.summary(machine_start, machine.snapshot())
         if implementation_inputs is not None:
             report["implementationInputs"] = implementation_inputs
         report["domStrategy"] = detect_dom_strategy(impl_root)

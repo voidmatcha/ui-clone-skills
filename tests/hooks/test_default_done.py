@@ -621,3 +621,91 @@ def test_stop_blocks_a_limit_tier_that_is_not_final_scope(tmp_path: Path) -> Non
     r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
     assert _blocked(r.stdout), r.stdout[:400]
     assert "iteration-only" in r.stdout
+
+
+# ── motion coverage of the limit tier ──────────────────────────────────────
+
+
+def _splash_motion(ref: Path, result: str | None) -> None:
+    (ref / "motion.json").write_text(json.dumps({"loadLifecycle": {"hasTransientOverlay": True}}))
+    if result is not None:
+        (ref / "transitions").mkdir(exist_ok=True)
+        (ref / "transitions" / "video-motion-result.txt").write_text(result)
+
+
+SPLASH_CLEAN = "## Splash / intro (splash)\n\n✅ Splash / intro clean\n\n✅ all 1 mode(s) within SSIM threshold\n# video-motion-compare: COMPLETE\n"
+SPLASH_FAILED = ("## Splash / intro (splash)\n\n❌ Splash / intro divergence — inspect x\n\n"
+                 "❌ 1/1 mode(s) diverged\n# video-motion-compare: COMPLETE\n")
+
+
+def test_stop_blocks_a_limit_tier_when_an_applicable_motion_check_never_ran(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _limit_qa(ref)
+    _splash_motion(ref, None)
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(r.stdout), r.stdout[:400]
+    assert "motion splash" in r.stdout and "tier=INCOMPLETE" in r.stdout and "Fast QA plus motion checks" in r.stdout
+
+
+def test_stop_blocks_a_limit_tier_when_a_motion_check_failed_without_a_receipt(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _limit_qa(ref)
+    _splash_motion(ref, SPLASH_FAILED)
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(r.stdout), r.stdout[:400]
+    assert "without a validated receipt" in r.stdout
+
+
+def test_stop_allows_a_limit_tier_with_passing_motion_and_says_what_it_covered(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _limit_qa(ref)
+    _splash_motion(ref, SPLASH_CLEAN)
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert not _blocked(r.stdout), r.stdout[:400]
+    message = json.loads(r.stdout)["systemMessage"]
+    assert "PASS_WITH_CHECKER_LIMITS" in message and "not a complete pass" in message
+    assert "Fast QA plus motion checks (splash pass)" in message and "not measured" in message
+
+
+def test_stop_names_fast_qa_only_coverage_when_no_motion_check_applies(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _limit_qa(ref)
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert not _blocked(r.stdout), r.stdout[:400]
+    assert "covers: Fast QA only" in json.loads(r.stdout)["systemMessage"]
+
+
+def test_stop_allows_a_stored_limit_label_written_before_motion_ran(tmp_path: Path) -> None:
+    # fast-qa.json stores the combined tier at write time (INCOMPLETE while motion was unrun) beside fastQaTier.
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _limit_qa(ref, stored_tier="INCOMPLETE")
+    report = json.loads((ref / "fast-qa.json").read_text())
+    report["completion"]["fastQaTier"] = "PASS_WITH_CHECKER_LIMITS"
+    (ref / "fast-qa.json").write_text(json.dumps(report))
+    _splash_motion(ref, SPLASH_CLEAN)
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert not _blocked(r.stdout), r.stdout[:400]
+
+
+def test_stop_blocks_a_limit_tier_whose_motion_results_predate_the_implementation(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _limit_qa(ref)
+    _splash_motion(ref, SPLASH_CLEAN)
+    result = ref / "transitions" / "video-motion-result.txt"
+    os.utime(result, (time.time() - 3600, time.time() - 3600))
+    impl = _impl_dir(tmp_path)
+    (impl / "Hero.tsx").write_text("export const Hero = () => null;")
+    blocked = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(blocked.stdout), blocked.stdout[:400]
+    assert "motion results are older" in blocked.stdout and "video-motion-result.txt" in blocked.stdout
+    now = time.time() + 5
+    for rerun in (result, ref / "fast-qa.json"):  # both recorders reran after the last edit
+        os.utime(rerun, (now, now))
+    allowed = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert not _blocked(allowed.stdout), allowed.stdout[:400]

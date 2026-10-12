@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ui_clone.fast import checker_limits
+from ui_clone.fast import checker_limits, motion_receipts
 from ui_clone.fast.qa import (
     failed_reference_calibration,
     is_geometry_noise_candidate,
@@ -411,38 +411,13 @@ def _source_range_gap_issue(qa: dict[str, Any], *, component: str, qa_path: Path
     }
 
 
-_CLICK_RESULT_RE = re.compile(
-    r"^(?P<icon>❌|⚠️)\s+(?P<target>.+?)\s+(?P<status>divergence|UNMEASURABLE)"
-    r"\s+\[(?:single|[0-9]+x[0-9]+)\]",
-    re.MULTILINE,
-)
-_CLICK_SETUP_RE = re.compile(
-    r"^⚠️\s+(?:UNMEASURABLE:|requested click target ids were not found:).*$",
-    re.MULTILINE,
-)
-_TRAJECTORY_FAIL_RE = re.compile(r"^\|\s*([0-9]+)%\s*\|.*?❌", re.MULTILINE)
-_VIDEO_RESULT_RE = re.compile(
-    r"^❌\s+(?P<target>Splash / intro|Scroll-driven motion)\s+"
-    r"(?P<status>divergence|UNMEASURABLE|produced no measurement rows|did not converge)\b",
-    re.MULTILINE,
-)
-_HOVER_RESULT_RE = re.compile(
-    r"^(?:❌|⚠️)\s+(?P<target>.+?)\s+"
-    r"(?P<status>divergence(?:-after-retry|-after-clean-reference-self)?|"
-    r"unmeasurable(?:-after-retry)?)\s+\[(?P<viewport>single|[0-9]+x[0-9]+)\]",
-    re.MULTILINE,
-)
-_HOVER_DECLARED_GAP_RE = re.compile(
-    r"^INCOMPLETE: declared hover selector has no measured run, known-skip, or fallback verdict: (?P<selector>.+)$",
-    re.MULTILINE,
-)
-_MOTION_SETUP_RE = re.compile(
-    r"^(?:❌|⚠️)\s+(?:UNMEASURABLE:|motion evidence is|hover expected|"
-    r"fallback probe returned status|fallback session cleanup failed|presence-probe session cleanup failed)"
-    r".*$|^INCOMPLETE: (?:declared hover coverage snapshot is unavailable|"
-    r"no selected hover target was measured and fallback verified none;.*)$",
-    re.MULTILINE,
-)
+_CLICK_RESULT_RE = motion_receipts.CLICK_RESULT_RE
+_CLICK_SETUP_RE = motion_receipts.CLICK_SETUP_RE
+_TRAJECTORY_FAIL_RE = motion_receipts.TRAJECTORY_FAIL_RE
+_VIDEO_RESULT_RE = motion_receipts.VIDEO_RESULT_RE
+_HOVER_RESULT_RE = motion_receipts.HOVER_RESULT_RE
+_HOVER_DECLARED_GAP_RE = motion_receipts.HOVER_DECLARED_GAP_RE
+_MOTION_SETUP_RE = motion_receipts.MOTION_SETUP_RE
 
 
 def _failed_supplemental_motion(
@@ -453,7 +428,6 @@ def _failed_supplemental_motion(
     impl_url: str,
     session: str,
     ref_dir: Path,
-    impl_lifecycle: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Read final wrapper verdicts, not provisional frame rows or archived attempts."""
     try:
@@ -502,7 +476,7 @@ def _failed_supplemental_motion(
         if not unmeasurable:
             issue["diffPath"] = str(target_dir / "diff-frames")
             if not hover and target == "Splash / intro":
-                limit = checker_limits.splash_load_latency_limit(ref_dir, impl_lifecycle, target_dir, text)
+                limit = motion_receipts.read_receipt(target_dir, checker_limits.REASON_LOAD_LATENCY)
                 if limit:
                     issue["checkerLimits"] = [{**limit, "row": "splash"}]
         issues.append(issue)
@@ -573,10 +547,17 @@ def _failed_clicks(
         if key in seen:
             continue
         seen.add(key)
-        safe_name = re.sub(r"[^A-Za-z0-9_-]", "_", target_id)
-        target_dir = ref_dir / "transitions" / "click-state" / safe_name
+        target_dir = ref_dir / "transitions" / "click-state"
+        if match.group("viewport") != "single":
+            target_dir /= match.group("viewport")
+        target_dir /= motion_receipts.safe_name(target_id)
+        limit = (
+            motion_receipts.read_receipt(target_dir, checker_limits.REASON_NETWORK_LATENCY)
+            if status == "divergence" else None
+        )
         issues.append(
             {
+                **({"checkerLimits": [{**limit, "row": f"click:{target_id}"}]} if limit else {}),
                 "kind": "click" if status == "divergence" else "click-unmeasurable",
                 "target": target_id,
                 "detail": (
@@ -645,6 +626,27 @@ def _failed_trajectory(
     return issues
 
 
+def _motion_not_run_issue(
+    family: str, state: dict[str, Any], *, ref_url: str, impl_url: str, session: str, ref_dir: Path,
+) -> dict[str, Any]:
+    """An applicable motion check with no finished result: repairable by running it, never a pass."""
+    script, kind = {
+        "click": ("click-state-compare.sh", "click"),
+        "hover": ("hover-state-compare.sh", "hover"),
+    }.get(family, ("video-motion-compare.sh", "motion"))
+    return {
+        "kind": f"{family}-not-run",
+        "target": family,
+        "measurementStatus": "unmeasurable",
+        "detail": f"applicable {family} motion check {state['status']}: {state.get('detail') or 'no result'}",
+        "evidence": str(ref_dir / "transitions"),
+        "rerunCommand": (
+            f"bash {_q(VISUAL_DEBUG_SCRIPTS / script)} {_q(ref_url)} {_q(impl_url)} "
+            f"{_q(session + '-repair-' + kind)} {_q(ref_dir)}"
+        ),
+    }
+
+
 def build_repair_plan(
     ref_url: str,
     impl_url: str,
@@ -653,12 +655,9 @@ def build_repair_plan(
     *,
     ref_root: Path,
     impl_root: Path | None = None,
-    impl_recon_dir: Path | None = None,
 ) -> dict[str, Any]:
     validate_component(component)
     ref_dir = ref_root / component
-    recon_dir = impl_recon_dir or ref_root.parent / "impl-recon" / f"{component}-impl"
-    impl_lifecycle = recon_dir / "load-lifecycle-summary.json"
     qa_path = ref_dir / "fast-qa.json"
     qa = _load_json(qa_path)
     issues: list[dict[str, Any]] = []
@@ -737,9 +736,17 @@ def build_repair_plan(
                 impl_url=impl_url,
                 session=session,
                 ref_dir=ref_dir,
-                impl_lifecycle=impl_lifecycle,
             )
         )
+    motion = motion_receipts.motion_coverage(ref_dir)
+    for family, state in motion["families"].items():
+        # An unfinished video-motion or hover file already routes through its own parser above.
+        unrouted = state["status"] == "not-run" or (
+            state["status"] == "incomplete" and family == "click" and not any(i["kind"].startswith("click") for i in issues)
+        )
+        if unrouted:
+            issues.append(_motion_not_run_issue(family, state, ref_url=ref_url, impl_url=impl_url, session=session,
+                                                ref_dir=ref_dir))
     repairable = [issue for issue in issues if not issue.get("checkerLimits")]
     limits = [limit for issue in issues for limit in issue.get("checkerLimits", [])]
     tier = (
@@ -754,7 +761,10 @@ def build_repair_plan(
         "needsFullVerification": True,
         "completion": {
             "tier": tier,
-            "basis": "fast-qa.json and transitions/*-result.txt present in this ref dir; a check with no result file is not evaluated here",
+            "basis": "fast-qa.json and transitions/*-result.txt present in this ref dir; a check with no result file and no applicability evidence is not evaluated here",
+            "coverage": checker_limits.COVERAGE_WITH_MOTION if motion["evaluated"] else checker_limits.COVERAGE_FAST_ONLY,
+            "coverageText": motion["text"],
+            "motionFamilies": motion["families"],
             "checkerLimits": limits,
             "notMeasured": sorted({checker_limits.NOT_MEASURED[limit["reason"]] for limit in limits}),
             "unresolvedCount": len(repairable),
@@ -780,8 +790,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("session")
     parser.add_argument("--ref-root", default="tmp/ref")
     parser.add_argument("--impl-root", default=None)
-    parser.add_argument("--impl-recon-dir", default=None,
-                        help="clone recon output with load-lifecycle-summary.json (default: <ref-root>/../impl-recon/<component>-impl)")
     return parser
 
 
@@ -796,7 +804,6 @@ def main(argv: list[str] | None = None) -> int:
             args.session,
             ref_root=ref_root,
             impl_root=Path(args.impl_root) if args.impl_root else None,
-            impl_recon_dir=Path(args.impl_recon_dir) if args.impl_recon_dir else None,
         )
     except ValueError as exc:
         print(f"repair-plan: {exc}", file=sys.stderr)

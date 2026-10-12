@@ -16,7 +16,7 @@ import pytest
 from PIL import Image
 
 from ui_clone.fast import checker_limits as cl
-from ui_clone.fast import qa, repair_plan
+from ui_clone.fast import motion_receipts, qa, repair_plan
 from ui_clone.teardown import _verification_section
 
 
@@ -308,19 +308,23 @@ def test_splash_limit_needs_navigation_alignment_and_lifecycle_evidence(tmp_path
     assert cl.splash_load_latency_limit(ref_dir, impl, splash, wrapper) is None
 
 
-def plan_for(tmp_path: Path, ref_dir: Path, wrapper: str, **kwargs: Any) -> dict[str, Any]:
+def plan_for(tmp_path: Path, ref_dir: Path, wrapper: str, *, receipt_from: Path | None = None) -> dict[str, Any]:
+    """Repair plan for a splash that failed; ``receipt_from`` is the clone lifecycle the wrapper would have used."""
     (ref_dir / "fast-qa.json").write_text(json.dumps({
         "pass": True, "health": {"pass": True, "checks": []}, "widths": {"1440": {"pass": True, "slices": []}},
         "gpu": [],
     }))
     (ref_dir / "transitions" / "video-motion-result.txt").write_text(
         wrapper + "❌ Splash / intro divergence\n# video-motion-compare: COMPLETE\n")
-    return repair_plan.build_repair_plan("https://r.test/", "http://i.test/", "demo", "s", ref_root=tmp_path / "ref", **kwargs)
+    if receipt_from is not None:
+        splash = ref_dir / "transitions" / "video-motion" / "splash"
+        assert motion_receipts.write_splash_receipt(ref_dir, splash, wrapper, receipt_from) is not None
+    return repair_plan.build_repair_plan("https://r.test/", "http://i.test/", "demo", "s", ref_root=tmp_path / "ref")
 
 
 def test_repair_plan_marks_the_splash_as_a_limit_not_a_repair(tmp_path: Path) -> None:
-    ref_dir, _impl, _splash, wrapper = splash_fixture(tmp_path)
-    plan = plan_for(tmp_path, ref_dir, wrapper)
+    ref_dir, impl, _splash, wrapper = splash_fixture(tmp_path)
+    plan = plan_for(tmp_path, ref_dir, wrapper, receipt_from=impl)
     [issue] = plan["issues"]
     assert issue["kind"] == "video-motion" and issue["checkerLimits"][0]["reason"] == cl.REASON_LOAD_LATENCY
     assert plan["queueEmpty"] is True and plan["nextCommand"] is None
@@ -329,20 +333,405 @@ def test_repair_plan_marks_the_splash_as_a_limit_not_a_repair(tmp_path: Path) ->
     assert plan["needsFullVerification"] is True
 
 
-def test_repair_plan_stays_incomplete_without_the_clone_lifecycle(tmp_path: Path) -> None:
-    ref_dir, impl, _splash, wrapper = splash_fixture(tmp_path)
-    impl.unlink()
-    plan = plan_for(tmp_path, ref_dir, wrapper)
+def test_repair_plan_ignores_a_splash_receipt_it_did_not_get_from_the_checker(tmp_path: Path) -> None:
+    ref_dir, _impl, _splash, wrapper = splash_fixture(tmp_path)
+    plan = plan_for(tmp_path, ref_dir, wrapper)  # no receipt written: a live derivation is not consumed
     assert "checkerLimits" not in plan["issues"][0]
     assert plan["queueEmpty"] is False and plan["completion"]["tier"] == cl.TIER_INCOMPLETE
     assert plan["nextCommand"]
 
 
+def test_repair_plan_stays_incomplete_without_the_clone_lifecycle(tmp_path: Path) -> None:
+    ref_dir, impl, splash, wrapper = splash_fixture(tmp_path)
+    impl.unlink()
+    (ref_dir / "transitions" / "video-motion-result.txt").write_text(
+        wrapper + "❌ Splash / intro divergence\n# video-motion-compare: COMPLETE\n")
+    assert motion_receipts.write_splash_receipt(ref_dir, splash, wrapper, impl) is None  # nothing to write
+    assert not (splash / motion_receipts.RECEIPT_NAME).exists()
+
+
 def test_repair_plan_limit_does_not_hide_a_second_unexplained_failure(tmp_path: Path) -> None:
-    ref_dir, _impl, _splash, wrapper = splash_fixture(tmp_path)
+    ref_dir, impl, _splash, wrapper = splash_fixture(tmp_path)
     (ref_dir / "transitions" / "click-state-result.txt").write_text(
         "❌ awards-cert divergence [single]\n")
-    plan = plan_for(tmp_path, ref_dir, wrapper)
+    plan = plan_for(tmp_path, ref_dir, wrapper, receipt_from=impl)
     assert plan["completion"]["tier"] == cl.TIER_INCOMPLETE
     assert plan["completion"]["unresolvedCount"] == 1
     assert plan["queueEmpty"] is False
+
+
+# --- splash receipt: written by the checker, consumed by repair-plan and the hook ---
+
+
+def test_splash_receipt_is_written_next_to_the_result_and_bound_to_it(tmp_path: Path) -> None:
+    ref_dir, impl, splash, wrapper = splash_fixture(tmp_path)
+    path = motion_receipts.write_splash_receipt(ref_dir, splash, wrapper, impl)
+    assert path == splash / motion_receipts.RECEIPT_NAME
+    assert motion_receipts.read_receipt(splash, cl.REASON_LOAD_LATENCY) is not None
+    (splash / "result.txt").write_text((splash / "result.txt").read_text() + "edited\n")
+    assert motion_receipts.read_receipt(splash, cl.REASON_LOAD_LATENCY) is None  # a rerun's result invalidates it
+
+
+def test_splash_receipt_defaults_to_the_recon_dir_beside_the_ref_root(tmp_path: Path) -> None:
+    ref_dir, _impl, splash, wrapper = splash_fixture(tmp_path)
+    assert motion_receipts.default_impl_lifecycle(ref_dir) == tmp_path / "impl-recon" / "demo-impl" / "load-lifecycle-summary.json"
+    assert motion_receipts.write_splash_receipt(ref_dir, splash, wrapper) is not None
+
+
+def test_a_rerun_without_an_explanation_removes_the_previous_receipt(tmp_path: Path) -> None:
+    ref_dir, impl, splash, wrapper = splash_fixture(tmp_path)
+    assert motion_receipts.write_splash_receipt(ref_dir, splash, wrapper, impl) is not None
+    assert motion_receipts.write_splash_receipt(ref_dir, splash, "no alignment line", impl) is None
+    assert not (splash / motion_receipts.RECEIPT_NAME).exists()
+
+
+def test_edited_splash_receipt_numbers_are_rejected(tmp_path: Path) -> None:
+    ref_dir, impl, splash, wrapper = splash_fixture(tmp_path)
+    path = motion_receipts.write_splash_receipt(ref_dir, splash, wrapper, impl)
+    assert path is not None
+    stored = json.loads(path.read_text())
+    edits = [
+        lambda r: r["exitMs"].update(impl=4200),  # latency gap gone
+        lambda r: r.update(settledTailFrames=3),
+        lambda r: r["failingFrames"].update(minSsim=0.1),
+        lambda r: r.update(overlaySequence=[]),
+    ]
+    for mutate in edits:
+        edited = copy.deepcopy(stored)
+        mutate(edited["receipt"])
+        path.write_text(json.dumps(edited))
+        assert motion_receipts.read_receipt(splash, cl.REASON_LOAD_LATENCY) is None
+    path.write_text(json.dumps(stored))
+    assert motion_receipts.read_receipt(splash, cl.REASON_BASELINE_OUTLIER) is None  # another reason's reader
+
+
+def test_a_splash_reason_cannot_label_a_slice_row() -> None:
+    body = {"overlaySequence": ["#a"], "splashOverlay": "#a", "exitMs": {"ref": 4300, "impl": 1800},
+            "loadEventEndMs": {"ref": 2400, "impl": 200}, "settledTailFrames": 60,
+            "failingFrames": {"count": 5, "spanMs": 100, "minSsim": 0.7}}
+    assert cl.splash_receipt_holds(body)
+    row = {"status": "noise-bound", "checkerLimit": {"reason": cl.REASON_LOAD_LATENCY, "receipt": body}}
+    assert cl.slice_limit(row) is None
+
+
+# --- click: network-latency-driven ------------------------------------------------
+
+
+def settled(**over: Any) -> dict[str, Any]:
+    base = {"asset": "certificate-full.webp", "rect": {"x": 320, "y": 100, "w": 800, "h": 600},
+            "transform": "matrix(1, 0, 0, 1, 0, 0)", "opacity": 1, "backdropFilter": "blur(8px)",
+            "backdropColor": "rgba(0, 0, 0, 0.6)", "chain": ["fixed|1|none|blur(8px)|rgba(0, 0, 0, 0.6)"],
+            "scrims": ["fixed|1|none|none|rgba(0, 0, 0, 0.6)"]}
+    return {**base, **over}
+
+
+def fetch(duration: float, *, name: str = "https://cdn.test/img/certificate-full.webp?v=2", decoded: int = 83590,
+          initiator: str = "img") -> dict[str, Any]:
+    return {"name": name, "initiator": initiator, "startMs": 12.0, "durationMs": duration,
+            "encodedBytes": decoded, "decodedBytes": decoded}
+
+
+def side(fetches: list[dict[str, Any]] | None = None, states: list[dict[str, Any]] | None = None,
+         **over: Any) -> dict[str, Any]:
+    return {"clicked": True, "fetches": fetches if fetches is not None else [fetch(539.0)],
+            "settled": states if states is not None else [settled()], **over}
+
+
+def click_probe(ref: dict[str, Any] | None = None, impl: dict[str, Any] | None = None) -> dict[str, Any]:
+    impl_side = impl or side([fetch(3.0, name="http://127.0.0.1:4291/assets/certificate-full.webp")])
+    return {"selector": "#awards-cert-btn", "ref": ref or side(), "impl": impl_side}
+
+
+FRAMES = {"count": 10, "spanMs": 166.7}
+
+
+def test_click_receipt_needs_timing_bytes_and_settled_state_on_both_sides() -> None:
+    receipt_value = cl.network_latency_receipt(click_probe(), FRAMES)
+    assert receipt_value is not None
+    [pair] = receipt_value["pairs"]
+    assert pair["asset"] == "certificate-full.webp"
+    assert pair["ref"]["durationMs"] == 539.0 and pair["impl"]["durationMs"] == 3.0
+    assert cl.validate_limit({"reason": cl.REASON_NETWORK_LATENCY, "receipt": receipt_value}) is True
+
+
+@pytest.mark.parametrize("name,probe,frames", [
+    ("bytes differ", click_probe(impl=side([fetch(3.0, decoded=83000)])), FRAMES),
+    ("bytes unknown (cross-origin zeros)", click_probe(ref=side([fetch(539.0, decoded=0)]),
+                                                        impl=side([fetch(3.0, decoded=0)])), FRAMES),
+    ("rect moved", click_probe(impl=side([fetch(3.0)], [settled(rect={"x": 320, "y": 140, "w": 800, "h": 600})])), FRAMES),
+    ("transform differs", click_probe(impl=side([fetch(3.0)], [settled(transform="matrix(1, 0, 0, 1, 0, 40)")])), FRAMES),
+    ("backdrop differs", click_probe(impl=side([fetch(3.0)], [settled(backdropFilter="none")])), FRAMES),
+    ("opacity differs", click_probe(impl=side([fetch(3.0)], [settled(opacity=0.5)])), FRAMES),
+    ("scrim missing on the clone", click_probe(impl=side([fetch(3.0)], [settled(scrims=[])])), FRAMES),
+    ("styled ancestor differs", click_probe(impl=side([fetch(3.0)], [settled(chain=[])])), FRAMES),
+    ("settled state without ancestor/scrim record", click_probe(impl=side([fetch(3.0)], [{
+        k: v for k, v in settled().items() if k not in ("chain", "scrims")}])), FRAMES),
+    ("no settled state on the clone", click_probe(impl=side([fetch(3.0)], [])), FRAMES),
+    ("latency gap is jitter", click_probe(ref=side([fetch(80.0)]), impl=side([fetch(3.0)])), FRAMES),
+    ("clone never fetched the asset", click_probe(impl=side([])), FRAMES),
+    ("clone fetched a different asset", click_probe(impl=side([fetch(3.0, name="http://x/other.webp")])), FRAMES),
+    ("failing frames outlast the fetch", click_probe(), {"count": 40, "spanMs": 900.0}),
+    ("failing frames unknown", click_probe(), None),
+    ("click not dispatched on the clone", click_probe(impl=side(clicked=False)), FRAMES),
+    ("fetch list truncated", click_probe(ref=side(fetchesTruncated=True)), FRAMES),
+])
+def test_click_receipt_is_refused_unless_every_condition_holds(name: str, probe: dict[str, Any],
+                                                                frames: dict[str, Any] | None) -> None:
+    assert cl.network_latency_receipt(probe, frames) is None, name
+
+
+def test_extra_reference_fetch_without_a_clone_counterpart_is_not_excused() -> None:
+    ref = side([fetch(539.0), fetch(40.0, name="https://cdn.test/extra.webp")], [settled(), settled(asset="extra.webp")])
+    assert cl.network_latency_receipt(click_probe(ref=ref), FRAMES) is None
+
+
+def test_beacons_are_ignored_and_the_clone_may_fetch_extra() -> None:
+    ref = side([fetch(539.0), fetch(30.0, name="https://stats.test/collect", initiator="beacon")])
+    impl = side([fetch(3.0), fetch(2.0, name="http://127.0.0.1/clone-only.css", initiator="css")])
+    assert cl.network_latency_receipt(click_probe(ref=ref, impl=impl), FRAMES) is not None
+
+
+def test_settled_rects_within_one_pixel_are_equal() -> None:
+    near = settled(rect={"x": 320.6, "y": 100.4, "w": 799.5, "h": 600.8})
+    assert cl.network_latency_receipt(click_probe(impl=side([fetch(3.0)], [near])), FRAMES) is not None
+
+
+def test_edited_network_receipt_is_rejected() -> None:
+    good = cl.network_latency_receipt(click_probe(), FRAMES)
+    assert good is not None
+    for mutate in (
+        lambda r: r["pairs"][0]["impl"].update(decodedBytes=1),
+        lambda r: r["pairs"][0]["impl"].update(durationMs=500.0),
+        lambda r: r["pairs"][0]["settled"]["impl"]["rect"].update(x=900),
+        lambda r: r["failingFrames"].update(spanMs=5000.0),
+        lambda r: r.update(pairs=[]),
+    ):
+        edited = copy.deepcopy(good)
+        mutate(edited)
+        assert cl.validate_limit({"reason": cl.REASON_NETWORK_LATENCY, "receipt": edited}) is False
+
+
+def test_click_failing_frames_come_from_the_result_rows_and_wrapper_fps() -> None:
+    rows = "\n".join(f"| f-{n:06d} | 0.64 | ❌ (self-ref=0.97, floor=0.90) |" for n in range(30, 40))
+    assert motion_receipts.click_failing_frames(rows, "Duration: 5s, FPS: 60, SSIM threshold: 0.90") == {
+        "count": 10, "spanMs": 166.7}
+    assert motion_receipts.click_failing_frames(rows, "no fps") is None
+    assert motion_receipts.click_failing_frames("no rows", "FPS: 60") is None
+
+
+def write_click_target(ref_dir: Path, probe: dict[str, Any]) -> Path:
+    target = ref_dir / "transitions" / "click-state" / "awards-cert"
+    target.mkdir(parents=True)
+    rows = "\n".join(f"| f-{n:06d} | 0.64 | ❌ (self-ref=0.97, floor=0.90) |" for n in range(30, 40))
+    (target / "result.txt").write_text("Verdict: FAIL\n\n" + rows + "\n")
+    (target / "network-probe.json").write_text(json.dumps(probe))
+    return target
+
+
+CLICK_WRAPPER = ("## awards (click) [single] — id: awards-cert\nselector: #awards-cert-btn\n\n"
+                 "Duration: 5s, FPS: 60, SSIM threshold: 0.90\n❌ awards-cert divergence [single] — label: awards\n\n"
+                 "❌ 1/1 click target-run(s) diverged, 0/1 UNMEASURABLE; discovery incomplete=0\n")
+
+
+def test_click_cli_writes_a_receipt_for_the_target_section(tmp_path: Path) -> None:
+    ref_dir = tmp_path / "ref" / "demo"
+    target = write_click_target(ref_dir, click_probe())
+    result = ref_dir / "transitions" / "click-state-result.txt"
+    result.write_text(CLICK_WRAPPER)
+    code = motion_receipts.main(["click", str(target), str(target / "network-probe.json"), str(result), "awards-cert", "single"])
+    assert code == 0 and motion_receipts.read_receipt(target, cl.REASON_NETWORK_LATENCY) is not None
+    motion_receipts.main(["click", str(target), str(target / "network-probe.json"), str(result), "other-id", "single"])
+    assert not (target / motion_receipts.RECEIPT_NAME).exists()  # no section, no frames, no receipt
+
+
+# --- motion coverage and the combined tier ---------------------------------------
+
+
+def motion_ref(tmp_path: Path, *, splash: bool = True, scroll: bool = False, spec: list[dict[str, str]] | None = None) -> Path:
+    ref_dir = tmp_path / "ref" / "demo"
+    (ref_dir / "transitions").mkdir(parents=True)
+    motion: dict[str, Any] = {"loadLifecycle": {"hasTransientOverlay": splash}}
+    if scroll:
+        motion["scrollTrigger"] = [{"id": 1}]
+    (ref_dir / "motion.json").write_text(json.dumps(motion))
+    if spec is not None:
+        (ref_dir / "transition-spec.json").write_text(json.dumps({"transitions": spec}))
+    return ref_dir
+
+
+SPLASH_DIVERGED = ("## Splash / intro (splash)\n\nFPS: 60\n❌ Splash / intro divergence — inspect x\n\n"
+                   "❌ 1/1 mode(s) diverged\n# video-motion-compare: COMPLETE\n")
+
+
+def test_no_motion_evidence_means_fast_qa_only() -> None:
+    coverage = motion_receipts.motion_coverage(Path("/nonexistent/ref"))
+    assert coverage["evaluated"] == [] and coverage["unresolved"] == []
+    assert coverage["text"].startswith("Fast QA only")
+
+
+def test_applicable_motion_checks_that_did_not_run_are_unresolved(tmp_path: Path) -> None:
+    ref_dir = motion_ref(tmp_path, scroll=True, spec=[{"id": "a", "trigger": "click", "selector": "#a"},
+                                                        {"id": "b", "trigger": "hover", "selector": ".b"}])
+    coverage = motion_receipts.motion_coverage(ref_dir)
+    assert {name: state["status"] for name, state in coverage["families"].items()} == {
+        "splash": "not-run", "scroll": "not-run", "click": "not-run", "hover": "not-run"}
+    assert len(coverage["unresolved"]) == 4
+
+
+def test_unfinished_video_motion_result_is_incomplete(tmp_path: Path) -> None:
+    ref_dir = motion_ref(tmp_path)
+    (ref_dir / "transitions" / "video-motion-result.txt").write_text(SPLASH_DIVERGED.replace("# video-motion-compare: COMPLETE\n", ""))
+    assert motion_receipts.motion_coverage(ref_dir)["families"]["splash"]["status"] == "incomplete"
+
+
+def test_splash_divergence_needs_a_validated_receipt(tmp_path: Path) -> None:
+    ref_dir = motion_ref(tmp_path)
+    (ref_dir / "transitions" / "video-motion-result.txt").write_text(SPLASH_DIVERGED)
+    assert motion_receipts.motion_coverage(ref_dir)["families"]["splash"]["status"] == "fail"
+    splash = ref_dir / "transitions" / "video-motion" / "splash"
+    splash.mkdir(parents=True)
+    (splash / "result.txt").write_text("rows\n")
+    body = {"overlaySequence": ["#p"], "splashOverlay": "#p", "exitMs": {"ref": 4300, "impl": 1800},
+            "loadEventEndMs": {"ref": 2400, "impl": 200}, "settledTailFrames": 60,
+            "failingFrames": {"count": 5, "spanMs": 100, "minSsim": 0.7}}
+    (splash / motion_receipts.RECEIPT_NAME).write_text(json.dumps({
+        "reason": cl.REASON_LOAD_LATENCY, "receipt": body, "boundFile": "result.txt",
+        "boundSha256": motion_receipts._sha256(splash / "result.txt")}))
+    coverage = motion_receipts.motion_coverage(ref_dir)
+    assert coverage["families"]["splash"]["status"] == "limit"
+    assert [limit["row"] for limit in coverage["limits"]] == ["motion:splash"] and coverage["unresolved"] == []
+
+
+def test_scroll_pass_is_read_from_its_own_line_not_the_closing_summary(tmp_path: Path) -> None:
+    ref_dir = motion_ref(tmp_path, splash=False, scroll=True)
+    text = ("## Scroll-driven motion (scroll)\n\n✅ Scroll-driven motion clean\n\n"
+            "❌ 1/2 mode(s) diverged — tighten easing\n# video-motion-compare: COMPLETE\n")
+    (ref_dir / "transitions" / "video-motion-result.txt").write_text(text)
+    assert motion_receipts.motion_coverage(ref_dir)["families"]["scroll"]["status"] == "pass"
+    (ref_dir / "transitions" / "video-motion-result.txt").write_text(
+        text.replace("✅ Scroll-driven motion clean", "❌ Scroll-driven motion divergence — inspect"))
+    assert motion_receipts.motion_coverage(ref_dir)["families"]["scroll"]["status"] == "fail"
+
+
+def test_click_divergence_is_covered_only_by_a_validated_network_receipt(tmp_path: Path) -> None:
+    ref_dir = motion_ref(tmp_path, splash=False, spec=[{"id": "awards-cert", "trigger": "click", "selector": "#a"}])
+    target = write_click_target(ref_dir, click_probe())
+    result = ref_dir / "transitions" / "click-state-result.txt"
+    result.write_text(CLICK_WRAPPER)
+    assert motion_receipts.motion_coverage(ref_dir)["families"]["click"]["status"] == "fail"
+    motion_receipts.main(["click", str(target), str(target / "network-probe.json"), str(result), "awards-cert", "single"])
+    coverage = motion_receipts.motion_coverage(ref_dir)
+    assert coverage["families"]["click"]["status"] == "limit"
+    assert coverage["limits"][0]["reason"] == cl.REASON_NETWORK_LATENCY and coverage["unresolved"] == []
+
+
+def test_hover_unmeasurable_rows_are_never_limits(tmp_path: Path) -> None:
+    ref_dir = motion_ref(tmp_path, splash=False)
+    (ref_dir / "transitions" / "hover-state-result.txt").write_text(
+        "⚠️ .nav-link unmeasurable-after-retry [single] — status 2\n")
+    coverage = motion_receipts.motion_coverage(ref_dir)
+    assert coverage["families"]["hover"]["status"] == "fail" and coverage["limits"] == []
+
+
+def limited_fast() -> dict[str, Any]:
+    return cl.completion_tier(report({"1440": width([limited_row()])}))
+
+
+def test_limit_tier_is_not_reachable_from_fast_qa_alone_past_an_unrun_motion_check(tmp_path: Path) -> None:
+    fast = limited_fast()
+    assert fast["tier"] == cl.TIER_LIMITS
+    alone = cl.with_motion(fast, motion_receipts.motion_coverage(Path("/nonexistent")))
+    assert alone["tier"] == cl.TIER_LIMITS and alone["coverage"] == cl.COVERAGE_FAST_ONLY
+    ref_dir = motion_ref(tmp_path)  # splash applicable, never run
+    unrun = cl.with_motion(fast, motion_receipts.motion_coverage(ref_dir))
+    assert unrun["tier"] == cl.TIER_INCOMPLETE and unrun["fastQaTier"] == cl.TIER_LIMITS
+    assert any("splash" in reason for reason in unrun["incompleteReasons"])
+    (ref_dir / "transitions" / "video-motion-result.txt").write_text(SPLASH_DIVERGED)
+    failed = cl.with_motion(fast, motion_receipts.motion_coverage(ref_dir))
+    assert failed["tier"] == cl.TIER_INCOMPLETE
+
+
+def test_covered_motion_limits_join_the_tier_and_its_not_measured_list() -> None:
+    motion = {"families": {"splash": {"status": "limit"}}, "evaluated": ["splash"], "unresolved": [],
+              "text": "Fast QA plus motion checks (splash limit)",
+              "limits": [{"row": "motion:splash", "reason": cl.REASON_LOAD_LATENCY, "receipt": {}}]}
+    combined = cl.with_motion(limited_fast(), motion)
+    assert combined["tier"] == cl.TIER_LIMITS and combined["coverage"] == cl.COVERAGE_WITH_MOTION
+    assert [limit["row"] for limit in combined["checkerLimits"]] == ["slice@1440:6300", "motion:splash"]
+    assert combined["notMeasured"] == sorted({cl.NOT_MEASURED[cl.REASON_BASELINE_OUTLIER], cl.NOT_MEASURED[cl.REASON_LOAD_LATENCY]})
+
+
+def test_pass_and_incomplete_fast_tiers_keep_their_tier_under_motion() -> None:
+    bad_motion = {"families": {}, "evaluated": ["click"], "unresolved": ["motion click: x"], "limits": [], "text": "t"}
+    passing = cl.with_motion(cl.completion_tier({"pass": True}), bad_motion)
+    assert passing["tier"] == cl.TIER_PASS and passing["coverage"] == cl.COVERAGE_WITH_MOTION
+    failing = cl.completion_tier(report({"1440": width([{"offset": 0, "pass": False, "status": "fail"}])}))
+    incomplete = cl.with_motion(failing, bad_motion)
+    assert incomplete["tier"] == cl.TIER_INCOMPLETE and "motion click: x" in incomplete["incompleteReasons"]
+
+
+def test_fast_qa_report_stores_both_tiers_and_what_it_covered(tmp_path: Path) -> None:
+    ref_dir = motion_ref(tmp_path)  # splash applicable, not run yet
+    built = qa.build_report("demo", "r", "i", {"1440": width([limited_row()])}, [], {"checks": [], "pass": True},
+                            None, ref_dir)
+    completion = built["completion"]
+    assert completion["tier"] == cl.TIER_INCOMPLETE and "splash" in "".join(completion["incompleteReasons"])
+    assert completion["coverage"] == cl.COVERAGE_WITH_MOTION and "splash not-run" in completion["coverageText"]
+    assert any(line.strip().startswith("- covers:") for line in qa.completion_lines(completion))
+    without = qa.build_report("demo", "r", "i", {"1440": width([limited_row()])}, [], {"checks": [], "pass": True})
+    assert without["completion"]["coverage"] == cl.COVERAGE_FAST_ONLY
+
+
+def test_machine_load_is_recorded_for_diagnosis_without_touching_grading(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ui_clone.fast import machine
+
+    monkeypatch.setattr(machine.os, "getloadavg", lambda: (81.5, 90.25, 120.0))
+    monkeypatch.setattr(machine, "browser_process_counts", lambda: {"browsers": 14, "browserHelpers": 60})
+    start = machine.snapshot()
+    assert start["loadAvg"] == [81.5, 90.25, 120.0] and start["browsers"] == 14 and start["cpuCount"]
+    monkeypatch.setattr(machine.os, "getloadavg", lambda: (251.0, 200.0, 150.0))
+    summary = machine.summary(start, machine.snapshot())
+    assert summary["peakLoadAvg1"] == 251.0 and summary["peakBrowsers"] == 14
+    assert "load average start [81.5" in str(machine.markdown_line(summary))
+
+    def no_loadavg() -> tuple[float, float, float]:
+        raise OSError("no loadavg")
+
+    monkeypatch.setattr(machine.os, "getloadavg", no_loadavg)
+    assert machine.snapshot()["loadAvg"] is None
+
+
+def test_machine_browser_count_separates_main_processes_from_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ui_clone.fast import machine
+
+    ps = "\n".join([
+        "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --remote-debugging-port=0",
+        "/Applications/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Helper (Renderer).app/"
+        "Contents/MacOS/Google Chrome for Testing Helper (Renderer) --type=renderer",
+        "/usr/bin/chromium --headless",
+        "python3 -m ui_clone.fast qa chrome-notes",
+    ])
+    monkeypatch.setattr(machine.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, ps, ""))
+    assert machine.browser_process_counts() == {"browsers": 2, "browserHelpers": 1}
+
+
+def test_fast_qa_report_and_markdown_carry_the_machine_load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ui_clone.fast import machine
+
+    loads = iter([(81.0, 90.0, 100.0), (251.0, 200.0, 120.0)])
+    monkeypatch.setattr(machine.os, "getloadavg", lambda: next(loads))
+    monkeypatch.setattr(machine, "browser_process_counts", lambda: {"browsers": 12, "browserHelpers": 40})
+    monkeypatch.setattr(qa, "_run_agent_browser", lambda args: subprocess.CompletedProcess(args, 0, "", ""))
+
+    def crash(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("health crashed")
+
+    monkeypatch.setattr(qa, "run_health", crash)  # a crashed sweep still persists its report
+    code = qa.run_qa("https://r.test/", "http://i.test/", "demo", "s", ref_root=tmp_path, widths_override=[1440],
+                     slice_threshold=0.03, ssim_threshold=0.9)
+    assert code == 1
+    stored = json.loads((tmp_path / "demo" / "fast-qa-iteration.json").read_text())
+    assert stored["machine"]["start"]["loadAvg"] == [81.0, 90.0, 100.0]
+    assert stored["machine"]["peakLoadAvg1"] == 251.0 and stored["machine"]["peakBrowsers"] == 12
+    assert "machine load (diagnosis only)" in (tmp_path / "demo" / "fast-qa-iteration.md").read_text()
+    assert stored["completion"]["tier"] == cl.TIER_INCOMPLETE  # load is diagnosis only: grading is unchanged

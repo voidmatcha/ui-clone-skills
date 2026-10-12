@@ -68,24 +68,59 @@ all applicable checks run. It is never a complete pass: `pass` stays false, exit
 is 1, and `completion.notMeasured` states what was not verified. Only this tier
 keeps `acceptanceEligible` true past noise-bound or stochastic rows, and
 `default_done` re-derives it from the stored rows, so an edited label or receipt
-blocks. Reasons:
+blocks.
+
+The tier covers Fast QA plus the motion checks that apply. `completion.fastQaTier`
+is the Fast QA verdict alone; `completion.tier` also reads
+`transitions/*-result.txt` (`ui_clone/fast/motion_receipts.py`) and
+`completion.coverageText` names the result (`Fast QA only; no applicable motion
+check was evaluated`, or `Fast QA plus motion checks (splash limit, scroll pass,
+click limit, hover fail)`). A motion family applies when `motion.json`
+(splash, scroll) or `transition-spec.json` / `states/click/manifest.json` (click,
+hover) say so, or when its result file exists. An applicable check with no result,
+an unfinished result (no completion sentinel or final verdict line), an
+`UNMEASURABLE` row, or a divergence without a validated receipt makes a
+`PASS_WITH_CHECKER_LIMITS` Fast QA report `INCOMPLETE`; Fast QA alone never keeps
+the limit tier past it. A plain `PASS` and an `INCOMPLETE` Fast QA keep their tier
+and report the motion state. `default_done` names the tier and `coverageText`
+when it accepts a ref or blocks, and blocks the limit tier when a motion result file is
+older than the newest implementation file. Reasons:
 
 - `reference-baseline-outlier`: with every requested reload captured (at least
   2), the clone is within both slice thresholds of each reload and the first
   reference capture is outside at least one threshold of each reload
   (`checkerLimit.receipt.samples`: clone and baseline diff/SSIM per reload).
-- `load-latency-driven` (repair plan, splash only): the clone and reference list
-  the same overlays in order, the splash overlay and load event end 500 ms or
-  more apart in the same direction, the failing aligned frames end 30 or more
-  frames before the arc, span no longer than the slower overlay lived, and stay
-  at or above SSIM 0.5. The progress phase itself stays unmeasured. The clone's
-  `load-lifecycle-summary.json` comes from `--impl-recon-dir` (default
-  `<ref-root>/../impl-recon/<component>-impl`).
+- `load-latency-driven` (splash): `video-motion-compare.sh` writes
+  `transitions/video-motion/splash/checker-limit.json` after a splash divergence.
+  The clone and reference list the same overlays in order, the splash overlay and
+  load event end 500 ms or more apart in the same direction, the failing aligned
+  frames end 30 or more frames before the arc, span no longer than the slower
+  overlay lived, and stay at or above SSIM 0.5. The progress phase itself stays
+  unmeasured. The clone's `load-lifecycle-summary.json` comes from
+  `UI_CLONE_IMPL_LIFECYCLE` (default `<ref-root>/../impl-recon/<component>-impl`).
+- `network-latency-driven` (click): after a click divergence
+  `click-state-compare.sh` runs `ui_clone/fast/click_probe.py` in a fresh session
+  per side (`click-state/<id>/network-probe.json`: every resource first requested
+  after the click with `PerformanceResourceTiming` duration and decoded bytes,
+  plus the settled open state of each fetched image) and writes
+  `checker-limit.json` beside the target's `result.txt` only when all hold: each
+  non-beacon reference fetch has exactly one clone fetch of the same asset with
+  equal non-zero decoded bytes; the settled states match (rect within 1 px,
+  transform, opacity, backdrop filter and colour, styled ancestors, full-viewport
+  scrims); a reference fetch outlasts the clone's by 100 ms or more; and the failing
+  frames span no longer than that fetch plus 250 ms. Frames outside the fetch window
+  stay unmeasured.
 
-Generic `noise-bound` rows, stochastic widths, hover or click divergences, and a
-`reveal-trigger` that is `UNMEASURABLE` carry no limit reason and stay
-`INCOMPLETE`. Click rows that wait on a lazily fetched asset have no reason yet:
-no checker records that fetch's timing.
+A receipt is bound to the `result.txt` it was written for (`boundSha256`) and
+removed when the wrapper reruns, so a later rerun cannot inherit it. Generic
+`noise-bound` rows, stochastic widths, hover divergences, and a `reveal-trigger`
+that is `UNMEASURABLE` carry no limit reason and stay `INCOMPLETE`. The
+`reveal-trigger` row carries `reasonCounts` (unresolved candidates per reason) and
+`singleCharacterTexts` for diagnosis; it becomes a limit only if every reason is a
+verified checker limit such as `text-differs-per-load` on both sides.
+`fast-qa.json#machine` records load average, CPU count and concurrent Chromium
+processes at start and end (`peakLoadAvg1`, `peakBrowsers`) for diagnosing
+`UNMEASURABLE` scroll or video-phase rows; it never changes a grade.
 
 `runtime-image-validity` is reference-relative: a clone-broken visible image whose
 normalized asset name (query, fragment, `url()` stripped; or a clone name that

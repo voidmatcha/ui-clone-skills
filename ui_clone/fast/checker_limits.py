@@ -22,17 +22,23 @@ TIER_INCOMPLETE = "INCOMPLETE"
 
 REASON_BASELINE_OUTLIER = "reference-baseline-outlier"
 REASON_LOAD_LATENCY = "load-latency-driven"
+REASON_NETWORK_LATENCY = "network-latency-driven"
 
 # What each reason leaves unmeasured; copied into reports so acceptance wording is explicit.
 NOT_MEASURED = {
     REASON_BASELINE_OUTLIER: "pixels against the first reference capture (it differs from every independent reload)",
     REASON_LOAD_LATENCY: "splash progress-phase timing and content (the progress is driven by real asset loading)",
+    REASON_NETWORK_LATENCY: "click transition frames while the first-open asset was in flight (its arrival time is set by the network)",
 }
 
 MIN_RELOADS = 2  # fewer reloads cannot show that the baseline is the odd one out
 LOAD_LATENCY_MIN_DELTA_MS = 500  # exit and load-event gaps below this are ordinary jitter
 SETTLED_TAIL_FRAMES = 30  # trailing aligned frames that must all pass (0.5 s at 60 fps)
 SPLASH_FAIL_MIN_SSIM = 0.5  # a failing frame below this is a different picture, not a different progress value
+NETWORK_MIN_DELTA_MS = 100  # first-fetch duration gap below this is ordinary jitter
+NETWORK_FRAME_SLACK_MS = 250  # failing click frames may outlast the slow fetch by this much (onset and paint lag)
+SETTLED_RECT_TOLERANCE_PX = 1.0
+SETTLED_OPACITY_TOLERANCE = 0.01
 
 
 def _num(value: Any) -> float | None:
@@ -84,6 +90,10 @@ def validate_limit(limit: Any) -> bool:
             [s for s in samples if isinstance(s, dict)], requested=receipt["requested"],
             slice_threshold=threshold, ssim_threshold=ssim,
         ) is not None
+    if limit.get("reason") == REASON_LOAD_LATENCY:
+        return splash_receipt_holds(receipt)
+    if limit.get("reason") == REASON_NETWORK_LATENCY:
+        return network_receipt_holds(receipt)
     return False
 
 
@@ -92,7 +102,7 @@ def slice_limit(row: dict[str, Any]) -> dict[str, Any] | None:
     if row.get("status") != "noise-bound" or row.get("reason"):
         return None
     stored = row.get("checkerLimit")
-    if not isinstance(stored, dict) or not validate_limit(stored):
+    if not isinstance(stored, dict) or stored.get("reason") != REASON_BASELINE_OUTLIER or not validate_limit(stored):
         return None
     return {"reason": stored["reason"], "receipt": stored["receipt"]}
 
@@ -138,7 +148,9 @@ def completion_tier(report: dict[str, Any]) -> dict[str, Any]:
             incomplete.append(f"width {label}: scroll coverage unmeasurable ({width['scrollIssue']})")
         for check in width.get("checks") or []:
             if isinstance(check, dict) and check.get("pass") is not True:
-                incomplete.append(f"width {label}: check {check.get('name')} {check.get('status') or 'failed'} without a checker-limit reason")
+                counts = check.get("reasonCounts")
+                why = ("; unresolved: " + ", ".join(f"{n} x {reason}" for reason, n in counts.items())) if isinstance(counts, dict) and counts else ""
+                incomplete.append(f"width {label}: check {check.get('name')} {check.get('status') or 'failed'} without a checker-limit reason{why}")
         for section in width.get("sections") or []:
             if isinstance(section, dict) and section.get("status") not in ("pass", "skip", "missing"):
                 incomplete.append(f"width {label}: section {section.get('slug')} {section.get('status')}")
@@ -220,9 +232,6 @@ def splash_load_latency_limit(
     impl_load = _load_end_ms(splash_dir / "splash-navigation-impl.txt")
     if ref_load is None or impl_load is None:
         return None
-    exit_gap, load_gap = ref_exit - impl_exit, ref_load - impl_load
-    if min(abs(exit_gap), abs(load_gap)) < LOAD_LATENCY_MIN_DELTA_MS or (exit_gap > 0) != (load_gap > 0):
-        return None
     align, fps = _ALIGN_RE.search(wrapper_text), _FPS_RE.search(wrapper_text)
     try:
         result = (splash_dir / "result.txt").read_text(encoding="utf-8", errors="replace")
@@ -235,18 +244,193 @@ def splash_load_latency_limit(
     last = first + aligned - 1
     tail = last - max(frame for frame, _ in fails)
     span_ms = (max(frame for frame, _ in fails) - min(frame for frame, _ in fails) + 1) * 1000.0 / int(fps.group(1))
-    min_ssim = min(ssim for _, ssim in fails)
-    if tail < SETTLED_TAIL_FRAMES or span_ms > max(ref_exit, impl_exit) or min_ssim < SPLASH_FAIL_MIN_SSIM:
+    receipt = {
+        "overlaySequence": [o["selector"] for o in ref],
+        "splashOverlay": ref_splash["selector"],
+        "exitMs": {"ref": ref_exit, "impl": impl_exit},
+        "loadEventEndMs": {"ref": ref_load, "impl": impl_load},
+        "failingFrames": {"count": len(fails), "spanMs": round(span_ms, 1), "minSsim": min(ssim for _, ssim in fails)},
+        "settledTailFrames": tail,
+        "arcFrames": aligned,
+    }
+    if not splash_receipt_holds(receipt):
         return None
+    return {"reason": REASON_LOAD_LATENCY, "receipt": receipt}
+
+
+def splash_receipt_holds(receipt: Any) -> bool:
+    """True when a splash receipt's own numbers still satisfy the load-latency predicate."""
+    if not isinstance(receipt, dict):
+        return False
+    sequence, splash = receipt.get("overlaySequence"), receipt.get("splashOverlay")
+    exits, loads, fails = receipt.get("exitMs"), receipt.get("loadEventEndMs"), receipt.get("failingFrames")
+    if not (isinstance(sequence, list) and sequence and splash in sequence
+            and isinstance(exits, dict) and isinstance(loads, dict) and isinstance(fails, dict)):
+        return False
+    ref_exit, impl_exit = _num(exits.get("ref")), _num(exits.get("impl"))
+    ref_load, impl_load = _num(loads.get("ref")), _num(loads.get("impl"))
+    count, span_ms, min_ssim = _num(fails.get("count")), _num(fails.get("spanMs")), _num(fails.get("minSsim"))
+    tail = _num(receipt.get("settledTailFrames"))
+    if (ref_exit is None or impl_exit is None or ref_load is None or impl_load is None or count is None
+            or count < 1 or span_ms is None or min_ssim is None or tail is None):
+        return False
+    exit_gap, load_gap = ref_exit - impl_exit, ref_load - impl_load
+    if min(abs(exit_gap), abs(load_gap)) < LOAD_LATENCY_MIN_DELTA_MS or (exit_gap > 0) != (load_gap > 0):
+        return False
+    return tail >= SETTLED_TAIL_FRAMES and span_ms <= max(ref_exit, impl_exit) and min_ssim >= SPLASH_FAIL_MIN_SSIM
+
+
+# --- click: network-latency-driven ----------------------------------------------
+
+_BEACON_INITIATORS = frozenset({"beacon", "ping"})
+
+
+def _asset_key(name: Any) -> str | None:
+    """Query- and fragment-free file name of a resource URL; the identity of one asset on both sides."""
+    if not isinstance(name, str) or not name:
+        return None
+    key = name.split("#", 1)[0].split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1].lower()
+    return key or None
+
+
+def _settled_equal(a: Any, b: Any) -> bool:
+    """Settled open states match: rect within tolerance, same transform, opacity, backdrop filter and colour,
+    the same styled ancestors, and the same full-viewport scrims (a dark layer that is a sibling, not an ancestor)."""
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    rect_a, rect_b = a.get("rect"), b.get("rect")
+    if not isinstance(rect_a, dict) or not isinstance(rect_b, dict):
+        return False
+    for key in ("x", "y", "w", "h"):
+        left, right = _num(rect_a.get(key)), _num(rect_b.get(key))
+        if left is None or right is None or abs(left - right) > SETTLED_RECT_TOLERANCE_PX:
+            return False
+    opacity_a, opacity_b = _num(a.get("opacity")), _num(b.get("opacity"))
+    if opacity_a is None or opacity_b is None or abs(opacity_a - opacity_b) > SETTLED_OPACITY_TOLERANCE:
+        return False
+    for key in ("chain", "scrims"):  # styled ancestors and full-viewport scrims, as sorted style strings
+        mine, theirs = a.get(key), b.get(key)
+        if not isinstance(mine, list) or not isinstance(theirs, list) or mine != theirs:
+            return False
+    return all(isinstance(a.get(key), str) and a.get(key) == b.get(key)
+               for key in ("transform", "backdropFilter", "backdropColor"))
+
+
+def network_receipt_holds(receipt: Any) -> bool:
+    """True when a network receipt's pairs satisfy all three conditions and the failing frames sit in the fetch window.
+
+    Per pair: both sides fetched the asset after the click, the decoded byte
+    counts are equal and non-zero, and the settled open states are equal. At
+    least one pair's reference fetch must outlast the clone's by
+    NETWORK_MIN_DELTA_MS, and the failing frames must span no more than that
+    slow fetch plus NETWORK_FRAME_SLACK_MS.
+    """
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("pairs"), list) or not receipt["pairs"]:
+        return False
+    fails = receipt.get("failingFrames")
+    count = _num(fails.get("count")) if isinstance(fails, dict) else None
+    span_ms = _num(fails.get("spanMs")) if isinstance(fails, dict) else None
+    if count is None or count < 1 or span_ms is None:
+        return False
+    window: float | None = None
+    for pair in receipt["pairs"]:
+        if not isinstance(pair, dict) or not isinstance(pair.get("ref"), dict) or not isinstance(pair.get("impl"), dict):
+            return False
+        ref, impl = pair["ref"], pair["impl"]
+        ref_ms, impl_ms = _num(ref.get("durationMs")), _num(impl.get("durationMs"))
+        ref_bytes, impl_bytes = _num(ref.get("decodedBytes")), _num(impl.get("decodedBytes"))
+        if ref_ms is None or impl_ms is None or ref_bytes is None or ref_bytes <= 0 or ref_bytes != impl_bytes:
+            return False
+        settled = pair.get("settled")
+        if not isinstance(settled, dict) or not _settled_equal(settled.get("ref"), settled.get("impl")):
+            return False
+        if ref_ms - impl_ms >= NETWORK_MIN_DELTA_MS:
+            window = max(window or 0.0, ref_ms)
+    return window is not None and span_ms <= window + NETWORK_FRAME_SLACK_MS
+
+
+def network_latency_receipt(probe: Any, failing_frames: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Receipt that a failing click is explained by a lazily fetched asset's network time, or None.
+
+    ``probe`` is the click-fetch probe: per side (``ref``/``impl``) the resource
+    entries first requested after the click (``fetches``: name, initiator,
+    durationMs, decodedBytes) and the settled open state of each fetched
+    image (``settled``). Every non-beacon reference fetch needs exactly one
+    clone fetch of the same asset, so a fetch the clone never makes is not
+    excused; the pair conditions live in ``network_receipt_holds``.
+    """
+    if not isinstance(probe, dict) or not isinstance(failing_frames, dict):
+        return None
+    sides: dict[str, list[dict[str, Any]]] = {}
+    settled: dict[str, dict[str, Any]] = {}
+    for side in ("ref", "impl"):
+        data = probe.get(side)
+        if (not isinstance(data, dict) or data.get("clicked") is not True or data.get("fetchesTruncated")
+                or not isinstance(data.get("fetches"), list) or not isinstance(data.get("settled"), list)):
+            return None
+        sides[side] = [f for f in data["fetches"] if isinstance(f, dict) and f.get("initiator") not in _BEACON_INITIATORS]
+        settled[side] = {key: s for s in data["settled"] if isinstance(s, dict) and (key := _asset_key(s.get("asset")))}
+    if not sides["ref"] or not sides["impl"]:
+        return None
+    pairs: list[dict[str, Any]] = []
+    for fetch in sides["ref"]:
+        key = _asset_key(fetch.get("name"))
+        matches = [f for f in sides["impl"] if _asset_key(f.get("name")) == key]
+        if key is None or len(matches) != 1 or key not in settled["ref"] or key not in settled["impl"]:
+            return None
+        counterpart = matches[0]
+        pairs.append({
+            "asset": key,
+            "ref": {k: fetch.get(k) for k in ("startMs", "durationMs", "decodedBytes", "encodedBytes")},
+            "impl": {k: counterpart.get(k) for k in ("startMs", "durationMs", "decodedBytes", "encodedBytes")},
+            "settled": {"ref": settled["ref"][key], "impl": settled["impl"][key]},
+        })
+    receipt = {
+        "selector": probe.get("selector"),
+        "pairs": pairs,
+        "failingFrames": {"count": failing_frames.get("count"), "spanMs": failing_frames.get("spanMs")},
+    }
+    return receipt if network_receipt_holds(receipt) else None
+
+
+# --- Fast QA tier + motion coverage -----------------------------------------------
+
+COVERAGE_FAST_ONLY = "fast-qa-only"
+COVERAGE_WITH_MOTION = "fast-qa+motion"
+
+
+def with_motion(fast: dict[str, Any], motion: dict[str, Any] | None) -> dict[str, Any]:
+    """Combine the Fast QA tier with motion-check coverage (``motion_receipts.motion_coverage``).
+
+    Only the limit tier depends on motion: it needs every applicable motion
+    check run and every failing motion row covered by a validated receipt, so
+    Fast QA alone can never reach it past a failed or unrun applicable check.
+    A plain PASS and an INCOMPLETE Fast QA keep their tier; the motion state is
+    reported either way.
+    """
+    motion = motion if isinstance(motion, dict) else {}
+    unresolved = [str(item) for item in motion.get("unresolved") or []]
+    motion_limits = [limit for limit in motion.get("limits") or [] if isinstance(limit, dict)]
+    evaluated = bool(motion.get("evaluated"))
+    tier = fast["tier"]
+    incomplete = list(fast.get("incompleteReasons") or [])
+    limits = list(fast.get("checkerLimits") or [])
+    if tier == TIER_LIMITS:
+        if unresolved:
+            tier = TIER_INCOMPLETE
+        else:
+            limits += motion_limits
+    if tier == TIER_INCOMPLETE:
+        incomplete += unresolved
+    not_measured = sorted({NOT_MEASURED[limit["reason"]] for limit in limits if limit.get("reason") in NOT_MEASURED})
     return {
-        "reason": REASON_LOAD_LATENCY,
-        "receipt": {
-            "overlaySequence": [o["selector"] for o in ref],
-            "splashOverlay": ref_splash["selector"],
-            "exitMs": {"ref": ref_exit, "impl": impl_exit},
-            "loadEventEndMs": {"ref": ref_load, "impl": impl_load},
-            "failingFrames": {"count": len(fails), "spanMs": round(span_ms, 1), "minSsim": min_ssim},
-            "settledTailFrames": tail,
-            "arcFrames": aligned,
-        },
+        **fast,
+        "tier": tier,
+        "fastQaTier": fast["tier"],
+        "coverage": COVERAGE_WITH_MOTION if evaluated else COVERAGE_FAST_ONLY,
+        "coverageText": str(motion.get("text") or "Fast QA only; no applicable motion check was evaluated"),
+        "checkerLimits": limits,
+        "incompleteReasons": incomplete,
+        "notMeasured": not_measured,
+        "motionFamilies": motion.get("families") or {},
     }

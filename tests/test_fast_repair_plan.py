@@ -253,7 +253,7 @@ def test_plan_is_complete_when_recorded_checks_have_no_failures(tmp_path: Path) 
             "gpu": [{"verdict": "pass"}],
         },
     )
-    _write(ref / "transitions" / "click-state-result.txt", "✅ target clean\n")
+    _write(ref / "transitions" / "click-state-result.txt", "✅ target clean\n✅ all 1 click target-run(s) within SSIM threshold\n")
     _write(ref / "transitions" / "trajectory-result.txt", "| 50% | 0 | 0 | ✅ |\n")
 
     plan = repair_plan.build_repair_plan(
@@ -264,6 +264,9 @@ def test_plan_is_complete_when_recorded_checks_have_no_failures(tmp_path: Path) 
         ref_root=tmp_path / "ref",
     )
 
+    assert plan["completion"]["coverage"] == "fast-qa+motion"
+    assert plan["completion"]["motionFamilies"]["click"]["status"] == "pass"
+    plan["completion"] = {key: plan["completion"][key] for key in ("tier", "basis", "checkerLimits", "notMeasured", "unresolvedCount")}
     assert plan == {
         "schemaVersion": 2,
         "component": "demo",
