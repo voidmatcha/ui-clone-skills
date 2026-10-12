@@ -65,15 +65,41 @@ def test_incomplete_measurement_and_missing_alignment_preserve_evidence(tmp_path
     assert any(row["status"] == "preserved-missing-alignment" for row in receipt["directories"])
 
 
-def test_failure_frames_are_uncapped(tmp_path: Path) -> None:
+def test_fully_divergent_capture_is_bounded_to_worst_and_spread_rows(tmp_path: Path) -> None:
     _capture(tmp_path)
+    # Rows 1..20 all fail; row 13 is the worst and row 5 the second worst.
+    scores = {index: 0.5 for index in range(1, 21)} | {13: 0.01, 5: 0.02}
     (tmp_path / "result.txt").write_text(
         "Total frames: 20\nPass: 0\nFail: 20\nVerdict: FAIL\n"
-        + "".join(f"| f-{index:06d} | 0.4 | ❌ |\n" for index in range(1, 21))
+        + "".join(f"| f-{index:06d} | {score} | ❌ |\n" for index, score in scores.items())
     )
-    receipt = retain_interaction_frames(tmp_path, sample_limit=0)
-    assert len(list((tmp_path / "diff-frames").glob("*.png"))) == 20
-    assert receipt["failureRows"] == list(range(1, 21))
+    receipt = retain_interaction_frames(tmp_path, sample_limit=0, jitter=0, failure_limit=6)
+    retained = receipt["failureRowsRetained"]
+    assert len(retained) == 6 and {13, 5, 1, 20} <= set(retained)
+    assert receipt["failureRowsTotal"] == 20 and receipt["failureRowsDropped"] == 14
+    assert {int(path.stem[2:]) for path in (tmp_path / "diff-frames").glob("*.png")} == set(retained)
+    # Frames of dropped failing rows are reported apart from other dropped frames
+    # (here the pre-onset frames of the offset directories).
+    assert receipt["droppedFailureFrames"] > 0
+    assert receipt["droppedFailureFrames"] + receipt["droppedPassingFrames"] == receipt["droppedFrames"]
+    assert sum(row["droppedFailureFrames"] for row in receipt["directories"]) == receipt["droppedFailureFrames"]
+    assert receipt["footprint"]["videoBytes"] == 5
+    assert (tmp_path / "ref-video/raw.webm").read_bytes() == b"video"
+
+
+def test_failures_under_the_limit_are_all_kept(tmp_path: Path) -> None:
+    _capture(tmp_path)
+    receipt = retain_interaction_frames(tmp_path, sample_limit=0, jitter=0, failure_limit=24)
+    assert receipt["failureRowsDropped"] == 0
+    assert receipt["failureRowsRetained"] == [3]
+    assert receipt["droppedFailureFrames"] == 0
+
+
+def test_zero_failure_limit_keeps_no_failing_rows_but_records_them(tmp_path: Path) -> None:
+    _capture(tmp_path)
+    receipt = retain_interaction_frames(tmp_path, sample_limit=0, jitter=0, failure_limit=0)
+    assert receipt["failureRowsTotal"] == 1 and receipt["failureRowsRetained"] == []
+    assert not list((tmp_path / "diff-frames").glob("*.png"))
 
 
 def test_click_wrapper_applies_policy_after_comparator(tmp_path: Path) -> None:

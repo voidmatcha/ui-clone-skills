@@ -370,3 +370,16 @@ self_calibrated_pass() {
   is_pass=$(awk -v a="$ssim" -v b="$effective" 'BEGIN{print (a+0 >= b+0) ? 1 : 0}')
   printf '%s\t%s\n' "$is_pass" "$effective"
 }
+
+# self_calibration_unusable <series_file> <threshold>
+#   Prints 1 when the ref-vs-refcal SSIM series shows the reference does not
+#   reproduce itself on most rows (more than half score below the threshold),
+#   else 0. A second capture of a live WebGL/audio-reactive ROI that matches the
+#   first at SSIM 0.1-0.65 is one noise sample with no usable scale, so an
+#   implementation score below it cannot be attributed to the implementation.
+#   Measured on penguin run8: unusable series have 100% of rows below 0.90
+#   (median 0.14-0.66); usable ones have 0-6% (median 0.96-0.99).
+#   An empty or missing series prints 0 (no calibration claim either way).
+self_calibration_unusable() {
+  awk -v t="$2" 'NF { n++; if ($1 + 0 < t + 0) low++ } END { print (n > 0 && low * 2 > n) ? 1 : 0 }' "$1" 2>/dev/null || echo 0
+}

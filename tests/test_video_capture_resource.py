@@ -336,6 +336,8 @@ def test_final_material_iteration_detects_reserve_crossing(tmp_path: Path) -> No
     )
     harness = (
         f"set -euo pipefail\nOUT_DIR={shlex.quote(str(tmp_path))}\nFPS=60 UI_CLONE_VMC_MIN_FREE_BYTES=1024\n"
+        # This test drives the Python guard's mocked free-space sequence.
+        "UI_CLONE_VMC_GUARD_PYTHON=1\n"
         + guard
         + material
         + f"\nif build_target_roi_material_delta_frames '{tmp_path / 'ref'}' '{tmp_path / 'impl'}' '{tmp_path / 'ref-out'}' '{tmp_path / 'impl-out'}' '6%' 0 0 1; then echo pass; fi\n"

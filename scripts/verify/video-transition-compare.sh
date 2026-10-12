@@ -339,9 +339,44 @@ PY
 # subtraction/masking, so this estimate is backed by live reserve checks.
 # The reserve is also checked while a producer runs so concurrent writers cannot
 # silently consume it. Resource stops are fatal even in best-effort calibration.
+#
+# Per-frame guards ("single" and "reserve") dominate runtime when each one
+# starts a Python interpreter (~0.2 s against ~0.01 s of ROI-sized magick work;
+# a hover/click target made ~3000 of them). When free space clearly exceeds the
+# reserve plus the same 4x-source bound the Python guard applies, run the
+# producer directly and re-check free space afterwards. Any shortfall, an
+# unreadable size or UI_CLONE_VMC_GUARD_PYTHON=1 uses the Python guard, which
+# stays the only writer of resource-status.json.
 guard_materialization() {
   local phase="$1" mode="$2" source="$3"
   shift 3
+  # A "reserve" call that carries a producer (stream extraction) keeps the
+  # supervised Python path; only bare reserve checks and ROI-sized per-frame
+  # producers take the fast path.
+  if [[ "${UI_CLONE_VMC_GUARD_PYTHON:-0}" != "1" && ( "$mode" == "single" || ( "$mode" == "reserve" && "$#" -eq 0 ) ) ]]; then
+    local reserve="${UI_CLONE_VMC_MIN_FREE_BYTES:-536870912}" bound=0 size free kib
+    _guard_free() {
+      kib=$(df -Pk "$OUT_DIR" 2>/dev/null | awk 'NR == 2 { print $4 }')
+      [[ "$kib" =~ ^[0-9]+$ ]] || return 1
+      free=$((kib * 1024))
+    }
+    if [[ "$mode" == "single" ]]; then
+      size=$(stat -c %s "$source" 2>/dev/null || stat -f %z "$source" 2>/dev/null || true)
+      if [[ "$size" =~ ^[0-9]+$ ]]; then bound=$((size * 4 + 65536)); else bound=-1; fi
+    fi
+    if [[ "$reserve" =~ ^[0-9]+$ && "$bound" -ge 0 ]] \
+        && _guard_free && [ "$free" -ge $((reserve + bound)) ]; then
+      if [[ "$#" -eq 0 ]]; then return 0; fi
+      local producer_status=0
+      "$@" || producer_status=$?
+      if _guard_free && [ "$free" -ge "$reserve" ]; then
+        return "$producer_status"
+      fi
+      # The producer left less than the reserve: let the Python guard record it.
+      guard_materialization "$phase" reserve "$source" || return $?
+      return "$producer_status"
+    fi
+  fi
   python3 - "$OUT_DIR" "$phase" "$mode" "$source" "$FPS" \
     "${UI_CLONE_VMC_MIN_FREE_BYTES:-536870912}" "$@" <<'PY'
 import json
@@ -4913,8 +4948,20 @@ fi
 # the comparison on macOS. A direct printf block has no intermediary pipe.
 VERDICT_STATUS=FAIL
 NOISE_BOUND_ONLY=0
+SELF_CAL_USABLE=n/a
+SELF_CAL_UNUSABLE=0
+if [[ "${SELF_CAL_ACTIVE:-0}" -eq 1 && "$ACTION" != "splash" ]]; then
+  SELF_CAL_UNUSABLE=$(self_calibration_unusable "$SELF_SSIM_SERIES" "$SSIM_THRESHOLD")
+  [[ "$SELF_CAL_UNUSABLE" -eq 1 ]] && SELF_CAL_USABLE=no || SELF_CAL_USABLE=yes
+fi
+# Failures are noise-bound when each one sits within the margin of the
+# reference's own second capture, or when that second capture is itself
+# unusable (the reference fails to reproduce itself on most rows): an
+# implementation "divergence" measured against an irreproducible reference is
+# the checker's limit, never an attribution to the implementation.
 if [[ "${SELF_CAL_ACTIVE:-0}" -eq 1 && "$ACTION" != "splash" && "$FAIL" -gt 0 \
-      && "$FAIL" -eq "$LOOP_FAIL" && "$LOOP_FAIL" -eq "$NOISE_BOUND_FRAMES" ]]; then
+      && "$FAIL" -eq "$LOOP_FAIL" \
+      && ( "$LOOP_FAIL" -eq "$NOISE_BOUND_FRAMES" || "$SELF_CAL_UNUSABLE" -eq 1 ) ]]; then
   NOISE_BOUND_ONLY=1
 fi
 if [[ "$ACTION" == "splash" && -n "$SPLASH_MASK_SELECTORS" ]] \
@@ -4938,6 +4985,7 @@ fi
     "Pass: $PASS" \
     "Fail: $FAIL" \
     "Verdict: $VERDICT_STATUS" \
+    "Self-calibration usable: $SELF_CAL_USABLE" \
     "Threshold: $SSIM_THRESHOLD" \
     "Splash mask selectors: ${SPLASH_MASK_SELECTORS:-none}" \
     "Splash mask scope: $([[ "$ACTION" == "splash" && -n "$SPLASH_MASK_SELECTORS" ]] && echo diagnostic-only || echo full-frame)" \
@@ -4971,7 +5019,11 @@ elif [[ "${SPLASH_STRUCTURAL_ONLY:-0}" -eq 1 && "$FAIL" -eq 0 ]]; then
   echo -e "${YELLOW}UNMEASURABLE${NC} — splash structure resembles the reference, but strict temporal SSIM failed"
   exit 2
 elif [[ "$NOISE_BOUND_ONLY" -eq 1 ]]; then
-  echo -e "${YELLOW}UNMEASURABLE${NC} — noise-bound: the reference fails against its own second recording in this ROI and all ${FAIL} failing frame(s) are within ${UI_CLONE_VMC_NOISE_BOUND_MARGIN} SSIM of that self score; the checker, not the implementation, is the limit (never a pass)"
+  if [[ "$SELF_CAL_UNUSABLE" -eq 1 ]]; then
+    echo -e "${YELLOW}UNMEASURABLE${NC} — noise-bound: the reference does not reproduce itself in this ROI (more than half of ref-vs-refcal rows are below ${SSIM_THRESHOLD}), so ${FAIL} failing frame(s) cannot be attributed to the implementation; the checker, not the implementation, is the limit (never a pass)"
+  else
+    echo -e "${YELLOW}UNMEASURABLE${NC} — noise-bound: the reference fails against its own second recording in this ROI and all ${FAIL} failing frame(s) are within ${UI_CLONE_VMC_NOISE_BOUND_MARGIN} SSIM of that self score; the checker, not the implementation, is the limit (never a pass)"
+  fi
   exit 2
 elif [[ "$FAIL" -eq 0 ]]; then
   echo -e "${GREEN}ALL PASS${NC} — transition matches original"

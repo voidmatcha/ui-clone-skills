@@ -2267,6 +2267,13 @@ PY
         FAIL_COUNT=$((FAIL_COUNT + 1))
         ;;
       2)
+        if grep -q '^Verdict: NOISE-BOUND' "$TARGET_DIR/result.txt" 2>/dev/null \
+            && grep -q '^Self-calibration usable: no' "$TARGET_DIR/result.txt" 2>/dev/null; then
+          # A fresh session cannot make the reference reproduce itself; the
+          # second full capture only repeats the same noise-bound verdict.
+          echo "⚠️ $NAME unmeasurable [$VP_LABEL] — noise-bound: the reference does not reproduce itself in this ROI (unusable ref-vs-refcal calibration); no retry, never a pass; see $TARGET_DIR/result.txt" >> "$RESULT"
+          UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
+        else
         RETRY_SESSION="${MEASURE_SESSION}-retry1"
         RETRY_DIR="${TARGET_DIR}-retry-1"
         RETRY_STATUS=0
@@ -2354,6 +2361,7 @@ PY
             # can also prove a hard divergence when ref-vs-ref is clean.
             ;;
         esac
+        fi
         ;;
       *)
         echo "⚠️ $NAME unmeasurable [$VP_LABEL] — hard comparator status $MEASURE_STATUS; no retry" >> "$RESULT"

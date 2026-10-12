@@ -2562,6 +2562,39 @@ def slice_measurement_status(row: dict[str, Any]) -> str:
     return "noise-bound" if row.get("status") == "noise-bound" else "measured"
 
 
+def check_label(check: dict[str, Any]) -> str:
+    """UNMEASURABLE for a check that could not be measured; FAIL only for a measured failure."""
+    return "UNMEASURABLE" if check.get("status") == "unmeasurable" else "FAIL"
+
+
+def noise_bound_calibration_text(row: dict[str, Any]) -> str:
+    """Describe the independent-reload calibration that bounded a noise-bound row.
+
+    The receipt lives on the layer that was graded (rendered rows carry it under
+    ``rendered``; DOM-layer rows carry it on the row) and stores the sample
+    summary as ``samples.{count,requested,items}``; the worst-sample path is the
+    row-level ``path`` for the DOM layer and the lowest-SSIM item for rendered.
+    """
+    rendered = row.get("rendered") or {}
+    candidates = ([rendered, row] if rendered.get("status") == "noise-bound" else [row, rendered])
+    receipt: dict[str, Any] = next(
+        (item["independentCalibration"] for item in candidates
+         if isinstance(item.get("independentCalibration"), dict)), {})
+    samples = receipt.get("samples") or {}
+    items = samples.get("items") or []
+    path = receipt.get("path")
+    ssim = receipt.get("worstSsim", receipt.get("ssim"))
+    if path is None and items:
+        path = min(items, key=lambda item: item.get("ssim", 1.0)).get("path")
+    parts = [f"source={receipt.get('source')}", f"samples={samples.get('count')}/{samples.get('requested')}"]
+    if ssim is not None:
+        parts.append(f"worst ssim={ssim}")
+    if receipt.get("worstPaletteDistance") is not None:
+        parts.append(f"worst palette distance={receipt['worstPaletteDistance']}")
+    parts.append(f"path={path}")
+    return "calibration " + " ".join(parts)
+
+
 def section_quick_results(
     sections: list[dict[str, Any]], slices: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -2751,7 +2784,7 @@ def build_markdown(report: dict[str, Any]) -> str:
         lines.append(f"health: {'PASS' if health.get('pass') else 'FAIL'}")
         for check in health.get("checks", []):
             if not check.get("pass"):
-                lines.append(f"  - {check.get('name')}: FAIL — {check.get('detail', '')}")
+                lines.append(f"  - {check.get('name')}: {check_label(check)} — {check.get('detail', '')}")
         lines.append("")
     strategy = report.get("domStrategy") or {}
     if strategy.get("strategy") == "captured-markup":
@@ -2802,7 +2835,7 @@ def build_markdown(report: dict[str, Any]) -> str:
                 )
         for check in width_report.get("checks", []):
             if not check.get("pass"):
-                lines.append(f"  - check {check.get('name')}: FAIL — {check.get('detail', '')}")
+                lines.append(f"  - check {check.get('name')}: {check_label(check)} — {check.get('detail', '')}")
         for section in width_report.get("sections", []):
             if section.get("status") not in ("pass", "skip"):
                 lines.append(f"  - section {section.get('slug')}: {section.get('status')} — {section.get('reason', '')}")
@@ -2834,10 +2867,9 @@ def build_markdown(report: dict[str, Any]) -> str:
                         f"ssim={calibration.get('ssim')} path={calibration.get('path')})"
                     )
             elif slice_measurement_status(row) == "noise-bound":
-                independent = row.get("independentCalibration") or {}
                 lines.append(
                     f"  - slice offset={row.get('offset')}: NOISE-BOUND — {row.get('noiseBoundReason')} "
-                    f"(calibration source={independent.get('source')} samples={(independent.get('samples') or {}).get('count')} path={independent.get('path')})"
+                    f"({noise_bound_calibration_text(row)})"
                 )
             elif not row.get("pass") and (row.get("mediaPhase") or {}).get("status") == "visible-video-phase-unverified":
                 lines.append(

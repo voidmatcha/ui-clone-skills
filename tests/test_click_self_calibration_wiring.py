@@ -125,9 +125,9 @@ def test_noise_bound_verdict_is_only_a_downgrade_to_unmeasurable() -> None:
     assert 'UI_CLONE_VMC_NOISE_BOUND_MARGIN="${UI_CLONE_VMC_NOISE_BOUND_MARGIN:-0.10}"' in body
     qualify = body.split("NOISE_BOUND_FRAMES=$((NOISE_BOUND_FRAMES + 1))", 1)[0].rsplit("compare -metric AE", 1)[1]
     assert 'r+0 < t+0' in qualify, "the reference must fail against its own second recording"
-    gate = body.split("NOISE_BOUND_ONLY=0", 1)[1].split("fi\n", 1)[0]
+    gate = body.split("NOISE_BOUND_ONLY=0", 1)[1].split("NOISE_BOUND_ONLY=1\nfi", 1)[0]
     assert '"$FAIL" -eq "$LOOP_FAIL"' in gate, "arc/material changes to FAIL must disqualify"
     assert '"$LOOP_FAIL" -eq "$NOISE_BOUND_FRAMES"' in gate
     assert '"$ACTION" != "splash"' in gate
-    exit_branch = body.split('elif [[ "$NOISE_BOUND_ONLY" -eq 1 ]]; then\n  echo', 1)[1].split("exit", 1)[1]
+    exit_branch = body.split('elif [[ "$NOISE_BOUND_ONLY" -eq 1 ]]; then\n  if', 1)[1].split("exit", 1)[1]
     assert exit_branch.lstrip().startswith("2")
