@@ -999,3 +999,249 @@ def test_clip_ancestry_probe_executes_with_nested_and_sibling_sections() -> None
     )
     assert rows[0]["ancestorClips"] == [{"selector": ".clip", "top": 0, "bottom": 100}]
     assert rows[1]["ancestorClips"] == []
+
+
+# ---------------------------------------------------------------------------
+# Blocked / error reference captures (rate-limit block page, Chrome error page)
+# ---------------------------------------------------------------------------
+
+_REAL_STATE = {
+    "url": "https://example.com/", "title": "Real site", "status": 200,
+    "viewportHeight": 900, "docHeight": 12016, "text": "Conseil et création", "surfaces": 0,
+}
+_RATE_LIMIT_STATE = {
+    "url": "https://example.com/", "title": "HTTP 429", "status": 429,
+    "viewportHeight": 900, "docHeight": 900, "text": "Slow down", "surfaces": 0,
+}
+_CHROME_ERROR_STATE = {
+    "url": "chrome-error://chromewebdata/", "title": "example.com", "status": None,
+    "viewportHeight": 900, "docHeight": 900, "text": "This page isn't working ERR_HTTP2_PROTOCOL_ERROR",
+    "surfaces": 0,
+}
+
+
+class _LoadScriptedBrowser(FakeBrowser):
+    """FakeBrowser whose page-state probe follows a per-load script (open = load 0)."""
+
+    states: list[dict[str, Any]] = [_REAL_STATE]
+    sections: list[dict[str, Any]] = [{"selector": ".hero", "top": 0, "height": 800}]
+
+    def __init__(self, session: str, timeout_ms: int = 0) -> None:
+        super().__init__(session, timeout_ms)
+        self.load = -1
+        self.waits: list[int] = []
+
+    def open(self, url: str, *, init_script: str | None = None) -> None:
+        super().open(url, init_script=init_script)
+        if url != "about:blank":
+            self.load += 1
+
+    def reload(self) -> None:
+        super().reload()
+        self.load += 1
+
+    def wait_ms(self, ms: int) -> None:
+        self.waits.append(ms)
+
+    def eval_json(self, script: str) -> Any:
+        if script == recon.capture_block.PAGE_STATE_SCRIPT:
+            return self.states[min(self.load, len(self.states) - 1)]
+        if "tokensProbe" in script:
+            return {"page": {"sections": self.sections}}
+        return super().eval_json(script)
+
+
+def _run_scripted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, states: list[dict[str, Any]], *,
+    variant_reloads: int = 3, sections: list[dict[str, Any]] | None = None, doc_height: int = 2000,
+    widths: list[int] | None = None, **kwargs: Any,
+) -> tuple[dict[str, Any], _LoadScriptedBrowser]:
+    monkeypatch.setattr(recon, "build_bundle", lambda dest: dest.write_text("bundle", encoding="utf-8"))
+    monkeypatch.setattr(recon, "measure_intro_settle", lambda browser: 0)
+
+    def reload_variants(browser: Any, out_dir: Path, settle_ms: int) -> dict[str, Any]:
+        for _ in range(variant_reloads):
+            browser.reload()
+        return {"loads": variant_reloads + 1, "distinct": 1}
+
+    monkeypatch.setattr(recon, "detect_reference_variants", reload_variants)
+    created: list[_LoadScriptedBrowser] = []
+
+    def factory(session: str, timeout_ms: int = 0) -> _LoadScriptedBrowser:
+        browser = _LoadScriptedBrowser(session, timeout_ms)
+        browser.states = states
+        if sections is not None:
+            browser.sections = sections
+        browser._doc_height = doc_height
+        created.append(browser)
+        return browser
+
+    manifest = recon.run_recon(
+        "https://example.com", "blocked", "sess", ref_root=tmp_path, widths=widths or [1440],
+        timeout_ms=5000, browser_factory=factory, **kwargs,
+    )
+    return manifest, created[0]
+
+
+def test_rate_limit_block_page_is_blocked_not_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Attempt 1 shape: load 0 is the real site, the first variant reload gets "HTTP 429 / Slow down".
+    manifest, browser = _run_scripted(tmp_path, monkeypatch, [_REAL_STATE, _RATE_LIMIT_STATE])
+
+    assert manifest["captureStatus"] == "blocked"
+    (row,) = manifest["blockedCaptures"]
+    assert (row["width"], row["loadIndex"], row["phase"], row["status"], row["title"]) == (
+        1440, 1, "variant", 429, "HTTP 429")
+    assert "http-status-429" in row["evidence"]
+    assert any(item.startswith("block-title:") for item in row["evidence"]) and "block-text" in row["evidence"]
+    blocked_step = next(s for s in manifest["steps"] if s["step"] == "capture-blocked")
+    assert blocked_step["ok"] is False and "--load-pause-ms" in blocked_step["error"]
+    assert manifest["sections"] == []
+    assert browser.reloads == 1  # the remaining variant reloads and every width reload were skipped
+    assert browser.closed
+
+
+def test_chrome_error_page_is_blocked_from_the_fourth_load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Attempt 2 shape: loads 0-2 are real, load 3 is chrome-error:// (ERR_HTTP2_PROTOCOL_ERROR).
+    states: list[dict[str, Any]] = [_REAL_STATE, _REAL_STATE, _REAL_STATE, _CHROME_ERROR_STATE]
+    manifest, browser = _run_scripted(tmp_path, monkeypatch, states, variant_reloads=5)
+
+    assert manifest["captureStatus"] == "blocked"
+    (row,) = manifest["blockedCaptures"]
+    assert row["loadIndex"] == 3 and row["url"].startswith("chrome-error://")
+    assert "chrome-error-url" in row["evidence"] and "chrome-error-text" not in row["evidence"]
+    assert browser.reloads == 3
+
+
+def test_block_on_the_first_load_stops_before_any_other_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest, browser = _run_scripted(tmp_path, monkeypatch, [_RATE_LIMIT_STATE])
+    assert manifest["captureStatus"] == "blocked"
+    assert manifest["blockedCaptures"][0]["phase"] == "open"
+    assert browser.reloads == 0
+    assert {s["step"] for s in manifest["steps"]} == {"build-bundle", "open", "capture-blocked", "close"}
+
+
+def test_block_at_a_width_reload_discards_that_width(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # open + 3 variant reloads are real; the 768 width reload (load 4) is the block page.
+    states = [_REAL_STATE] * 5 + [_RATE_LIMIT_STATE]
+    manifest, _browser = _run_scripted(tmp_path, monkeypatch, states, widths=[1440, 768])
+    assert manifest["captureStatus"] == "blocked"
+    (row,) = manifest["blockedCaptures"]
+    assert (row["phase"], row["width"], row["loadIndex"]) == ("width", 768, 5)
+    assert "1440" in manifest["docHeightByWidth"] and "768" not in manifest["docHeightByWidth"]
+    assert not (tmp_path / "blocked" / "tokens-768.json").exists()
+
+
+def test_empty_document_at_viewport_height_is_implausible(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # No status, title or chrome-error signal: only "0 sections, 900px document, nothing to render".
+    quiet = {**_REAL_STATE, "title": "Loading", "docHeight": 900, "text": "", "surfaces": 0}
+    manifest, _browser = _run_scripted(tmp_path, monkeypatch, [quiet], sections=[], doc_height=900)
+    assert manifest["captureStatus"] == "blocked"
+    (row,) = manifest["blockedCaptures"]
+    assert row["phase"] == "width"
+    assert row["evidence"] == ["no-sections-at-viewport-height:docHeight=900"]
+    assert manifest["sections"] == []
+
+
+@pytest.mark.parametrize(
+    ("sections", "doc_height", "surfaces"),
+    [
+        ([], 900, 1),  # a canvas-only page legitimately has no sections
+        ([], 2400, 0),  # a tall document is real content
+        ([{"selector": ".hero", "top": 0, "height": 800}], 900, 0),  # a one-screen page with a section
+    ],
+)
+def test_plausible_pages_are_not_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sections: list[dict[str, Any]], doc_height: int, surfaces: int,
+) -> None:
+    state = {**_REAL_STATE, "surfaces": surfaces, "docHeight": doc_height}
+    manifest, _browser = _run_scripted(tmp_path, monkeypatch, [state], sections=sections, doc_height=doc_height)
+    assert manifest["captureStatus"] != "blocked"
+    assert "blockedCaptures" not in manifest
+
+
+def test_load_pause_spaces_loads_and_default_is_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(recon.capture_block.LOAD_PAUSE_ENV, raising=False)
+    manifest, browser = _run_scripted(tmp_path / "default", monkeypatch, [_REAL_STATE])
+    assert 7000 not in browser.waits and "loadPauseMs" not in manifest
+
+    manifest, browser = _run_scripted(tmp_path / "flag", monkeypatch, [_REAL_STATE], load_pause_ms=7000)
+    # 3 variant reloads + 1 width reload after the first load: four pauses, none before load 0.
+    assert browser.waits.count(7000) == 4 and manifest["loadPauseMs"] == 7000
+
+    monkeypatch.setenv(recon.capture_block.LOAD_PAUSE_ENV, "1500")
+    manifest, browser = _run_scripted(tmp_path / "env", monkeypatch, [_REAL_STATE])
+    assert browser.waits.count(1500) == 4 and manifest["loadPauseMs"] == 1500
+    manifest, browser = _run_scripted(tmp_path / "flag-wins", monkeypatch, [_REAL_STATE], load_pause_ms=0)
+    assert 1500 not in browser.waits
+
+
+def test_load_pause_rejects_bad_values() -> None:
+    resolve = recon.capture_block.resolve_load_pause_ms
+    assert resolve(None, {}) == 0
+    assert resolve(None, {recon.capture_block.LOAD_PAUSE_ENV: "250"}) == 250
+    assert resolve(10**9, {}) == recon.capture_block.MAX_LOAD_PAUSE_MS
+    with pytest.raises(ValueError):
+        resolve(-1, {})
+    with pytest.raises(ValueError):
+        resolve(None, {recon.capture_block.LOAD_PAUSE_ENV: "soon"})
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ({"status": 503}, ["http-status-503"]),
+        ({"title": "Access denied"}, ["block-title:Access denied"]),
+        ({"title": "Just a moment..."}, ["block-title:Just a moment..."]),
+        ({"title": "503 Service Unavailable"}, ["block-title:503 Service Unavailable"]),
+        ({"title": "Slow down"}, ["block-title:Slow down"]),
+        ({"text": "ERR_CONNECTION_RESET"}, ["chrome-error-text"]),
+        ({"text": "Too many requests, slow down"}, ["block-text"]),
+        ({"title": "500 Fifth Avenue", "status": 200}, []),
+        ({"title": "Ronnsquare - Conseil", "status": 200, "text": "x" * 500 + " slow down"}, []),
+        ({"status": 301}, []),
+        ({"status": True}, []),
+        (None, []),
+        ("page", []),
+    ],
+)
+def test_classify_page_state(state: Any, expected: list[str]) -> None:
+    assert recon.capture_block.classify_page_state(state) == expected
+
+
+def test_main_exits_one_and_reports_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    manifest = {"captureStatus": "blocked", "blockedCaptures": [{"loadIndex": 1}],
+                "steps": [{"step": "capture-blocked", "ok": False, "error": "reference loaded as a blocked/error page (x)"}]}
+    monkeypatch.setattr(recon, "run_recon", lambda *args, **kwargs: manifest)
+    assert recon.main(["https://example.com", "blocked", "sess", "--ref-root", str(tmp_path), "--load-pause-ms", "900"]) == 1
+    assert json.loads((tmp_path / "blocked" / "recon.json").read_text())["captureStatus"] == "blocked"
+    assert "blocked/error page" in capsys.readouterr().err
+
+
+def test_parse_args_load_pause_defaults_to_none() -> None:
+    assert recon.parse_args(["https://example.com", "c", "s"]).load_pause_ms is None
+    assert recon.parse_args(["https://example.com", "c", "s", "--load-pause-ms", "2000"]).load_pause_ms == 2000
+
+
+def test_fast_qa_refuses_a_blocked_recon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ui_clone.fast import qa
+
+    ref = tmp_path / "site"
+    ref.mkdir()
+    (ref / "recon.json").write_text(json.dumps({"captureStatus": "blocked", "blockedCaptures": [{}]}))
+    browser_calls: list[list[str]] = []
+
+    def no_browser(args: list[str]) -> subprocess.CompletedProcess[str]:
+        browser_calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(qa, "_run_agent_browser", no_browser)
+    rc = qa.run_qa("https://r", "http://i", "site", "s", ref_root=tmp_path, widths_override=None,
+                   slice_threshold=0.03, ssim_threshold=0.9)
+    assert rc == 1
+    report = json.loads((ref / "fast-qa-iteration.json").read_text())
+    assert report["pass"] is False and report["completion"]["tier"] == "INCOMPLETE"
+    (check,) = report["health"]["checks"]
+    assert check["name"] == "reference-capture" and "blocked" in check["detail"]
+    assert all(call[3:4] == ["close"] for call in browser_calls)  # only session cleanup, no navigation

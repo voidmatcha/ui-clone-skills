@@ -51,6 +51,7 @@ from PIL import Image, ImageDraw
 
 from ui_clone import canvas_motion
 from ui_clone.fast import (
+    capture_block,
     checker_limits,
     frame_uniformity,
     machine,
@@ -3636,6 +3637,15 @@ def run_qa(
         return report
 
     try:
+        blocked_reference = capture_block.blocked_recon_problem(recon)
+        if blocked_reference:
+            # Comparing a clone against a block/error page measures nothing.
+            health = {"checks": [{
+                "name": "reference-capture", "pass": False, "unmeasurable": True, "detail": blocked_reference,
+            }], "pass": False}
+            print(f"health FAIL: reference-capture=FAIL ({blocked_reference})")
+            save_report()
+            return 1
         health = run_health(
             ref_session,
             impl_session,

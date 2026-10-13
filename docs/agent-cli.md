@@ -223,6 +223,16 @@ means at least one `captureStatus` entry failed; inspect that entry's `error`
 before retrying. If `agent-browser` is not installed, recon exits cleanly with
 a `captureStatus` error entry instead of a traceback. Do not replace a failed canonical step with unrelated evidence.
 
+Recon probes the page after every load. A response status of 400 or more, a `chrome-error://`
+document, a known block title or text ("HTTP 429", "Slow down", "Access denied", "Just a moment",
+`ERR_*`), or no sections in a document no taller than the viewport with no canvas, video or iframe,
+makes the run `captureStatus: blocked`: `blockedCaptures` lists `width`, `loadIndex`, `phase`,
+`status`, `title`, `url` and `evidence` per hit, no further load is issued, and Fast QA, the
+default-done hook and teardown treat the reference as unmeasurable (`INCOMPLETE`), never `ok`.
+For a rate-limiting host re-run later with `--load-pause-ms <ms>` (or `UI_CLONE_LOAD_PAUSE_MS`;
+default 0, no pause) so loads are spaced at human pace. Recon does not retry, rotate identity or
+route around a block.
+
 ## Final QA
 
 ```bash

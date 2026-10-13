@@ -394,3 +394,19 @@ def test_module_entrypoint_dispatches(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert (ref / "TEARDOWN.md").is_file()
+
+
+def test_blocked_recon_is_reported_as_unmeasurable(tmp_path: Path) -> None:
+    ref = tmp_path / "site"
+    ref.mkdir()
+    _write(ref, "recon.json", {
+        "url": "https://example.com", "captureStatus": "blocked", "steps": [{"step": "open", "ok": True}],
+        "blockedCaptures": [{"phase": "variant", "loadIndex": 1, "width": 1440, "status": 429,
+                             "title": "HTTP 429", "evidence": ["http-status-429", "block-text"]}],
+    })
+
+    report = teardown.generate_report(ref)
+
+    assert "Recon status: blocked" in report
+    assert "Reference capture BLOCKED" in report
+    assert "variant load 1 width 1440: status 429, title 'HTTP 429', evidence http-status-429, block-text" in report

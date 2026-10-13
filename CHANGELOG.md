@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- Recon no longer records a rate-limit or error page as a valid capture. After every load it probes the
+  navigation status, URL, title and short body text; a status of 400 or more, a `chrome-error://` document, a
+  known block title/text, or no sections in a viewport-height document with nothing to render (no canvas,
+  video or iframe) sets `captureStatus: "blocked"` and lists each hit in `blockedCaptures` (width, load index,
+  phase, status, title, url, evidence). Recon then issues no further loads and writes no section specs.
+  Fast QA stops with a failing `reference-capture` health check, the default-done hook blocks, and the
+  teardown report names the blocked loads. `--load-pause-ms` / `UI_CLONE_LOAD_PAUSE_MS` spaces loads for a
+  rate-limiting host (default 0, unchanged); there is no retry, identity rotation or bypass. Found on
+  ronnsquare (serial6): attempt 1 read `ok` over an "HTTP 429" page (0 sections, 900 px), attempt 2 over Chrome
+  error pages from the fourth load. Fixtures reproduce both shapes; no live run, and the pilot artifacts were
+  not re-processed.
 - Reveal-trigger groups split-text spans (one per character or word, two or more under
   the same text-bearing parent) and compares the paragraph: identical clone text
   and the group's any-member-visible reveal timing. Un-groupable candidates and groups

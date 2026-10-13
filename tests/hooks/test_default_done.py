@@ -709,3 +709,13 @@ def test_stop_blocks_a_limit_tier_whose_motion_results_predate_the_implementatio
         os.utime(rerun, (now, now))
     allowed = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
     assert not _blocked(allowed.stdout), allowed.stdout[:400]
+
+
+def test_stop_blocks_a_blocked_recon_even_with_passing_qa(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    (ref / "recon.json").write_text(json.dumps({"url": "https://example.org", "captureStatus": "blocked"}))
+    _mark(ref)
+    _write_passing_qa(ref)
+    r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(r.stdout), r.stdout[:400]
+    assert "captureStatus blocked" in r.stdout

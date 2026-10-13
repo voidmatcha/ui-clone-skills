@@ -420,6 +420,19 @@ def _summary_section(
         passed = [str(row.get("step")) for row in steps if isinstance(row, dict) and row.get("ok")]
         lines.append(f"- Recon steps passed: {', '.join(passed) if passed else '(none)'}")
         lines.append(f"- Recon status: {recon.get('captureStatus', 'unknown')}")
+        blocked = recon.get("blockedCaptures")
+        if recon.get("captureStatus") == "blocked" or blocked:
+            lines.append(
+                "- Reference capture BLOCKED: the run is unmeasurable (INCOMPLETE); "
+                "evidence below is from a block/error page, not the reference."
+            )
+            for row in blocked if isinstance(blocked, list) else []:
+                if isinstance(row, dict):
+                    lines.append(
+                        f"  - {row.get('phase')} load {row.get('loadIndex')} width {row.get('width')}: "
+                        f"status {row.get('status')}, title {row.get('title')!r}, "
+                        f"evidence {', '.join(str(e) for e in row.get('evidence') or [])}"
+                    )
     elif isinstance(pipeline_state, dict):
         completed = pipeline_state.get("completed_steps") or []
         current = pipeline_state.get("current_gate", "unknown")

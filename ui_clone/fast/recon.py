@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from ui_clone.fast import scroll_driver
+from ui_clone.fast import capture_block, scroll_driver
 
 PROBES_DIR = Path(__file__).resolve().parents[2] / "skills" / "ui-reverse-engineering" / "scripts" / "probes"
 BUILD_BUNDLE_JS = PROBES_DIR / "build-bundle.js"
@@ -649,6 +649,7 @@ def _run_recon_with_browser(
     widths: list[int],
     timeout_ms: int,
     browser: Any,
+    load_pause_ms: int | None = None,
 ) -> dict[str, Any]:
     validate_url(url)
     validate_component(component)
@@ -660,6 +661,9 @@ def _run_recon_with_browser(
     specs_dir.mkdir(parents=True, exist_ok=True)
 
     steps: list[StepResult] = []
+    pause_ms = capture_block.resolve_load_pause_ms(load_pause_ms)
+    guard = capture_block.LoadGuard(pause_ms)
+    browser = capture_block.GuardedBrowser(browser, guard)
     manifest: dict[str, Any] = {
         "url": url,
         "component": component,
@@ -675,6 +679,19 @@ def _run_recon_with_browser(
         "artifacts": {},
         "steps": [],
     }
+    if pause_ms:
+        manifest["loadPauseMs"] = pause_ms
+
+    def finish_blocked() -> dict[str, Any]:
+        """A load was a block/error page: stop here so nothing downstream reads it as the reference."""
+        steps.append(StepResult(
+            "capture-blocked", False, guard.summary(),
+            detail={"blockedCount": len(guard.blocked_captures)},
+        ))
+        manifest["blockedCaptures"] = guard.blocked_captures
+        manifest["steps"] = [s.to_json() for s in steps]
+        manifest["captureStatus"] = "blocked"
+        return manifest
 
     # Step: build bundle + init wrapper.
     bundle_path = out_dir / "probes.bundle.js"
@@ -704,6 +721,8 @@ def _run_recon_with_browser(
         manifest["steps"] = [s.to_json() for s in steps]
         manifest["captureStatus"] = "error"
         return manifest  # fatal per contract: page could not be opened at all
+    if guard.blocked:
+        return finish_blocked()
 
     # Step: intro settle.
     try:
@@ -733,12 +752,15 @@ def _run_recon_with_browser(
         steps.append(StepResult("load-lifecycle", False, str(exc)))
 
     # Step: reference variants (random per-load themes).
+    guard.phase = "variant"
     try:
         variants = detect_reference_variants(browser, out_dir, int(manifest.get("introSettleMs") or 0))
         manifest["referenceVariants"] = variants
         steps.append(StepResult("reference-variants", True, detail={"distinct": variants["distinct"]}))
     except Exception as exc:  # noqa: BLE001 - evidence-gathering step, never fatal
         steps.append(StepResult("reference-variants", False, str(exc)))
+    if guard.blocked:
+        return finish_blocked()
 
     # Step: settle scroll (lazy content) + page-level probes at 1440.
     try:
@@ -803,6 +825,7 @@ def _run_recon_with_browser(
     dynamic_states: list[dict[str, Any]] = []
     dynamic_errors: list[dict[str, Any]] = []
     dynamic_scan_limited = False
+    guard.phase = "width"
     for width in widths:
         step_name = f"tokens-sweep-{width}"
         try:
@@ -811,6 +834,8 @@ def _run_recon_with_browser(
             # during boot. Reload after resizing so Lenis/ScrollTrigger and the
             # CSS layout agree before measuring the reachable height.
             browser.reload()
+            if guard.blocked:
+                break
             browser.wait_ms(max(300, int(manifest.get("introSettleMs") or 0)))
             tokens = browser.eval_json("(() => tokensProbe())()")
             tokens_by_width[width] = tokens
@@ -820,6 +845,13 @@ def _run_recon_with_browser(
 
             doc_height = page_scroll_height(browser)
             manifest["docHeightByWidth"][str(width)] = doc_height
+            page_sections = (tokens.get("page") or {}).get("sections") if isinstance(tokens, dict) else None
+            if guard.check_sections(
+                len(page_sections) if isinstance(page_sections, list) else 0,
+                doc_height, DEFAULT_VIEWPORT_HEIGHT,
+            ):
+                tokens_by_width.pop(width, None)
+                break
             width_sweep_dir = sweep_dir / str(width)
             width_sweep_dir.mkdir(parents=True, exist_ok=True)
             offsets: list[int] = []
@@ -896,6 +928,9 @@ def _run_recon_with_browser(
             ))
         except Exception as exc:  # noqa: BLE001
             steps.append(StepResult(step_name, False, str(exc)))
+
+    if guard.blocked:
+        return finish_blocked()
 
     manifest["dynamicSectionStates"] = {
         "status": "incomplete" if dynamic_errors or dynamic_scan_limited
@@ -1031,6 +1066,7 @@ def run_recon(
     widths: list[int],
     timeout_ms: int,
     browser_factory: Any = AgentBrowser,
+    load_pause_ms: int | None = None,
 ) -> dict[str, Any]:
     """Run recon and close its owned session on every return/exception path."""
     ref_root = ref_root.expanduser().resolve()
@@ -1046,6 +1082,7 @@ def run_recon(
             widths=widths,
             timeout_ms=timeout_ms,
             browser=browser,
+            load_pause_ms=load_pause_ms,
         )
         return manifest
     finally:
@@ -1069,6 +1106,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--ref-root", default="tmp/ref")
     parser.add_argument("--widths", default=",".join(str(w) for w in DEFAULT_WIDTHS))
     parser.add_argument("--timeout-ms", type=int, default=DEFAULT_TIMEOUT_MS)
+    parser.add_argument(
+        "--load-pause-ms",
+        type=int,
+        default=None,
+        help=f"pause between page loads for a rate-limiting host (default 0; env {capture_block.LOAD_PAUSE_ENV})",
+    )
     parser.add_argument(
         "--intent",
         choices=("clone", "capture", "decode"),
@@ -1097,6 +1140,7 @@ def main(argv: list[str] | None = None) -> int:
             ref_root=ref_root,
             widths=widths,
             timeout_ms=args.timeout_ms,
+            load_pause_ms=args.load_pause_ms,
         )
     except ValueError as exc:
         print(f"recon: {exc}", file=sys.stderr)
@@ -1126,6 +1170,8 @@ def main(argv: list[str] | None = None) -> int:
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"Wrote {manifest_path}")
+    if manifest.get("captureStatus") == "blocked":
+        print(f"recon: {capture_block.blocked_message(manifest)}", file=sys.stderr)
     return 0 if manifest.get("captureStatus") == "ok" else 1
 
 

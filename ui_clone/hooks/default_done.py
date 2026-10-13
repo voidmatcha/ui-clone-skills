@@ -44,6 +44,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ui_clone.fast.capture_block import blocked_recon_problem
 from ui_clone.fast.checker_limits import TIER_LIMITS
 from ui_clone.fast.motion_receipts import final_completion
 from ui_clone.fast.motion_receipts import newest_impl_mtime as _newest_impl_mtime
@@ -163,6 +164,9 @@ def _resolve_impl_root(ref_dir: Path, project_root: Path) -> Path:
 def _qa_problem(ref_dir: Path, project_root: Path) -> str | None:
     """Blocking reason for `ref_dir`'s fast QA, or None when it is clean."""
     component = ref_dir.name
+    blocked = blocked_recon_problem(load_json_safe(ref_dir / "recon.json"))
+    if blocked:
+        return f"'{component}': {blocked}"
     qa_path = ref_dir / "fast-qa.json"
     if not qa_path.is_file():
         return (
