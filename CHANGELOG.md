@@ -16,6 +16,12 @@
   stdin (ffmpeg, a browser CLI) had consumed the start of the next target line, which cut
   `.nav-link` to `v-link`, `.nav-icon` to `con` and `.expertise-card` to `xpertise-card`. The
   `unmeasurable-after-retry` status on those rows came from the measurements, not from the cut name.
+- The hover affected-selector fallback no longer derives targets a pointer can never reach:
+  `:not(:hover)` rules, markers inside `:has()/:is()/:where()/:not()`, and pseudo-element
+  targets are skipped, so the next rule or the activation itself is measured. Run5 pragadheesh:
+  `.expertise-card` was rewritten to `.expertise-list:has(.expertise-card) .expertise-card:not(:hover)`,
+  which drops the hovered card after pointer movement (`found:false`), and `.nav-icon` to
+  `.nav-icon::after`, which `querySelectorAll` never matches. `validation_error` is unchanged.
 - A Fast QA `PASS` no longer survives a failing, unmeasurable or unrun applicable motion check: `with_motion` makes it `INCOMPLETE` (found on pragadheesh run5, where click and hover failed yet the stored tier read `PASS`). Motion rows all covered by receipts turn a Fast QA `PASS` into `PASS_WITH_CHECKER_LIMITS`.
 - The completion tier is derived in one place (`motion_receipts.final_completion`) from the Fast QA
   rows and the motion files as they are now; `python -m ui_clone.fast completion <component>`

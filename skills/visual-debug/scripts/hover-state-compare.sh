@@ -1509,6 +1509,7 @@ affected_selector_for_hover() {  # <activation-selector>
   python3 - "$REF_DIR/transition-spec.json" "$HOVER_CSS" "$1" <<'PY'
 import json
 import hashlib
+import re
 import sys
 from pathlib import Path
 
@@ -1610,6 +1611,29 @@ def has_fresh_measured_absence(ref_dir, selector):
         if isinstance(row, dict)
     )
 
+def derived_affected(raw, marker, activation):
+    """Derive a measurable affected selector from a CSSOM hover rule.
+
+    Returns "" when the rule cannot name a measurable element, so the caller
+    moves on to the next rule or measures the activation itself:
+    - `:not(:hover)` rules style the idle siblings. After the pointer moves the
+      hovered element no longer matches, so the target is never found.
+    - A marker inside `:has()/:is()/:where()/:not()` is a condition on the
+      activation, not the selector path; rewriting it drops the hover
+      condition and changes what the selector matches.
+    - A pseudo-element target is not reachable through querySelectorAll, so
+      the measurement set is always empty.
+    """
+    if re.search(r":not\([^)]*:hover", raw):
+        return ""
+    position = raw.index(marker)
+    if raw.count("(", 0, position) > raw.count(")", 0, position):
+        return ""
+    affected = raw.replace(marker, activation, 1).strip()
+    if re.search(r"::[a-zA-Z-]+|:(?:before|after|first-line|first-letter)\b", affected):
+        return ""
+    return affected
+
 spec = load(spec_path)
 spec_claims_activation = False
 for item in spec.get("transitions") or []:
@@ -1651,7 +1675,7 @@ for item in rules:
     raw = str(item.get("selector") or "").split(",", 1)[0].strip()
     marker = f"{activation}:hover"
     if marker in raw:
-        affected = raw.replace(marker, activation, 1).strip()
+        affected = derived_affected(raw, marker, activation)
         if affected and affected != activation:
             print(affected)
             raise SystemExit(0)
