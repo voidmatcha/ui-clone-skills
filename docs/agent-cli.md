@@ -233,6 +233,15 @@ For a rate-limiting host re-run later with `--load-pause-ms <ms>` (or `UI_CLONE_
 default 0, no pause) so loads are spaced at human pace. Recon does not retry, rotate identity or
 route around a block.
 
+`agent-browser open`/`reload` fail after a fixed ~25s navigation wait that no env var or flag extends, so
+a slow page can fail the command with its document already committed. Recon probes the document on that
+timeout: if one exists it continues (waiting up to 20s for `interactive`), otherwise it retries once after a
+3s backoff; a second timeout with no document makes the run `captureStatus: incomplete`. Each timeout and
+its recovery (`continued-without-retry`, `retry-succeeded`, `continued-after-retry`, `failed`) is recorded in
+`detail.loadEvents` of the step that issued the load and in `navigationTimeouts`; Fast QA reports the same
+list and fails `page-navigation` when a load never committed. A recovered load still goes through the
+blocked-page probe above.
+
 ## Final QA
 
 ```bash

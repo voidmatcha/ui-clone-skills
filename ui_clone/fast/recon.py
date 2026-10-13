@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from ui_clone.fast import capture_block, scroll_driver
+from ui_clone.fast import capture_block, navigation_recovery, scroll_driver
 
 PROBES_DIR = Path(__file__).resolve().parents[2] / "skills" / "ui-reverse-engineering" / "scripts" / "probes"
 BUILD_BUNDLE_JS = PROBES_DIR / "build-bundle.js"
@@ -142,6 +142,10 @@ class ReconError(RuntimeError):
     """Raised for a fatal recon failure (the page could not be opened at all)."""
 
 
+class NavigationTimeoutError(ReconError):
+    """open/reload timed out twice and no document exists (the page never committed)."""
+
+
 @dataclass
 class StepResult:
     """One manifest-recorded step outcome. `ok=False` never raises — the
@@ -192,6 +196,7 @@ class AgentBrowser:
     def __init__(self, session: str, timeout_ms: int = DEFAULT_TIMEOUT_MS) -> None:
         self.session = session
         self.timeout_s = max(timeout_ms, 1000) / 1000.0
+        self.load_events: list[dict[str, Any]] = []
 
     def _run(self, args: list[str], *, input_text: str | None = None, timeout_s: float | None = None) -> subprocess.CompletedProcess[str]:
         cmd = ["agent-browser", "--session", self.session, *args]
@@ -207,20 +212,56 @@ class AgentBrowser:
         except OSError as exc:  # FileNotFoundError: agent-browser is not installed
             raise ReconError(f"agent-browser could not be run: {exc}") from exc
 
+    def _attempt(self, args: list[str]) -> navigation_recovery.NavResult:
+        try:
+            proc = self._run(args, timeout_s=self.timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            return navigation_recovery.NavResult(False, True, f"{exc}"[:500])
+        if proc.returncode == 0:
+            return navigation_recovery.NavResult(True)
+        text = (proc.stderr or "").strip() or (proc.stdout or "").strip()
+        return navigation_recovery.NavResult(
+            False, navigation_recovery.is_timeout_text(text), f"rc={proc.returncode}: {text[:2000]}")
+
+    def _document_state(self) -> dict[str, Any] | None:
+        try:
+            return navigation_recovery.parse_document_state(
+                self.eval_json(navigation_recovery.DOCUMENT_STATE_SCRIPT))
+        except (RuntimeError, ReconError, subprocess.TimeoutExpired):
+            return None
+
+    def _navigate(self, command: str, args: list[str], url: str | None) -> None:
+        """Run open/reload; a fixed-wait timeout is recovered and recorded, never hidden.
+
+        agent-browser waits ~25s for navigation and no env var or flag changes
+        that, so a slow page fails the command with the document already there.
+        """
+        try:
+            event = navigation_recovery.navigate_with_recovery(
+                lambda: self._attempt(args), self._document_state, command=command, url=url)
+        except navigation_recovery.NavigationTimeout as exc:
+            self.load_events.append(exc.event)
+            raise NavigationTimeoutError(str(exc)) from exc
+        except RuntimeError as exc:
+            raise ReconError(f"agent-browser {command} failed ({exc})") from exc
+        if event:
+            self.load_events.append(event)
+
+    def drain_load_events(self) -> list[dict[str, Any]]:
+        """Navigation timeouts/recoveries since the last drain."""
+        events, self.load_events = self.load_events, []
+        return events
+
     def open(self, url: str, *, init_script: str | None = None) -> None:
         args: list[str] = []
         if init_script:
             # The persistent browser daemon may have a different working directory.
             args += ["--init-script", str(Path(init_script).expanduser().resolve())]
         args += ["open", url]
-        proc = self._run(args, timeout_s=self.timeout_s)
-        if proc.returncode != 0:
-            raise ReconError(f"agent-browser open failed (rc={proc.returncode}): {proc.stderr.strip()[:2000]}")
+        self._navigate("open", args, url)
 
     def reload(self) -> None:
-        proc = self._run(["reload"], timeout_s=self.timeout_s)
-        if proc.returncode != 0:
-            raise ReconError(f"agent-browser reload failed: {proc.stderr.strip()[:500]}")
+        self._navigate("reload", ["reload"], None)
 
     def set_viewport(self, width: int, height: int) -> None:
         proc = self._run(["set", "viewport", str(width), str(height)])
@@ -640,6 +681,23 @@ def build_manifest_sections(
     return out
 
 
+class _StepLog(list):
+    """Step list that attaches navigation timeouts/recoveries to the step that caused them."""
+
+    def __init__(self, browser: Any, sink: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self._browser = browser
+        self._sink = sink
+
+    def append(self, step: StepResult) -> None:
+        drain = getattr(self._browser, "drain_load_events", None)
+        events = drain() if callable(drain) else []
+        if events:
+            step.detail["loadEvents"] = events
+            self._sink.extend(events)
+        super().append(step)
+
+
 def _run_recon_with_browser(
     url: str,
     component: str,
@@ -660,10 +718,11 @@ def _run_recon_with_browser(
     specs_dir = out_dir / "specs"
     specs_dir.mkdir(parents=True, exist_ok=True)
 
-    steps: list[StepResult] = []
     pause_ms = capture_block.resolve_load_pause_ms(load_pause_ms)
     guard = capture_block.LoadGuard(pause_ms)
     browser = capture_block.GuardedBrowser(browser, guard)
+    load_events: list[dict[str, Any]] = []
+    steps = _StepLog(browser, load_events)
     manifest: dict[str, Any] = {
         "url": url,
         "component": component,
@@ -690,6 +749,8 @@ def _run_recon_with_browser(
         ))
         manifest["blockedCaptures"] = guard.blocked_captures
         manifest["steps"] = [s.to_json() for s in steps]
+        if load_events:
+            manifest["navigationTimeouts"] = load_events
         manifest["captureStatus"] = "blocked"
         return manifest
 
@@ -719,7 +780,10 @@ def _run_recon_with_browser(
     except (ReconError, RuntimeError, subprocess.TimeoutExpired) as exc:
         steps.append(StepResult("open", False, str(exc)))
         manifest["steps"] = [s.to_json() for s in steps]
-        manifest["captureStatus"] = "error"
+        if load_events:
+            manifest["navigationTimeouts"] = load_events
+        # A page that never committed is not a recon error to retry blindly: the evidence is incomplete.
+        manifest["captureStatus"] = "incomplete" if isinstance(exc, NavigationTimeoutError) else "error"
         return manifest  # fatal per contract: page could not be opened at all
     if guard.blocked:
         return finish_blocked()
@@ -1053,6 +1117,8 @@ def _run_recon_with_browser(
     manifest["sections"] = build_manifest_sections(spec_tokens or {}, specs_written, clip_ancestry)
 
     manifest["steps"] = [s.to_json() for s in steps]
+    if load_events:
+        manifest["navigationTimeouts"] = load_events
     manifest["captureStatus"] = "ok" if all(s.ok for s in steps) else "partial"
     return manifest
 

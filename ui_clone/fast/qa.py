@@ -56,6 +56,7 @@ from ui_clone.fast import (
     frame_uniformity,
     machine,
     motion_receipts,
+    navigation_recovery,
     scroll_driver,
     stochastic,
 )
@@ -171,12 +172,44 @@ def _run_agent_browser(args: list[str]) -> subprocess.CompletedProcess[str]:
         )
 
 
+# Navigation timeouts and how each was recovered, for the report (never hidden).
+NAVIGATION_EVENTS: list[dict[str, Any]] = []
+
+
+def _navigate(session: str, command: str, args: list[str], url: str | None) -> None:
+    """open/reload that survives agent-browser's fixed ~25s navigation wait.
+
+    A timeout with a document already committed continues; with none it retries
+    once. A page that never commits is recorded as unrecovered so the report
+    cannot pass on a blank page. Non-timeout failures keep the old behavior.
+    """
+    def run() -> navigation_recovery.NavResult:
+        proc = _run_agent_browser(args)
+        if not isinstance(proc, subprocess.CompletedProcess) or proc.returncode == 0:
+            return navigation_recovery.NavResult(True)
+        text = (proc.stderr or "").strip() or (proc.stdout or "").strip()
+        timed_out = proc.returncode == 124 or navigation_recovery.is_timeout_text(text)
+        return navigation_recovery.NavResult(False, timed_out, f"rc={proc.returncode}: {text[:300]}")
+
+    def probe() -> dict[str, Any] | None:
+        return navigation_recovery.parse_document_state(_eval_text(session, navigation_recovery.DOCUMENT_STATE_SCRIPT))
+
+    try:
+        event = navigation_recovery.navigate_with_recovery(run, probe, command=command, url=url)
+    except navigation_recovery.NavigationTimeout as exc:
+        event = exc.event
+    except RuntimeError:
+        return
+    if event:
+        NAVIGATION_EVENTS.append({"session": session, **event})
+
+
 def _open(session: str, url: str) -> None:
-    _run_agent_browser(["agent-browser", "--session", session, "open", url])
+    _navigate(session, "open", ["agent-browser", "--session", session, "open", url], url)
 
 
 def _reload(session: str) -> None:
-    _run_agent_browser(["agent-browser", "--session", session, "reload"])
+    _navigate(session, "reload", ["agent-browser", "--session", session, "reload"], None)
 
 
 def _open_at_width(session: str, url: str, width: int) -> None:
@@ -3557,6 +3590,7 @@ def run_qa(
     jobs: int = 2,
 ) -> int:
     validate_component(component)
+    NAVIGATION_EVENTS.clear()
     out_root = ref_root / component
     out_root.mkdir(parents=True, exist_ok=True)
     # Canonical report filenames are the latest-run entrypoints, but their
@@ -3610,7 +3644,17 @@ def run_qa(
             })
             health["checks"] = checks
             health["pass"] = health["pass"] and unchanged
+        unrecovered = [e for e in NAVIGATION_EVENTS if e.get("recovery") == "failed"]
+        if unrecovered and isinstance(health, dict):
+            health["checks"] = [*health.get("checks", []), {
+                "name": "page-navigation", "pass": False, "unmeasurable": True,
+                "detail": "; ".join(f"{e['session']} {e['command']} {e.get('url') or ''}: timed out, no document"
+                                    for e in unrecovered) + " (the page never committed; re-run QA)",
+            }]
+            health["pass"] = False
         report = build_report(component, ref_url, impl_url, width_reports, gpu_results, health, recon, out_root)
+        if NAVIGATION_EVENTS:
+            report["navigationTimeouts"] = list(NAVIGATION_EVENTS)
         report["machine"] = machine.summary(machine_start, machine.snapshot())
         if implementation_inputs is not None:
             report["implementationInputs"] = implementation_inputs

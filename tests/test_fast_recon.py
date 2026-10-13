@@ -1245,3 +1245,148 @@ def test_fast_qa_refuses_a_blocked_recon(tmp_path: Path, monkeypatch: pytest.Mon
     (check,) = report["health"]["checks"]
     assert check["name"] == "reference-capture" and "blocked" in check["detail"]
     assert all(call[3:4] == ["close"] for call in browser_calls)  # only session cleanup, no navigation
+
+
+# ---------------------------------------------------------------------------
+# slow loads: agent-browser open fails after its fixed ~25s navigation wait
+# ---------------------------------------------------------------------------
+
+_TIMEOUT_STDERR = "Operation timed out. The page may still be loading or the element may not exist."
+_COMMITTED = {"url": "https://example.com/", "readyState": "complete", "hasDocument": True}
+_BLANK = {"url": "about:blank", "readyState": "complete", "hasDocument": True}
+
+
+class SlowOpenBrowser(recon.AgentBrowser):
+    """Real AgentBrowser open/reload over a scripted CLI; everything else is FakeBrowser."""
+
+    def __init__(self, session: str, timeout_ms: int = 0, *, open_results: list[tuple[int, str]],
+                 doc_states: list[dict[str, Any]], page_state: dict[str, Any] | None = None) -> None:
+        super().__init__(session, timeout_ms=max(timeout_ms, 1000))
+        self._fake = FakeBrowser(session)
+        self.open_results = list(open_results)
+        self.doc_states = list(doc_states)
+        self.page_state = page_state
+        self.cli: list[list[str]] = []
+
+    def _run(self, args: list[str], *, input_text: str | None = None,
+             timeout_s: float | None = None) -> subprocess.CompletedProcess[str]:
+        self.cli.append(args)
+        if args[-2:-1] == ["open"] and args[-1] == "about:blank":
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if "open" in args or args == ["reload"]:
+            rc, err = self.open_results.pop(0) if self.open_results else (0, "")
+            return subprocess.CompletedProcess(args, rc, "", err)
+        raise AssertionError(f"unexpected CLI call {args}")
+
+    def eval_json(self, script: str) -> Any:
+        if script == recon.navigation_recovery.DOCUMENT_STATE_SCRIPT:
+            state = self.doc_states.pop(0) if len(self.doc_states) > 1 else self.doc_states[0]
+            return json.dumps(state)
+        if script == recon.capture_block.PAGE_STATE_SCRIPT and self.page_state is not None:
+            return self.page_state
+        return self._fake.eval_json(script)
+
+    def set_viewport(self, width: int, height: int) -> None:
+        self._fake.set_viewport(width, height)
+
+    def wait_ms(self, ms: int) -> None:
+        pass
+
+    def screenshot(self, path: Path) -> None:
+        self._fake.screenshot(path)
+
+    def scroll(self, direction: str, px: int) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+def _recon_slow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **browser_kwargs: Any) -> tuple[dict[str, Any], SlowOpenBrowser]:
+    monkeypatch.setattr(recon, "build_bundle", lambda path: path.write_text("function motionProbe() {}"))
+    monkeypatch.setattr(recon, "measure_intro_settle", lambda browser: 0)
+    monkeypatch.setattr(recon, "detect_reference_variants", lambda *args: {"loads": 1, "distinct": 1})
+    monkeypatch.setattr(recon.navigation_recovery.time, "sleep", lambda _s: None)
+    made: list[SlowOpenBrowser] = []
+
+    def factory(session: str, timeout_ms: int = 0) -> SlowOpenBrowser:
+        made.append(SlowOpenBrowser(session, timeout_ms, **browser_kwargs))
+        return made[0]
+
+    manifest = recon.run_recon("https://example.com", "slow", "slow-session", ref_root=tmp_path,
+                               widths=[390], timeout_ms=5000, browser_factory=factory)
+    return manifest, made[0]
+
+
+def _open_attempts(browser: SlowOpenBrowser) -> int:
+    return sum(1 for args in browser.cli if args[-2:] == ["open", "https://example.com"])
+
+
+def test_open_timeout_with_document_continues_and_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest, browser = _recon_slow(tmp_path, monkeypatch, open_results=[(1, _TIMEOUT_STDERR)], doc_states=[_COMMITTED])
+    assert _open_attempts(browser) == 1  # continued, no retry
+    open_step = next(s for s in manifest["steps"] if s["step"] == "open")
+    assert open_step["ok"] is True
+    event = open_step["detail"]["loadEvents"][0]
+    assert event["command"] == "open" and event["recovery"] == "continued-without-retry"
+    assert event["documentState"]["readyState"] == "complete" and "timed out" in event["firstError"]
+    assert manifest["navigationTimeouts"][0] is event
+    assert manifest["captureStatus"] == "ok"
+
+
+def test_open_timeout_while_loading_waits_for_interactive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    loading = {**_COMMITTED, "readyState": "loading"}
+    manifest, _ = _recon_slow(
+        tmp_path, monkeypatch, open_results=[(1, _TIMEOUT_STDERR)],
+        doc_states=[loading, loading, {**_COMMITTED, "readyState": "interactive"}])
+    event = manifest["navigationTimeouts"][0]
+    assert event["recovery"] == "continued-without-retry"
+    assert event["finalReadyState"] == "interactive" and event["settleWaitedS"] == 2.0
+
+
+def test_open_timeout_without_document_retries_once_then_incomplete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest, browser = _recon_slow(
+        tmp_path, monkeypatch, open_results=[(1, _TIMEOUT_STDERR), (1, _TIMEOUT_STDERR)], doc_states=[_BLANK])
+    assert _open_attempts(browser) == 2  # one retry, bounded
+    assert manifest["captureStatus"] == "incomplete"
+    open_step = next(s for s in manifest["steps"] if s["step"] == "open")
+    assert open_step["ok"] is False
+    assert "timed out twice" in open_step["error"] and "no document exists" in open_step["error"]
+    event = open_step["detail"]["loadEvents"][0]
+    assert event["recovery"] == "failed" and event["attempts"] == 2 and event["timeouts"] == 2
+    assert manifest["navigationTimeouts"] == [event]
+
+
+def test_open_timeout_then_retry_succeeds_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest, browser = _recon_slow(tmp_path, monkeypatch, open_results=[(1, _TIMEOUT_STDERR), (0, "")], doc_states=[_BLANK])
+    assert _open_attempts(browser) == 2
+    event = manifest["navigationTimeouts"][0]
+    assert event["recovery"] == "retry-succeeded" and event["attempts"] == 2
+    assert manifest["captureStatus"] == "ok"
+
+
+def test_non_timeout_open_failure_is_not_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest, browser = _recon_slow(
+        tmp_path, monkeypatch, open_results=[(1, "net::ERR_NAME_NOT_RESOLVED")], doc_states=[_BLANK])
+    assert _open_attempts(browser) == 1
+    assert manifest["captureStatus"] == "error"
+    assert "ERR_NAME_NOT_RESOLVED" in next(s for s in manifest["steps"] if s["step"] == "open")["error"]
+    assert "navigationTimeouts" not in manifest
+
+
+def test_recovered_open_still_goes_through_blocked_page_detection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    blocked = {"url": "https://example.com/", "title": "HTTP 429", "status": 429, "viewportHeight": 900,
+               "docHeight": 900, "text": "Slow down", "surfaces": 0}
+    manifest, _ = _recon_slow(tmp_path, monkeypatch, open_results=[(1, _TIMEOUT_STDERR)],
+                              doc_states=[_COMMITTED], page_state=blocked)
+    assert manifest["captureStatus"] == "blocked"
+    assert manifest["blockedCaptures"][0]["status"] == 429
+    assert manifest["navigationTimeouts"][0]["recovery"] == "continued-without-retry"
+
+
+def test_reload_timeout_is_recorded_on_the_width_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest, _ = _recon_slow(tmp_path, monkeypatch, open_results=[(0, ""), (1, _TIMEOUT_STDERR)], doc_states=[_COMMITTED])
+    step = next(s for s in manifest["steps"] if s["step"] == "tokens-sweep-390")
+    assert step["ok"] is True
+    assert step["detail"]["loadEvents"][0]["command"] == "reload"
+    assert step["detail"]["loadEvents"][0]["recovery"] == "continued-without-retry"

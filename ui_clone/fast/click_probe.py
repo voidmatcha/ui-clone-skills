@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ui_clone.fast import navigation_recovery
+
 SETTLE_POLL_S = 0.5
 QUIET_S = 1.5  # no new resource entry for this long ends the fetch window
 MAX_WAIT_S = 10.0
@@ -116,6 +118,32 @@ def _ab(session: str, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 124, "", "agent-browser timed out")
 
 
+def _navigate(session: str, command: str, url: str | None, out: dict[str, Any]) -> None:
+    """open/reload that survives agent-browser's fixed ~25s navigation wait; the outcome lands in ``out``."""
+    args = [command, url] if url else [command]
+
+    def run() -> navigation_recovery.NavResult:
+        proc = _ab(session, *args)
+        if proc.returncode == 0:
+            return navigation_recovery.NavResult(True)
+        text = (proc.stderr or proc.stdout or "").strip()
+        return navigation_recovery.NavResult(
+            False, proc.returncode == 124 or navigation_recovery.is_timeout_text(text), f"rc={proc.returncode}: {text[:300]}")
+
+    def probe() -> dict[str, Any] | None:
+        return navigation_recovery.parse_document_state(_eval_json(session, navigation_recovery.DOCUMENT_STATE_SCRIPT))
+
+    try:
+        event = navigation_recovery.navigate_with_recovery(run, probe, command=command, url=url)
+    except navigation_recovery.NavigationTimeout as exc:
+        event = exc.event
+        out["error"] = str(exc)
+    except RuntimeError:
+        return
+    if event:
+        out.setdefault("navigationTimeouts", []).append(event)
+
+
 def _eval_json(session: str, js: str) -> Any:
     """Eval ``js`` and unwrap agent-browser's (possibly double-encoded) JSON output."""
     value: Any = (_ab(session, "eval", js).stdout or "").strip()
@@ -136,9 +164,11 @@ def probe_side(session: str, url: str, selector: str, *, width: int, height: int
     """Open ``url`` fresh, click the first visible ``selector`` match, and record what loads and where it settles."""
     out: dict[str, Any] = {"url": url, "clicked": False, "fetches": [], "settled": [], "error": None}
     try:
-        _ab(session, "open", url)
+        _navigate(session, "open", url, out)
+        if out["error"]:
+            return out
         _ab(session, "set", "viewport", str(width), str(height))
-        _ab(session, "reload")
+        _navigate(session, "reload", None, out)
         time.sleep(max(3.0, intro_settle_ms / 1000.0 + 0.5))
         locate = _LOCATE_JS % {"selector": json.dumps(selector)}
         _eval_json(session, locate)  # scrolls the target into view; the second pass reads the final position

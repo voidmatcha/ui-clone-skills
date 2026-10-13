@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- Recon, Fast QA and the click probe survive slow loads. `agent-browser open`/`reload` wait a fixed ~25s for
+  navigation and neither `AGENT_BROWSER_DEFAULT_TIMEOUT` nor a per-command `--timeout` changes it (measured on
+  agent-browser 0.37.1 against a local page with a stalled subresource: both still failed at ~26s, leaving the
+  committed document in `readyState: loading`). On that timeout the document is now probed: if one exists the
+  run continues after a bounded wait for `interactive`; otherwise the command is retried once after a 3s
+  backoff, and a second timeout with no document ends recon `captureStatus: "incomplete"` with the reason in
+  the `open` step. Every timeout and recovery is recorded: `detail.loadEvents` on the step that issued the
+  load, a top-level `navigationTimeouts` in `recon.json`, and `navigationTimeouts` in the Fast QA report (an
+  unrecovered one adds a failing `page-navigation` health check). A recovered load still goes through the
+  blocked-page probe; non-timeout failures are not retried. Found on oumahi.art (`load` after ~23-30s).
+  Fixtures only; no live run, and the pilot artifacts were not re-processed.
 - Recon no longer records a rate-limit or error page as a valid capture. After every load it probes the
   navigation status, URL, title and short body text; a status of 400 or more, a `chrome-error://` document, a
   known block title/text, or no sections in a viewport-height document with nothing to render (no canvas,
