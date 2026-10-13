@@ -100,9 +100,9 @@ click limit, hover fail)`). A motion family applies when `motion.json`
 hover) say so, or when its result file exists. An applicable check with no result,
 an unfinished result (no completion sentinel or final verdict line), an
 `UNMEASURABLE` row, or a divergence without a validated receipt makes a
-`PASS_WITH_CHECKER_LIMITS` Fast QA report `INCOMPLETE`; Fast QA alone never keeps
-the limit tier past it. A plain `PASS` and an `INCOMPLETE` Fast QA keep their tier
-and report the motion state. `default_done` names the tier and `coverageText`
+Fast QA `PASS` or `PASS_WITH_CHECKER_LIMITS` report `INCOMPLETE`; Fast QA alone never
+keeps either past it. Motion rows all covered by receipts turn a Fast QA `PASS` into the
+limit tier. An `INCOMPLETE` Fast QA keeps its tier and reports the motion state. `default_done` names the tier and `coverageText`
 when it accepts a ref or blocks, and blocks the limit tier when a motion result file is
 older than the newest implementation file. Reasons:
 

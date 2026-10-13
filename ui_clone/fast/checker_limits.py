@@ -459,11 +459,11 @@ COVERAGE_WITH_MOTION = "fast-qa+motion"
 def with_motion(fast: dict[str, Any], motion: dict[str, Any] | None) -> dict[str, Any]:
     """Combine the Fast QA tier with motion-check coverage (``motion_receipts.motion_coverage``).
 
-    Only the limit tier depends on motion: it needs every applicable motion
-    check run and every failing motion row covered by a validated receipt, so
-    Fast QA alone can never reach it past a failed or unrun applicable check.
-    A plain PASS and an INCOMPLETE Fast QA keep their tier; the motion state is
-    reported either way.
+    Applicable motion checks that did not run, were unmeasurable, or failed
+    without a validated receipt keep any Fast QA PASS or limit tier from
+    completing: the result is INCOMPLETE. A Fast QA PASS whose motion rows are
+    all covered by validated receipts becomes the limit tier. An INCOMPLETE
+    Fast QA keeps its tier; the motion state is reported either way.
     """
     motion = motion if isinstance(motion, dict) else {}
     unresolved = [str(item) for item in motion.get("unresolved") or []]
@@ -472,10 +472,11 @@ def with_motion(fast: dict[str, Any], motion: dict[str, Any] | None) -> dict[str
     tier = fast["tier"]
     incomplete = list(fast.get("incompleteReasons") or [])
     limits = list(fast.get("checkerLimits") or [])
-    if tier == TIER_LIMITS:
+    if tier in (TIER_PASS, TIER_LIMITS):
         if unresolved:
             tier = TIER_INCOMPLETE
-        else:
+        elif motion_limits:
+            tier = TIER_LIMITS
             limits += motion_limits
     if tier == TIER_INCOMPLETE:
         incomplete += unresolved

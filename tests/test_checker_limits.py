@@ -662,10 +662,16 @@ def test_covered_motion_limits_join_the_tier_and_its_not_measured_list() -> None
     assert combined["notMeasured"] == sorted({cl.NOT_MEASURED[cl.REASON_BASELINE_OUTLIER], cl.NOT_MEASURED[cl.REASON_LOAD_LATENCY]})
 
 
-def test_pass_and_incomplete_fast_tiers_keep_their_tier_under_motion() -> None:
+def test_unresolved_motion_blocks_a_fast_qa_pass_and_covered_motion_makes_it_a_limit_tier() -> None:
     bad_motion = {"families": {}, "evaluated": ["click"], "unresolved": ["motion click: x"], "limits": [], "text": "t"}
     passing = cl.with_motion(cl.completion_tier({"pass": True}), bad_motion)
-    assert passing["tier"] == cl.TIER_PASS and passing["coverage"] == cl.COVERAGE_WITH_MOTION
+    assert passing["tier"] == cl.TIER_INCOMPLETE and passing["coverage"] == cl.COVERAGE_WITH_MOTION
+    assert "motion click: x" in passing["incompleteReasons"]
+    clean = {"families": {}, "evaluated": ["click"], "unresolved": [], "limits": [], "text": "t"}
+    assert cl.with_motion(cl.completion_tier({"pass": True}), clean)["tier"] == cl.TIER_PASS
+    covered = {**clean, "limits": [{"row": "motion:splash", "reason": cl.REASON_LOAD_LATENCY}]}
+    limited = cl.with_motion(cl.completion_tier({"pass": True}), covered)
+    assert limited["tier"] == cl.TIER_LIMITS and [x["row"] for x in limited["checkerLimits"]] == ["motion:splash"]
     failing = cl.completion_tier(report({"1440": width([{"offset": 0, "pass": False, "status": "fail"}])}))
     incomplete = cl.with_motion(failing, bad_motion)
     assert incomplete["tier"] == cl.TIER_INCOMPLETE and "motion click: x" in incomplete["incompleteReasons"]
