@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from ui_clone.fast.capture_block import blocked_recon_problem
-from ui_clone.fast.checker_limits import TIER_LIMITS
+from ui_clone.fast.checker_limits import TIER_LIMITS, TIER_PASS, acceptance_scope_eligible
 from ui_clone.fast.motion_receipts import final_completion
 from ui_clone.fast.motion_receipts import newest_impl_mtime as _newest_impl_mtime
 from ui_clone.hooks._default import (
@@ -181,28 +181,35 @@ def _qa_problem(ref_dir: Path, project_root: Path) -> str | None:
             f"Re-run: python -m ui_clone.fast qa <ref-url> <impl-url> {component} <session> "
             f"--ref-root {ref_dir.parent} --impl-root impl"
         )
-    if report.get("pass") is not True:
-        # The tier is re-derived from the stored rows and the motion results as they are now, never read from the stored label.
+    # The tier is re-derived from the stored rows and the motion results as they are now.
+    try:
         derived = final_completion(report, ref_dir, _resolve_impl_root(ref_dir, project_root))
-        stale = sorted({str(f.get("resultFile")) for f in derived["motionFamilies"].values()
-                        if isinstance(f, dict) and f.get("status") == "stale"})
-        if stale and derived["fastQaTier"] == TIER_LIMITS:
-            return (
-                f"'{component}': motion results are older than the implementation they cover ({', '.join(stale)}). "
-                "Re-run the applicable motion checks, then fast qa."
-            )
-        stored = report.get("completion")
-        stored_fast = (stored.get("fastQaTier") or stored.get("tier")) if isinstance(stored, dict) else None
-        if not (derived["tier"] == TIER_LIMITS and stored_fast == TIER_LIMITS):
-            reasons = "; ".join(derived["incompleteReasons"][:3])
-            return (
-                f"'{component}': fast QA did not pass (pass={report.get('pass')!r}, tier={derived['tier']}, "
-                f"covers: {derived['coverageText']}) at {qa_path}"
-                + (f": {reasons}" if reasons else "")
-                + ". Fix the reported diffs, then re-run fast qa and the applicable motion checks."
-            )
-    scope = report.get("scope")
-    if not isinstance(scope, dict) or scope.get("acceptanceEligible") is not True:
+    except Exception as exc:  # noqa: BLE001 - a Stop hook must block even on malformed evidence
+        return f"'{component}': completion could not be derived: {exc}. Re-run fast qa."
+    stale = sorted({str(f.get("resultFile")) for f in derived["motionFamilies"].values()
+                    if isinstance(f, dict) and f.get("status") == "stale"})
+    if stale and derived["fastQaTier"] == TIER_LIMITS:
+        return (
+            f"'{component}': motion results are older than the implementation they cover ({', '.join(stale)}). "
+            "Re-run the applicable motion checks, then fast qa."
+        )
+    stored = report.get("completion")
+    stored_fast = (stored.get("fastQaTier") or stored.get("tier")) if isinstance(stored, dict) else None
+    accepted = (derived["tier"] == TIER_PASS and report.get("pass") is True) or (
+        derived["tier"] == TIER_LIMITS and (
+            (derived["fastQaTier"] == TIER_PASS and report.get("pass") is True)
+            or (derived["fastQaTier"] == TIER_LIMITS and stored_fast == TIER_LIMITS)
+        )
+    )
+    if not accepted:
+        reasons = "; ".join(derived["incompleteReasons"][:3])
+        return (
+            f"'{component}': fast QA did not pass (pass={report.get('pass')!r}, tier={derived['tier']}, "
+            f"covers: {derived['coverageText']}) at {qa_path}"
+            + (f": {reasons}" if reasons else "")
+            + ". Fix the reported diffs, then re-run fast qa and the applicable motion checks."
+        )
+    if not acceptance_scope_eligible(report):
         return (
             f"'{component}': {qa_path} is an iteration-only QA report, not final acceptance evidence. "
             "Run fast qa without --widths so the complete canonical sweep is recorded."

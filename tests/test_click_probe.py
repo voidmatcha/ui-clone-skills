@@ -110,16 +110,26 @@ def test_cli_writes_a_probe_the_receipt_writer_accepts(tmp_path: Path, monkeypat
         "p-impl": ScriptedBrowser(fetches=asset(3.0, "http://127.0.0.1:4291/assets/cert.webp"), settled=[state]),
     }
     monkeypatch.setattr(click_probe, "_ab", lambda session, *args: browsers[session](session, *args))
-    out = tmp_path / "network-probe.json"
+    target = tmp_path / "target"
+    target.mkdir()
+    out = target / "network-probe.json"
     assert click_probe.main(["https://r.test/", "http://i.test/", "#btn", "p", str(out)]) == 0
     probe = json.loads(out.read_text())
     assert probe["selector"] == "#btn" and probe["viewport"] == {"width": 1440, "height": 900}
-    target = tmp_path / "target"
-    target.mkdir()
     rows = "\n".join(f"| f-{n:06d} | 0.64 | ❌ |" for n in range(30, 40))
     (target / "result.txt").write_text(rows + "\n")
     written = motion_receipts.write_click_receipt(target, probe, "FPS: 60")
     assert written is not None and motion_receipts.read_receipt(target, cl.REASON_NETWORK_LATENCY) is not None
+
+    stored = json.loads(written.read_text())
+    stored["receipt"]["failingFrames"]["count"] += 1
+    written.write_text(json.dumps(stored))
+    assert motion_receipts.read_receipt(target, cl.REASON_NETWORK_LATENCY) is None
+
+    written = motion_receipts.write_click_receipt(target, probe, "FPS: 60")
+    assert written is not None
+    (target / "result.txt").write_text(rows + "\n| f-000040 | 0.64 | ❌ |\n")
+    assert motion_receipts.read_receipt(target, cl.REASON_NETWORK_LATENCY) is None
 
 
 def test_cli_rejects_wrong_arguments() -> None:

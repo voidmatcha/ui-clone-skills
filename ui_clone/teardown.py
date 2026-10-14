@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ui_clone.fast.checker_limits import TIER_LIMITS
+from ui_clone.fast.checker_limits import TIER_LIMITS, TIER_PASS, acceptance_scope_eligible
 from ui_clone.fast.motion_receipts import final_completion
 
 CONFIRMED = "CONFIRMED"
@@ -611,22 +611,16 @@ def _verification_section(ref_dir: Path) -> list[str]:
     lines = ["## Verification status", ""]
     fast_qa = load_json(ref_dir, "fast-qa.json")
     if isinstance(fast_qa, dict):
-        scope = fast_qa.get("scope")
-        acceptance_eligible = (
-            isinstance(scope, dict)
-            and scope.get("mode") == "final"
-            and scope.get("acceptanceEligible") is True
-        )
+        acceptance_eligible = acceptance_scope_eligible(fast_qa)
         completion = final_completion(fast_qa, ref_dir)
-        if acceptance_eligible and fast_qa.get("pass") is not True and completion["tier"] == TIER_LIMITS:
+        if acceptance_eligible and completion["tier"] == TIER_LIMITS:
             lines.append("- Final Fast QA: PASS_WITH_CHECKER_LIMITS, not a complete pass (fast-qa.json)")
             lines.append(f"- Tier covers: {completion['coverageText']}")
             lines.extend(f"- Not measured: {item}" for item in completion["notMeasured"])
-        elif acceptance_eligible:
-            status = "PASS" if fast_qa.get("pass") is True else "FAIL"
-            lines.append(f"- Final Fast QA: {status} (fast-qa.json)")
+        elif acceptance_eligible and completion["tier"] == TIER_PASS:
+            lines.append("- Final Fast QA: PASS (fast-qa.json)")
         else:
-            lines.append("- Final Fast QA: INCOMPLETE (fast-qa.json is iteration or unscoped evidence)")
+            lines.append(f"- Final Fast QA: INCOMPLETE (tier={completion['tier']}; fast-qa.json)")
         widths = fast_qa.get("widths")
         if isinstance(widths, dict):
             passed = sum(1 for row in widths.values() if isinstance(row, dict) and row.get("pass"))

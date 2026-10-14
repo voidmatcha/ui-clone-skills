@@ -625,7 +625,10 @@ def _failed_trajectory(
     except OSError:
         return []
     issues: list[dict[str, Any]] = []
-    for point in dict.fromkeys(_TRAJECTORY_FAIL_RE.findall(text)):
+    points = list(dict.fromkeys(_TRAJECTORY_FAIL_RE.findall(text)))
+    if not points and motion_receipts.TRAJECTORY_SUMMARY_FAIL_RE.search(text):
+        points.append("summary")
+    for point in points:
         diff_path = ref_dir / "transitions" / "trajectory" / "diff" / f"{point}.png"
         issue: dict[str, Any] = {
             "kind": "scroll-trajectory",
@@ -768,7 +771,8 @@ def build_repair_plan(
     for family, state in motion["families"].items():
         # An unfinished video-motion or hover file already routes through its own parser above.
         unrouted = state["status"] in ("not-run", "stale") or (
-            state["status"] == "incomplete" and family == "click" and not any(i["kind"].startswith("click") for i in issues)
+            state["status"] == "incomplete" and family in ("click", "hover")
+            and not any(i["kind"].startswith(family) for i in issues)
         )
         if unrouted:
             issues.append(_motion_not_run_issue(family, state, ref_url=ref_url, impl_url=impl_url, session=session,

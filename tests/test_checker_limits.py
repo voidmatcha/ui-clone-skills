@@ -66,12 +66,38 @@ def test_limit_revalidates_from_its_receipt() -> None:
     assert cl.validate_limit(None) is False
 
 
+def test_slice_limit_requires_independent_calibration_rows() -> None:
+    row = limited_row()
+    row.pop("independentCalibration")
+    assert cl.slice_limit(row) is None
+    row["independentCalibration"] = calibration([sample() for _ in range(3)])
+    assert cl.slice_limit(row) is not None
+    row["independentCalibration"]["samples"]["items"][0]["cloneDiff"] = 0.5
+    assert cl.slice_limit(row) is None
+
+
+def test_noise_bound_with_reason_is_incomplete_despite_valid_receipt() -> None:
+    row = limited_row()
+    row["reason"] = "visible video phase unverified"
+    derived = cl.completion_tier(report({"1440": width([row])}))
+    assert derived["tier"] == cl.TIER_INCOMPLETE
+
+
 # --- completion_tier ---------------------------------------------------------
 
 
 def limited_row(offset: int = 6300) -> dict[str, Any]:
+    samples = [sample() for _ in range(3)]
     return {"offset": offset, "pass": False, "status": "noise-bound", "diffFraction": 0.0586,
-            "checkerLimit": {"reason": cl.REASON_BASELINE_OUTLIER, "receipt": receipt()}}
+            "checkerLimit": {"reason": cl.REASON_BASELINE_OUTLIER, "receipt": receipt(samples)},
+            "independentCalibration": calibration(samples)}
+
+
+def calibration(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    items = [{"cloneDiff": s["cloneDiff"], "cloneSsim": s["cloneSsim"],
+              "diffFraction": s["baselineDiff"], "ssim": s["baselineSsim"]} for s in samples]
+    return {"source": "independentReload", "samples": {"requested": len(items), "count": len(items),
+                                                     "shortfall": 0, "items": items}}
 
 
 def width(slices: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
@@ -86,6 +112,41 @@ def report(widths: dict[str, Any], **extra: Any) -> dict[str, Any]:
 
 def test_passing_report_is_pass_with_no_limits() -> None:
     assert cl.completion_tier({"pass": True})["tier"] == cl.TIER_PASS
+
+
+@pytest.mark.parametrize("change", [
+    lambda r: r["health"].update({"pass": False}),
+    lambda r: r["opaqueFrames"].update({"pass": False}),
+    lambda r: r["gpu"].append({"selector": "canvas", "verdict": "fail"}),
+    lambda r: r["widths"]["1440"]["slices"].append({"offset": 10, "pass": False}),
+])
+def test_stored_pass_cannot_override_failing_rows(change: Any) -> None:
+    candidate = report({"1440": {"width": 1440, "pass": True, "heightPass": True,
+                                  "checks": [], "sections": [], "slices": []}})
+    candidate["pass"] = True
+    change(candidate)
+    derived = cl.completion_tier(candidate)
+    assert derived["tier"] == cl.TIER_INCOMPLETE
+    assert "report label disagrees with its rows" in derived["incompleteReasons"]
+
+
+def test_stored_pass_with_explicit_empty_width_rows_is_incomplete() -> None:
+    assert cl.completion_tier({"pass": True, "widths": {}})["tier"] == cl.TIER_INCOMPLETE
+
+
+def test_malformed_gpu_entry_is_incomplete_without_exception() -> None:
+    candidate = report({"1440": {"width": 1440, "pass": True}}, gpu=[None])
+    assert cl.completion_tier(candidate)["tier"] == cl.TIER_INCOMPLETE
+
+
+def test_final_scope_requires_the_executed_canonical_widths() -> None:
+    candidate: dict[str, Any] = {"scope": {"mode": "final", "acceptanceEligible": True,
+                                            "executedWidths": [1440, 768, 390]}}
+    assert cl.acceptance_scope_eligible(candidate) is False
+    candidate["scope"]["executedWidths"] += [1024, 1280, 1600]
+    assert cl.acceptance_scope_eligible(candidate) is True
+    candidate["scope"].pop("executedWidths")
+    assert cl.acceptance_scope_eligible(candidate) is False
 
 
 def test_only_receipted_limit_rows_reach_the_limit_tier() -> None:
@@ -233,7 +294,8 @@ def test_section_quick_noise_bound_is_labeled_not_fail(tmp_path: Path) -> None:
 
 def test_teardown_says_what_a_limit_tier_did_not_measure(tmp_path: Path) -> None:
     candidate = report({"1440": width([limited_row()])})
-    candidate["scope"] = {"mode": "final", "acceptanceEligible": True}
+    candidate["scope"] = {"mode": "final", "acceptanceEligible": True,
+                          "executedWidths": [1440, 768, 390, 1024, 1280, 1600]}
     (tmp_path / "fast-qa.json").write_text(json.dumps(candidate))
     text = "\n".join(_verification_section(tmp_path))
     assert "PASS_WITH_CHECKER_LIMITS, not a complete pass" in text
@@ -623,7 +685,7 @@ def test_unfinished_video_motion_result_is_incomplete(tmp_path: Path) -> None:
     assert motion_receipts.motion_coverage(ref_dir)["families"]["splash"]["status"] == "incomplete"
 
 
-def test_splash_divergence_needs_a_validated_receipt(tmp_path: Path) -> None:
+def test_splash_divergence_rejects_a_self_attested_receipt(tmp_path: Path) -> None:
     ref_dir = motion_ref(tmp_path)
     (ref_dir / "transitions" / "video-motion-result.txt").write_text(SPLASH_DIVERGED)
     assert motion_receipts.motion_coverage(ref_dir)["families"]["splash"]["status"] == "fail"
@@ -637,8 +699,8 @@ def test_splash_divergence_needs_a_validated_receipt(tmp_path: Path) -> None:
         "reason": cl.REASON_LOAD_LATENCY, "receipt": body, "boundFile": "result.txt",
         "boundSha256": motion_receipts._sha256(splash / "result.txt")}))
     coverage = motion_receipts.motion_coverage(ref_dir)
-    assert coverage["families"]["splash"]["status"] == "limit"
-    assert [limit["row"] for limit in coverage["limits"]] == ["motion:splash"] and coverage["unresolved"] == []
+    assert coverage["families"]["splash"]["status"] == "fail"
+    assert coverage["limits"] == [] and coverage["unresolved"]
 
 
 def test_scroll_pass_is_read_from_its_own_line_not_the_closing_summary(tmp_path: Path) -> None:
@@ -667,7 +729,8 @@ def test_click_divergence_is_covered_only_by_a_validated_network_receipt(tmp_pat
 def test_hover_unmeasurable_rows_are_never_limits(tmp_path: Path) -> None:
     ref_dir = motion_ref(tmp_path, splash=False)
     (ref_dir / "transitions" / "hover-state-result.txt").write_text(
-        "⚠️ .nav-link unmeasurable-after-retry [single] — status 2\n")
+        "⚠️ .nav-link unmeasurable-after-retry [single] — status 2\n"
+        "⚠️ 1/1 hover target-run(s) unmeasurable\n")
     coverage = motion_receipts.motion_coverage(ref_dir)
     assert coverage["families"]["hover"]["status"] == "unmeasurable" and coverage["limits"] == []
     assert coverage["unresolved"] == ["motion hover .nav-link: unmeasurable-after-retry"]

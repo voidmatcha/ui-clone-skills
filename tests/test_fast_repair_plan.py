@@ -476,7 +476,8 @@ def test_plan_ignores_provisional_frames_and_superseded_attempts(tmp_path: Path)
     _write(
         ref / "transitions" / "hover-state-result.txt",
         "↻ Label retryable-unmeasurable [single] — confirming once\n"
-        "✅ Label pass-after-retry [single] — capture-flake-confirmed\n",
+        "✅ Label pass-after-retry [single] — capture-flake-confirmed\n"
+        "✅ all 1 measured hover target-run(s) within SSIM threshold\n",
     )
     _write(
         ref / "transitions" / "attempts" / "video-first-result.txt",

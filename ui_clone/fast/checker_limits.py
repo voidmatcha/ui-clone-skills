@@ -19,6 +19,7 @@ from typing import Any
 TIER_PASS = "PASS"
 TIER_LIMITS = "PASS_WITH_CHECKER_LIMITS"
 TIER_INCOMPLETE = "INCOMPLETE"
+CANONICAL_WIDTHS = frozenset((1440, 768, 390, 1024, 1280, 1600))
 
 REASON_BASELINE_OUTLIER = "reference-baseline-outlier"
 REASON_LOAD_LATENCY = "load-latency-driven"
@@ -42,7 +43,7 @@ SETTLED_OPACITY_TOLERANCE = 0.01
 
 
 def _num(value: Any) -> float | None:
-    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None  # noqa: UP038 - Python 3.9 hook
 
 
 def baseline_outlier_receipt(
@@ -104,7 +105,69 @@ def slice_limit(row: dict[str, Any]) -> dict[str, Any] | None:
     stored = row.get("checkerLimit")
     if not isinstance(stored, dict) or stored.get("reason") != REASON_BASELINE_OUTLIER or not validate_limit(stored):
         return None
+    calibration = row.get("independentCalibration")
+    samples = calibration.get("samples") if isinstance(calibration, dict) else None
+    items = samples.get("items") if isinstance(samples, dict) else None
+    requested = samples.get("requested") if isinstance(samples, dict) else None
+    receipt = stored["receipt"]
+    if not isinstance(items, list) or not isinstance(requested, int):
+        return None
+    independent = [
+        {"cloneDiff": item.get("cloneDiff"), "cloneSsim": item.get("cloneSsim"),
+         "baselineDiff": item.get("diffFraction"), "baselineSsim": item.get("ssim")}
+        for item in items if isinstance(item, dict)
+    ]
+    if baseline_outlier_receipt(independent, requested=requested,
+                                slice_threshold=receipt["sliceThreshold"],
+                                ssim_threshold=receipt["ssimThreshold"]) != receipt:
+        return None
     return {"reason": stored["reason"], "receipt": stored["receipt"]}
+
+
+def _stored_pass_disagrees(report: dict[str, Any]) -> bool:
+    """Detect a PASS label contradicted by any row the report actually contains."""
+    for name in ("health", "opaqueFrames"):
+        value = report.get(name)
+        if value is not None and (not isinstance(value, dict) or value.get("pass") is not True):
+            return True
+    gpu = report.get("gpu")
+    if gpu is not None and (not isinstance(gpu, list) or any(
+            not isinstance(row, dict) or row.get("verdict") not in ("pass", "skip") for row in gpu)):
+        return True
+    widths = report.get("widths")
+    if widths is None:
+        return False  # Older row-less reports have no contrary evidence.
+    if not isinstance(widths, dict) or not widths:
+        return True
+    for width in widths.values():
+        if not isinstance(width, dict) or width.get("pass") is not True:
+            return True
+        if width.get("heightPass") is False or width.get("scrollIssue"):
+            return True
+        for field in ("checks", "sections", "slices"):
+            rows = width.get(field, [])
+            if not isinstance(rows, list):
+                return True
+            for row in rows:
+                if not isinstance(row, dict):
+                    return True
+                if field == "sections":
+                    if row.get("status") not in ("pass", "skip", "missing"):
+                        return True
+                elif row.get("pass") is not True:
+                    return True
+    return False
+
+
+def acceptance_scope_eligible(report: dict[str, Any]) -> bool:
+    """Check the recorded final sweep against the widths actually executed."""
+    scope = report.get("scope")
+    if not isinstance(scope, dict) or scope.get("mode") != "final" or scope.get("acceptanceEligible") is not True:
+        return False
+    executed = scope.get("executedWidths")
+    if not isinstance(executed, list) or any(type(width) is not int for width in executed):
+        return False
+    return CANONICAL_WIDTHS.issubset(set(executed))
 
 
 def completion_tier(report: dict[str, Any]) -> dict[str, Any]:
@@ -115,8 +178,10 @@ def completion_tier(report: dict[str, Any]) -> dict[str, Any]:
     """
     limits: list[dict[str, Any]] = []
     incomplete: list[str] = []
-    if report.get("pass") is True:
+    if report.get("pass") is True and not _stored_pass_disagrees(report):
         return {"tier": TIER_PASS, "checkerLimits": [], "incompleteReasons": [], "notMeasured": []}
+    if report.get("pass") is True:
+        incomplete.append("report label disagrees with its rows")
 
     health = report.get("health")
     if not isinstance(health, dict) or health.get("pass") is not True:
@@ -128,8 +193,11 @@ def completion_tier(report: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(gpu, list):
         incomplete.append("GPU results are missing")
     else:
-        incomplete += [f"GPU {g.get('selector')}: {g.get('verdict')}" for g in gpu
-                       if not isinstance(g, dict) or g.get("verdict") not in ("pass", "skip")]
+        for entry in gpu:
+            if not isinstance(entry, dict):
+                incomplete.append("GPU entry malformed")
+            elif entry.get("verdict") not in ("pass", "skip"):
+                incomplete.append(f"GPU {entry.get('selector')}: {entry.get('verdict')}")
     widths = report.get("widths")
     if not isinstance(widths, dict) or not widths:
         incomplete.append("no width results")

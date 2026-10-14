@@ -40,7 +40,8 @@ def _write_passing_qa(ref: Path, *, mtime: float | None = None) -> Path:
             {
                 "pass": True,
                 "component": ref.name,
-                "scope": {"mode": "final", "acceptanceEligible": True},
+                "scope": {"mode": "final", "acceptanceEligible": True,
+                          "executedWidths": [1440, 768, 390, 1024, 1280, 1600]},
             }
         )
     )
@@ -104,6 +105,17 @@ def test_stop_blocks_iteration_only_fast_qa(tmp_path: Path) -> None:
     assert "iteration-only" in r.stdout
 
 
+def test_stop_rederives_scope_from_executed_widths(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    qa = _write_passing_qa(ref)
+    report = json.loads(qa.read_text())
+    report["scope"]["executedWidths"] = [1440, 768, 390]
+    qa.write_text(json.dumps(report))
+    stopped = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(stopped.stdout) and "iteration-only" in stopped.stdout
+
+
 def test_stop_blocks_when_fast_qa_stale(tmp_path: Path) -> None:
     ref = _recon_ref(tmp_path)
     _mark(ref)
@@ -126,6 +138,88 @@ def test_stop_allows_when_fast_qa_passes_fresh(tmp_path: Path) -> None:
     r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
     assert not _blocked(r.stdout), r.stdout[:400]
     assert r.returncode == 0
+
+
+def test_stop_and_declarations_block_stored_pass_with_failed_splash(tmp_path: Path) -> None:
+    from ui_clone.hooks.default_done import declaration_block_reason
+
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _write_passing_qa(ref)
+    _splash_motion(ref, SPLASH_FAILED)
+    stopped = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(stopped.stdout)
+    for command in ("git push origin main", "gh pr create --fill"):
+        assert declaration_block_reason(command, tmp_path, SESSION) is not None
+
+
+def test_stop_blocks_stored_pass_with_unrun_splash(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _write_passing_qa(ref)
+    _splash_motion(ref, None)
+    stopped = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(stopped.stdout)
+
+
+def test_stop_blocks_stored_pass_with_click_failure_and_hover_unmeasurable(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _write_passing_qa(ref)
+    transitions = ref / "transitions"
+    transitions.mkdir()
+    (transitions / "click-state-result.txt").write_text(
+        "## Click state\n❌ nav-card divergence [single]\n"
+        "❌ 1/1 click target-run(s) diverged, 0/1 UNMEASURABLE; discovery incomplete=0\n")
+    (transitions / "hover-state-result.txt").write_text(
+        "## .nav-link [single]\n⚠️ .nav-link unmeasurable-after-retry [single] — status 2\n"
+        "⚠️ 1/1 hover target-run(s) unmeasurable\n")
+    stopped = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(stopped.stdout)
+    assert "motion click" in stopped.stdout and "motion hover" in stopped.stdout
+
+
+def test_stop_blocks_malformed_gpu_instead_of_crashing(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    qa = _write_passing_qa(ref)
+    report = json.loads(qa.read_text())
+    report.update({"pass": False, "gpu": [None]})
+    qa.write_text(json.dumps(report))
+    stopped = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert stopped.returncode == 0 and _blocked(stopped.stdout), stopped.stdout + stopped.stderr
+
+
+def test_completion_derivation_exception_blocks_declaration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ui_clone.hooks import default_done
+
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _write_passing_qa(ref)
+
+    def broken(*_args: object) -> None:
+        raise RuntimeError("bad motion evidence")
+
+    monkeypatch.setattr(default_done, "final_completion", broken)
+    reason = default_done.declaration_block_reason("git push", tmp_path, SESSION)
+    assert reason is not None and "completion could not be derived: bad motion evidence" in reason
+
+
+def test_stored_fast_pass_accepts_a_derived_motion_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ui_clone.hooks import default_done
+
+    ref = _recon_ref(tmp_path)
+    _write_passing_qa(ref)
+    monkeypatch.setattr(default_done, "final_completion", lambda *_args: {
+        "tier": "PASS_WITH_CHECKER_LIMITS", "fastQaTier": "PASS",
+        "motionFamilies": {"click": {"status": "limit"}}, "coverageText": "Fast QA plus motion checks (click limit)",
+        "incompleteReasons": [], "notMeasured": ["click timing"],
+    })
+    assert default_done._qa_problem(ref, tmp_path) is None
 
 
 def test_stop_hook_active_never_loops(tmp_path: Path) -> None:
@@ -567,6 +661,10 @@ def _limit_qa(ref: Path, *, extra_check: bool = False, tamper: bool = False, sto
         "offset": 6300, "pass": False, "status": "noise-bound",
         "checkerLimit": {"reason": "reference-baseline-outlier", "receipt": {
             "requested": 3, "sliceThreshold": 0.03, "ssimThreshold": 0.9, "samples": samples}},
+        "independentCalibration": {"source": "independentReload", "samples": {"count": 3, "requested": 3,
+            "shortfall": 0, "items": [{"cloneDiff": item["cloneDiff"], "cloneSsim": item["cloneSsim"],
+                                    "diffFraction": item["baselineDiff"], "ssim": item["baselineSsim"]}
+                                   for item in samples]}},
     }
     checks = [{"name": "reveal-trigger", "pass": False, "status": "unmeasurable"}] if extra_check else []
     (ref / "fast-qa.json").write_text(json.dumps({
@@ -574,7 +672,8 @@ def _limit_qa(ref: Path, *, extra_check: bool = False, tamper: bool = False, sto
         "opaqueFrames": {"pass": True}, "gpu": [],
         "widths": {"1440": {"width": 1440, "pass": False, "heightPass": True, "checks": checks,
                             "sections": [], "slices": [row]}},
-        "scope": {"mode": "final", "acceptanceEligible": True},
+        "scope": {"mode": "final", "acceptanceEligible": True,
+                  "executedWidths": [1440, 768, 390, 1024, 1280, 1600]},
     }))
 
 

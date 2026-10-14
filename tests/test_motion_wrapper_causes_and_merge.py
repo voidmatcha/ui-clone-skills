@@ -162,7 +162,7 @@ def test_unmeasurable_only_families_are_named_unmeasurable(tmp_path: Path) -> No
     ref = tmp_path / "ref"
     (ref / "transitions").mkdir(parents=True)
     (ref / "transitions" / "hover-state-result.txt").write_text(
-        "⚠️ cover-hover unmeasurable-after-retry [single] — status 2\n", encoding="utf-8")
+        "⚠️ cover-hover unmeasurable-after-retry [single] — status 2\n⚠️ 1/1 hover target-run(s) unmeasurable\n", encoding="utf-8")
     (ref / "transitions" / "click-state-result.txt").write_text(
         "## B (click) [390x844] — id: b\n⚠️ b UNMEASURABLE [390x844] — label: B; x\n\n"
         "❌ 0/1 click target-run(s) diverged, 1/1 UNMEASURABLE; discovery incomplete=0\n", encoding="utf-8")
@@ -170,7 +170,8 @@ def test_unmeasurable_only_families_are_named_unmeasurable(tmp_path: Path) -> No
     assert coverage["text"] == "Fast QA plus motion checks (click unmeasurable, hover unmeasurable)"
     # a measured divergence, a declared selector without a verdict, or a missing target id is still a failure
     (ref / "transitions" / "hover-state-result.txt").write_text(
-        "⚠️ a unmeasurable-after-retry [single] — status 2\n❌ b divergence-after-retry [single] — x\n", encoding="utf-8")
+        "⚠️ a unmeasurable-after-retry [single] — status 2\n❌ b divergence-after-retry [single] — x\n"
+        "❌ 1/2 hover target-run(s) diverged\n", encoding="utf-8")
     (ref / "transitions" / "click-state-result.txt").write_text(
         "⚠️ requested click target ids were not found: zz\n❌ 0/0 click target-run(s) diverged, 0/0 UNMEASURABLE; discovery incomplete=0\n",
         encoding="utf-8")

@@ -221,7 +221,8 @@ def test_generate_report_uses_current_fast_artifacts(tmp_path: Path) -> None:
         "fast-qa.json",
         {
             "pass": True,
-            "scope": {"mode": "final", "acceptanceEligible": True},
+            "scope": {"mode": "final", "acceptanceEligible": True,
+                      "executedWidths": [1440, 768, 390, 1024, 1280, 1600]},
             "widths": {"1440": {"pass": True}},
             "gpu": [],
         },
@@ -232,9 +233,20 @@ def test_generate_report_uses_current_fast_artifacts(tmp_path: Path) -> None:
     assert "Recon status: ok" in report
     assert "Transitions detected: 4" in report
     assert "main > section" in report
-    assert "Final Fast QA: PASS" in report
+    assert "Final Fast QA: INCOMPLETE" in report  # the observed scroll signal has no motion result
     assert "pipeline-state.json" not in report
     assert "clonability-report.json" not in report
+
+
+def test_stored_pass_with_unrun_scroll_is_not_teardown_pass(tmp_path: Path) -> None:
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    _write(ref, "fast-qa.json", {"pass": True, "scope": {"mode": "final", "acceptanceEligible": True,
+                                                            "executedWidths": [1440, 768, 390, 1024, 1280, 1600]}})
+    _write(ref, "motion.json", {"scrollTrigger": [{"target": ".reveal"}]})
+    status = "\n".join(teardown._verification_section(ref))
+    assert "Final Fast QA: INCOMPLETE" in status
+    assert "Final Fast QA: PASS (" not in status
 
 
 def test_current_artifacts_win_over_stale_legacy_artifacts(tmp_path: Path) -> None:
