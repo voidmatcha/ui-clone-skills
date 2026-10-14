@@ -14,9 +14,12 @@ Reads PostToolUse JSON from stdin.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 import subprocess
 import sys
+from pathlib import Path
 
 from ui_clone.hooks._default import extract_tool_command as _extract_tool_command
 from ui_clone.hooks._default import find_project_root as _find_project_root
@@ -107,21 +110,49 @@ _FIX_HINTS: list[tuple[re.Pattern[str], str]] = [
 
 
 def _extract_session_name(bash_cmd: str) -> str | None:
-    """Extract --session NAME from a bash command string.
+    """Recognize a single browser invocation that can safely receive an eval."""
+    try:
+        lexer = shlex.shlex(bash_cmd, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    if not tokens or Path(tokens[0]).name != "agent-browser":
+        return None
+    # Compound commands can close a session after an earlier browser operation.
+    if any(token and set(token) <= set(";&|()<>") for token in tokens[1:]):
+        return None
+    if tokens.count("--session") != 1:
+        return None
+    index = tokens.index("--session")
+    if index + 1 >= len(tokens):
+        return None
+    session = tokens[index + 1]
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", session):
+        return None
+    args = tokens[1:index] + tokens[index + 2:]
+    # Unknown global flags can consume a value that looks like a subcommand.
+    # Skip those invocations instead of guessing which operation ran.
+    while args and args[0] in {"--json", "--headed", "--debug"}:
+        args.pop(0)
+    command = args[0] if args and not args[0].startswith("-") else None
+    if command is None or command in {"close", "quit", "session"}:
+        return None
+    return session
 
-    Supports unquoted, single-quoted, and double-quoted session names.
-    """
-    # Double-quoted: --session "my session"
-    m = re.search(r'--session\s+"([^"]+)"', bash_cmd)
-    if m:
-        return m.group(1)
-    # Single-quoted: --session 'my session'
-    m = re.search(r"--session\s+'([^']+)'", bash_cmd)
-    if m:
-        return m.group(1)
-    # Unquoted: --session my-sess
-    m = re.search(r"--session\s+(\S+)", bash_cmd)
-    return m.group(1) if m else None
+
+def _session_is_live(session: str) -> bool:
+    """Check daemon state without invoking a CLI that could start a browser."""
+    socket_dir = os.environ.get("AGENT_BROWSER_SOCKET_DIR")
+    root = Path(socket_dir) if socket_dir else Path.home() / ".agent-browser"
+    try:
+        pid = int((root / f"{session}.pid").read_text().strip())
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def _run_agent_browser(session: str, js: str) -> str | None:
@@ -172,14 +203,6 @@ def _collect_errors(session: str) -> list[dict[str, str]]:
 def main() -> None:
     raw_input = sys.stdin.read() if not sys.stdin.isatty() else ""
 
-    project_root = _find_project_root()
-    search_root = project_root / "tmp" / "ref"
-    ref_dir = _find_ref_dir(search_root)
-
-    # Only run inside a project with a default-flow recon capture.
-    if ref_dir is None:
-        sys.exit(0)
-
     # Parse bash command from stdin
     bash_cmd = ""
     if raw_input.strip():
@@ -189,9 +212,14 @@ def main() -> None:
         except json.JSONDecodeError:
             pass
 
-    # Only run when an agent-browser session is mentioned in the command
+    # Parsing and liveness precede project discovery, which can itself run git.
     session = _extract_session_name(bash_cmd)
-    if not session:
+    if not session or not _session_is_live(session):
+        sys.exit(0)
+
+    project_root = _find_project_root()
+    ref_dir = _find_ref_dir(project_root / "tmp" / "ref")
+    if ref_dir is None:
         sys.exit(0)
 
     errors = _collect_errors(session)

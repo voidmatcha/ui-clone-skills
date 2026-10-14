@@ -4,6 +4,7 @@ Tests for ui_clone.hooks.devtools_errors
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -31,7 +32,7 @@ def test_extract_session_name_basic() -> None:
 
 
 def test_extract_session_name_quoted() -> None:
-    assert _extract_session_name('agent-browser --session "my session" eval') == "my session"
+    assert _extract_session_name('agent-browser --session "my-session" eval') == "my-session"
 
 
 def test_extract_session_name_missing() -> None:
@@ -40,27 +41,25 @@ def test_extract_session_name_missing() -> None:
 
 def test_extract_session_name_with_other_flags() -> None:
     cmd = "agent-browser --session ref-session close"
-    assert _extract_session_name(cmd) == "ref-session"
+    assert _extract_session_name(cmd) is None
 
 
 def test_extract_session_name_single_quoted() -> None:
-    assert _extract_session_name("agent-browser --session 'my session' eval") == "my session"
+    assert _extract_session_name("agent-browser --session 'my-session' eval") == "my-session"
 
 
 def test_extract_session_name_at_end_of_string() -> None:
-    assert _extract_session_name("agent-browser --session trailing") == "trailing"
+    assert _extract_session_name("agent-browser --session trailing") is None
 
 
 def test_extract_session_name_with_hyphens_and_numbers() -> None:
-    assert _extract_session_name("agent-browser --session ref-2026-05") == "ref-2026-05"
+    assert _extract_session_name("agent-browser --session ref-2026-05 open https://example.com") == "ref-2026-05"
 
 
 def test_extract_session_name_empty_quotes() -> None:
-    """Empty double-quoted session name — unquoted regex grabs '""' as a token."""
+    """An empty session name cannot identify a live daemon."""
     result = _extract_session_name('agent-browser --session "" eval')
-    # The double-quoted regex requires [^"]+ (at least 1 char), so it falls through
-    # to the unquoted regex which grabs '""' as a non-whitespace token.
-    assert result == '""'
+    assert result is None
 
 
 # ---------------------------------------------------------------------------
@@ -70,6 +69,95 @@ def test_extract_session_name_empty_quotes() -> None:
 
 def test_suppressed_resize_observer() -> None:
     assert _is_suppressed("ResizeObserver loop limit exceeded")
+
+
+@pytest.mark.parametrize("command", [
+    'rg -n "agent-browser --session [^ ]+ close" docs/',
+    "grep --session c1-site-main docs/example.txt",
+    "echo agent-browser --session c1-site-main open",
+    "agent-browser --session c1-site-main quit",
+    "agent-browser --session c1-site-main session list",
+    "agent-browser --session '../escape' eval '1'",
+    "agent-browser --session 'my session' eval '1'",
+    "agent-browser --session 'broken eval",
+    "agent-browser --profile profile-dir --session c1-site-main close",
+    "agent-browser --session c1-site-main eval 'close' && agent-browser --session c1-site-main close",
+])
+def test_non_browser_or_unsafe_command_is_ignored(command: str) -> None:
+    assert _extract_session_name(command) is None
+
+
+@pytest.fixture
+def hook_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    import ui_clone.hooks.devtools_errors as mod
+
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    monkeypatch.setattr(mod, "_find_ref_dir", lambda root: ref)
+    monkeypatch.setattr(mod, "_find_project_root", lambda: tmp_path)
+    socket_dir = tmp_path / "sockets"
+    socket_dir.mkdir()
+    monkeypatch.setenv("AGENT_BROWSER_SOCKET_DIR", str(socket_dir))
+    return socket_dir
+
+
+@pytest.mark.parametrize("command", [
+    "agent-browser --session c1-site-main close",
+    'rg -n "agent-browser --session [^ ]+ close" docs/',
+    "grep --session c1-site-main docs/example.txt",
+    "agent-browser --session dead-session open https://example.com",
+])
+def test_hook_skips_without_subprocess(
+    command: str, hook_session: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ui_clone.hooks.devtools_errors as mod
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected subprocess"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"tool_input": {"command": command}})))
+    with pytest.raises(SystemExit) as exc:
+        mod.main()
+    assert exc.value.code == 0
+
+
+def test_hook_live_session_makes_one_eval(
+    hook_session: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ui_clone.hooks.devtools_errors as mod
+
+    (hook_session / "c1-site-main.pid").write_text(str(os.getpid()))
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, '{"errors": []}')
+
+    monkeypatch.setattr(subprocess, "run", run)
+    command = "agent-browser --session c1-site-main open https://example.com"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"tool_input": {"command": command}})))
+    with pytest.raises(SystemExit):
+        mod.main()
+    assert len(calls) == 1
+    assert calls[0][:4] == ["agent-browser", "--session", "c1-site-main", "eval"]
+
+
+@pytest.mark.parametrize("pid_text", ["0", "-1", "not-a-pid", "12345"])
+def test_dead_or_invalid_pid_never_invokes_browser(
+    pid_text: str, hook_session: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ui_clone.hooks.devtools_errors as mod
+
+    (hook_session / "c1-site-main.pid").write_text(pid_text)
+
+    def dead(pid: int, signal: int) -> None:
+        raise ProcessLookupError(pid)
+
+    monkeypatch.setattr(os, "kill", dead)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected subprocess"))
+    command = "agent-browser --session c1-site-main open https://example.com"
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"tool_input": {"command": command}})))
+    with pytest.raises(SystemExit) as exc:
+        mod.main()
+    assert exc.value.code == 0
 
 
 def test_suppressed_hmr() -> None:
@@ -222,7 +310,51 @@ def run_hook(stdin_data: str = "", env: dict | None = None) -> Any:
         capture_output=True,
         text=True,
         env=merged_env,
+        timeout=10,
     )
+
+
+@pytest.mark.parametrize("command,live,expected_calls", [
+    ("agent-browser --session c1-site-main close", True, 0),
+    ('rg -n "agent-browser --session [^ ]+ close" docs/', True, 0),
+    ("grep --session c1-site-main docs/example.txt", True, 0),
+    ("agent-browser --session c1-site-main open https://example.com", False, 0),
+    ("agent-browser --session c1-site-main open https://example.com", True, 1),
+])
+def test_hook_executable_stub_logs_only_live_eval(
+    tmp_path: Path, command: str, live: bool, expected_calls: int,
+) -> None:
+    ref = tmp_path / "tmp" / "ref" / "comp"
+    ref.mkdir(parents=True)
+    (ref / "recon.json").write_text('{"schemaVersion": 1}')
+    socket_dir = tmp_path / "sockets"
+    socket_dir.mkdir()
+    if live:
+        (socket_dir / "c1-site-main.pid").write_text(str(os.getpid()))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "argv.jsonl"
+    stub = bin_dir / "agent-browser"
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "with open(os.environ['DEVTOOLS_ARGV_LOG'], 'a') as output:\n"
+        "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "print(json.dumps({'errors': []}))\n"
+    )
+    stub.chmod(0o700)
+    payload = json.dumps({"tool_input": {"command": command}})
+    result = run_hook(payload, env={
+        "CLAUDE_PROJECT_DIR": str(tmp_path),
+        "AGENT_BROWSER_SOCKET_DIR": str(socket_dir),
+        "DEVTOOLS_ARGV_LOG": str(log),
+        "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+    })
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    assert len(calls) == expected_calls
+    if calls:
+        assert calls[0][:3] == ["--session", "c1-site-main", "eval"]
 
 
 def test_hook_no_wip_marker_exits_0(tmp_path: Path) -> None:
@@ -286,6 +418,7 @@ class TestDevtoolsMainOutput:
             {"type": "console.error", "message": "Failed to fetch https://api.example.com"},
         ]
         monkeypatch.setattr(mod, "_collect_errors", lambda session: fake_errors)
+        monkeypatch.setattr(mod, "_session_is_live", lambda session: True)
 
         # Set up the environment so main() reaches _collect_errors
         ref_dir: Path | None = None
@@ -341,6 +474,7 @@ class TestDevtoolsMainOutput:
             {"type": "uncaught", "message": f"Error #{i}"} for i in range(15)
         ]
         monkeypatch.setattr(mod, "_collect_errors", lambda session: fake_errors)
+        monkeypatch.setattr(mod, "_session_is_live", lambda session: True)
 
         import tempfile
         ref_dir: Path | None = None
