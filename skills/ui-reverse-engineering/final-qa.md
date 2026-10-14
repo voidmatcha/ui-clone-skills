@@ -1,9 +1,9 @@
 # Final QA — Step 5
 
-Final verification for [SKILL.md](SKILL.md); screenshots alone cannot certify completion.
+Final verification for [SKILL.md](SKILL.md).
 
-Before visual closeout, inspect source: the default output needs a React entry,
-authored UI components, and Tailwind use without source-CSS conflict. Static
+Inspect source: the default output needs a React entry,
+authored UI components, and Tailwind without source-CSS conflict. Static
 HTML driven only by TypeScript, or a React root wrapping one page-sized HTML
 string, is not a React component rebuild. Label captured markup; a stack
 mismatch stays `INCOMPLETE` unless the user requested that alternative.
@@ -14,39 +14,38 @@ mismatch stays `INCOMPLETE` unless the user requested that alternative.
 python -m ui_clone.fast qa <url> <impl-url> <component> <session> --impl-root impl
 ```
 
-Serve the build without waiting for Vite network idle. QA checks health, intro
+Serve without waiting for Vite network idle. QA checks health, intro
 settling, and six widths (1440/768/390 fully; 1024/1280/1600 for height/DOM):
 
 1. **Heights first** — fix document/section drift before pixel differences.
-2. **Theme variants** — reload varying references for a matching theme;
-   otherwise palette parity is inconclusive.
+2. **Theme variants** — reload for a matching theme; otherwise palette parity is inconclusive.
 3. **Slices, two layers** — compare matching viewport offsets: strict DOM
    (canvases hidden, AE/SSIM) and loose rendered canvas (SSIM/palette).
    Bounded ref-vs-ref calibration separates noisy references. A failing row
    within the worst of K reloads (default 3) is `noise-bound`: not a pass.
-   Re-measure grading changes on a real run. Random-per-load widths are
+   Re-measure grading changes on a real run. Random widths are
    `stochastic`; `envelope` is a hint only (`docs/agent-cli.md`).
-   Unreachable, repeated or flat-reference (`reference-frame-uniform`, recaptured
-   once) slices are `UNMEASURABLE`; a flat clone slice stays FAIL. If recorded content sections
-   exceed the reachable driver range, retain top-slice metrics but mark whole-page
-   coverage `UNMEASURABLE`; check lower states with source-observed input.
+   Unreachable, repeated (including fixed overlays), or flat-reference slices
+   (`reference-frame-uniform`, recaptured once) are `UNMEASURABLE`; a uniform
+   clone over reference content FAILs. Content beyond the reachable driver
+   makes whole-page coverage `UNMEASURABLE`; inspect lower states with observed input.
 4. **GPU surfaces** — require a live WebGL/WebGPU context and about six frames
-   over two seconds from the matching region on both sides. Static substitutes
-   fail. Offscreen targets remain incomplete; inspect requested/observed scroll
-   offsets and live rect. Context liveness alone does not prove scene parity.
+   over two seconds from matching regions on both sides. Static substitutes
+   fail. Offscreen targets remain incomplete; inspect scroll
+   offsets and rect. Context liveness does not prove scene parity.
 
-Main widths check typography/images; 1440 adds keyframes, reveals, and hover.
+Main widths check typography/images; 1440 adds keyframes, reveals, hover.
 After QA, read `<ref-root>/<component>/fast-qa.md` (`tmp/ref` by default),
-then failing JSON rows. Exit 0 requires all rows to pass.
+then failing JSON rows. Exit 0 requires every applicable row to pass.
 
 `completion.tier` is `PASS`, `PASS_WITH_CHECKER_LIMITS`, or `INCOMPLETE`. The
 limit tier needs zero failing rows, a receipt per non-passing row
 (`reference-baseline-outlier`; motion wrappers write `load-latency-driven`,
 `network-latency-driven`), and every applicable Fast QA and motion check run.
-Report its `coverageText` and `notMeasured`; never complete, exits 1. Failing,
+Report `coverageText` and `notMeasured`; never complete, exits 1. Failing,
 unexplained `UNMEASURABLE`, or unrun rows stay `INCOMPLETE`.
 
-Reconcile every `opaqueFrameInspections` row with `ROUTING.md`, even without GPU.
+Reconcile `opaqueFrameInspections` with `ROUTING.md`.
 Unknown/malformed rows are `INCOMPLETE`; auxiliary frames need
 `classificationEvidence`, content frames also need `evidenceStatus: verified`
 and `verificationEvidence` for layout/assets, motion, interactions, and renderer.
@@ -86,7 +85,7 @@ When `transition-spec.json` declares observed controls, use
 `MAX_CLICK_TARGETS=0` or `MAX_HOVER_TARGETS=0` for the corresponding check:
 declarations still run without discovery.
 
-A failed or missing hover-discovery artifact is `UNMEASURABLE`, not proof of no hover. Scroll mode
+A failed or missing hover-discovery artifact is `UNMEASURABLE`, not proof of no hover. Hover requires a closing verdict; a truncated result is incomplete, a failed fallback fails, and capped sweeps disclose sampled targets. Scroll mode
 compares settled positions and pin/sticky intervals; splash uses timed video.
 Zero verified observed/declared hover targets are `INCOMPLETE`; validated
 discovery plus a no-hover sweep supports `NOT_APPLICABLE`. Splash distribution
@@ -94,7 +93,7 @@ similarity cannot certify failed temporal SSIM (`UNMEASURABLE`).
 For observed scroll motion absent from `motion.json`, set
 `UI_CLONE_OBSERVED_SCROLL=1`. Missing/malformed `motion.json` is `INCOMPLETE`.
 
-Transient lifecycle overlays schedule splash even without WAAPI; for an intro
+Transient overlays or partial lifecycle evidence schedule splash without WAAPI; for an intro
 missed by the probe, set `UI_CLONE_OBSERVED_SPLASH=1`. Unclassified IO/WAAPI
 candidates remain `INCOMPLETE`. Calibrate random physics against repeated
 references; structural parity does not prove matching random trajectories.
@@ -105,10 +104,11 @@ deltas, duration, and transforms; coordinates miss velocity. Separate capture
 drift from runtime defects before tuning; unstable evidence remains unmeasurable.
 A click ROI whose reference fails its own recording is `UNMEASURABLE`
 (noise-bound), never PASS.
+Unusable transition self-calibration makes rescued comparisons `NOISE-BOUND`, never PASS.
 
 A trigger ROI does not certify its panel. For page-wide effects, measure
 `VIDEO_COMPARE_AFFECTED_SELECTOR=body` (it widens the ROI only) and retain trigger results separately.
-A panel hidden before the action cannot serve as its pre-action measurement ROI.
+A hidden panel cannot be its pre-action ROI.
 
 ## 3. Repair loop
 

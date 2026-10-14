@@ -33,6 +33,10 @@ tokens, viewport sweeps, and per-section specs that the index names. Read the
 index, `motion-summary.json`, and `load-lifecycle-summary.json` before opening
 larger artifacts. The lifecycle summary names its raw artifact and reports
 missing, invalid, or truncated fields; it is capture metadata, not acceptance.
+When the lifecycle probe stops at its observation limit,
+`loadLifecycle.status` is `partial` with `selfStopped: true`. Splash is then
+applicable but unmeasured until its comparison runs, even if no transient exit
+was recorded.
 `dynamicSectionStates` names bounded extra specs in `dynamic-states/<width>/`
 when a section gains substantial markup during the sweep; inspect them before
 scaffolding a settled state. `scanLimited`, an invalid dynamic spec, or a probe
@@ -48,9 +52,13 @@ the reference and its calibration frame, and records both attempts in the row's 
 (`width`, `offset`, `stddev`, `dominantValue`, `path`). Content after the settle makes a real comparison;
 a frame still flat is `UNMEASURABLE` with `reference-frame-uniform` and no pixel metric. It is neither FAIL
 nor PASS and never a checker limit, so it keeps the tier `INCOMPLETE` and cannot reach
-`PASS_WITH_CHECKER_LIMITS`. A flat clone slice over reference content stays a FAIL
+`PASS_WITH_CHECKER_LIMITS`. A flat clone slice over reference content is a FAIL
 (`implementation-frame-uniform`, excluded from noise-bound calibration). Both sides flat with a settled
 intro (pure colour sections, or canvas-only content under the hidden-canvas DOM layer) compare normally.
+For a long document with at least three distinct scroll offsets, a sweep whose
+reference and clone slices are all pixel-identical or perceptually identical
+has `scrollStatus: unmeasurable` and cannot pass the width; a fixed overlay can
+otherwise hide the page beneath it.
 Fast QA calibrates each slice against a second same-session reference frame,
 which cannot see per-load randomness or time-based animation. A failing row
 that calibration left unwidened triggers K reference reloads per width (default 3,
@@ -81,9 +89,9 @@ keeps `acceptanceEligible` true past noise-bound or stochastic rows, and
 `default_done` re-derives it from the stored rows, so an edited label or receipt
 blocks.
 
-The tier is always derived from the Fast QA rows and the motion result files as they are
-now (`motion_receipts.final_completion`), by `fast qa`, `repair-plan`, `default_done` and
-the teardown alike. Fast QA usually finishes before the motion checks, so run
+`fast qa`, `repair-plan`, `default_done`, and teardown each call
+`motion_receipts.final_completion` on the stored Fast QA rows and current motion
+results. The stored tier can predate later motion checks, so run
 `python -m ui_clone.fast completion <component>` last: it rewrites the stored `completion`
 block, `verdict`, `scope.completionTier` and `fast-qa.md`, keeps the files' modification
 times, prints the single final tier, and exits 0 only for `PASS`. A motion result written
@@ -102,13 +110,21 @@ an unfinished result (no completion sentinel or final verdict line), an
 `UNMEASURABLE` row, or a divergence without a validated receipt makes a
 Fast QA `PASS` or `PASS_WITH_CHECKER_LIMITS` report `INCOMPLETE`; Fast QA alone never
 keeps either past it. Motion rows all covered by receipts turn a Fast QA `PASS` into the
-limit tier. A click or hover family whose only problems are `UNMEASURABLE` rows reports
+limit tier. Hover needs a closing verdict; a header-only result is incomplete,
+a failed fallback probe fails, and a capped sweep reports `sampled` targets in
+`coverageText`. A click or hover family whose only problems are `UNMEASURABLE` rows reports
 `unmeasurable` in `coverageText`, not `fail`. A scoped `click-state-compare.sh` rerun
 (`CLICK_TARGET_IDS` or `VIEWPORTS`) keeps the complete earlier rows it did not rerun, each
 with its own `# row generated:` time; a row older than the newest implementation input is
 `stale`. An `INCOMPLETE` Fast QA keeps its tier and reports the motion state. `default_done` names the tier and `coverageText`
 when it accepts a ref or blocks, and blocks the limit tier when a motion result file is
-older than the newest implementation file. Reasons:
+older than the newest implementation file.
+
+For transition frame comparison, an unusable reference self-calibration series
+cannot turn rescued frame or arc matches into `PASS`; the comparison is
+`NOISE-BOUND` and remains unresolved.
+
+Checker-limit reasons:
 
 - `reference-baseline-outlier`: with every requested reload captured (at least
   2), the clone is within both slice thresholds of each reload and the first
@@ -278,7 +294,7 @@ fallback. Inner element names, tags, ids, classes, and selection paths are
 diagnostic only; height and reached-offset checks establish coordinate parity.
 
 When both pages show autoplay looping `<video>` reels in a compared slice, QA
-pauses both at the same `currentTime` (2.0 s), waits for the seek and a decoded
+pauses both at the same `currentTime` (`min(2.0, duration / 2)` seconds), waits for the seek and a decoded
 frame, and records a `videoPhaseSync` receipt per slice. A reel that is already
 paused at that phase is not waited on again. If synchronization fails (seek or
 frame timeout, differing durations, a reel on only one side), the slice is
@@ -382,6 +398,7 @@ mailto/tel/javascript, external hosts and `/admin`, `/login`, `/cart`,
 `<session>-ref` and `<session>-impl` sessions with about 1.5 s between loads, and
 compares a rendered fingerprint (final path, title, first heading, text length,
 link count, text hash). Classes: `match`, `differs` (fields listed),
+`clone-missing` (the clone serves a 404-looking page),
 `clone-fallback` (the clone served its home for a path whose reference page
 differs from the reference home; a Vite preview returns 200 for every path, so
 status codes cannot show this), `reference-unreachable`, `unmeasurable`. It

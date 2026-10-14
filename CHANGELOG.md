@@ -1,6 +1,17 @@
 # Changelog
 
-## [Unreleased]
+## [0.9.0] - 2026-10-01
+
+- Completion consumers derive the combined Fast QA and motion tier from current evidence. Hover
+  requires a closing verdict; a truncated result is incomplete, a failed fallback is a failure,
+  and a capped sweep reports its sampled target count. A partial load lifecycle makes splash
+  applicable and unmeasured until checked.
+- Fast QA fails an implementation-uniform slice over reference content and marks a long-page
+  sweep with repeated or perceptually identical slices `UNMEASURABLE`. Unusable reference
+  self-calibration cannot rescue a transition into `PASS`; affected comparisons are
+  `NOISE-BOUND`. These checker changes have focused tests, not a new live clone verdict.
+- Route evidence distinguishes a clone's 404-looking page (`clone-missing`) from a home-page
+  fallback. Paired looping videos seek to `min(2.0, duration / 2)` seconds before comparison.
 
 - Reports record which checker code captured and graded them (`ui_clone/build_stamp.py`).
   - `fast-qa.json#checker` and `recon.json#checker` carry `{schema, treeSha256, fileCount, skippedUnreadable, gitHead?, dirty?}`;
@@ -119,8 +130,6 @@
   rows and the motion files as they are now; `python -m ui_clone.fast completion <component>`
   rewrites the stored block after the motion checks and prints the one final tier. A motion result
   older than the newest implementation input is `stale` and cannot keep a limit tier.
-
-## [0.9.0] - 2026-10-01
 
 - Fast QA treats a uniform (single-colour, grayscale stddev <= 0.5) reference slice over clone content as an invalid measurement: the reference is recaptured once after the intro/lifecycle settles (larger of `introSettleMs` and the last overlay exit in `load-lifecycle-summary.json`, 15 s cap), both attempts go into the row's `frameUniformity` receipt, and a frame that stays flat makes the row `UNMEASURABLE` (`reference-frame-uniform`, no pixel metric), never FAIL, PASS or a checker limit (tier stays `INCOMPLETE`). A flat clone slice over reference content stays a FAIL (`implementation-frame-uniform`, never noise-bound); both sides flat with a settled intro still compare normally. Replayed on the risk.film evidence (3 attempts, 6 widths): 10 flat-reference DOM rows (4 in the final attempt: 1024@900, 1280@0, 1440@900, 1600@0, previously diff ~0.005 / SSIM ~0.025 FAIL) become `UNMEASURABLE`, the 1 flat clone row (768@21600) stays FAIL, and 85 both-flat pairs (84 feconf-2026 white, 1 risk black) among 10773 saved slice pairs are unchanged. `wait_intro_settle` returns whether the intro settled.
 - Add completion tiers `PASS` / `PASS_WITH_CHECKER_LIMITS` / `INCOMPLETE` (`fast-qa.json#completion`, `repair-plan.json#completion`, `ui_clone/fast/checker_limits.py`). The limit tier needs zero failing rows, a receipt for every non-passing row and all applicable checks run; it is never a pass (`pass` false, exit 1, `notMeasured` listed). Reasons: `reference-baseline-outlier` (the clone matches every independent reference reload while only the first capture differs; replayed on pragadheesh 1440 offsets 6300/7200: clone-vs-reload diff 0.0 on 3/3 reloads) and `load-latency-driven` (splash with the same overlay sequence, a load-event/exit gap of 500 ms or more, and a matching settled tail; replayed on pragadheesh). `default_done` re-derives the tier from the stored rows, so an unexplained `UNMEASURABLE` row, a failing row, or an edited receipt still blocks. Generic `noise-bound` rows carry no reason and stay `INCOMPLETE`. The Fast QA markdown no longer labels a noise-bound `section-quick` row `FAIL`.
