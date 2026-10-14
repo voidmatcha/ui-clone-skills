@@ -669,7 +669,8 @@ def test_hover_unmeasurable_rows_are_never_limits(tmp_path: Path) -> None:
     (ref_dir / "transitions" / "hover-state-result.txt").write_text(
         "⚠️ .nav-link unmeasurable-after-retry [single] — status 2\n")
     coverage = motion_receipts.motion_coverage(ref_dir)
-    assert coverage["families"]["hover"]["status"] == "fail" and coverage["limits"] == []
+    assert coverage["families"]["hover"]["status"] == "unmeasurable" and coverage["limits"] == []
+    assert coverage["unresolved"] == ["motion hover .nav-link: unmeasurable-after-retry"]
 
 
 def limited_fast() -> dict[str, Any]:

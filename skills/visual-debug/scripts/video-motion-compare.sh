@@ -492,7 +492,15 @@ PY
       rm -f "$mode_log"
       exit 2
     fi
-    echo "❌ $label UNMEASURABLE (setup/extraction/window error, exit 2) — the recording must be re-run; this is never a pass" >> "$RESULT"
+    # Exit 2 has several causes (strict temporal SSIM not certifiable, noise-bound reference,
+    # setup/extraction/window errors); name the one the compare printed, as its last
+    # "UNMEASURABLE — <cause>" / "UNMEASURABLE: <cause>" line (ANSI colour stripped).
+    cause="$(sed $'s/\x1b\\[[0-9;]*m//g' "$mode_log" | sed -n -E 's/^[[:space:]]*UNMEASURABLE[[:space:]]*(—|:)[[:space:]]*//p' | tail -n 1)"
+    if [ -n "$cause" ]; then
+      echo "❌ $label UNMEASURABLE ($cause; exit 2) — this is never a pass" >> "$RESULT"
+    else
+      echo "❌ $label UNMEASURABLE (setup/extraction/window error, exit 2) — the recording must be re-run; this is never a pass" >> "$RESULT"
+    fi
     FAIL_COUNT=$((FAIL_COUNT + 1))
   else
     echo "❌ $label divergence — inspect $mode_dir/diff-frames/" >> "$RESULT"

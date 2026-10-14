@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+- Motion wrapper results keep what they measured and name the real cause (oumahi.art run 4).
+  - `click-state-compare.sh` rewrote `click-state-result.txt` on every call, so a mobile-only rerun
+    (`VIEWPORTS=390x844 CLICK_TARGET_IDS=...`) dropped the desktop cover row from the completion tier. A scoped rerun now
+    keeps the complete earlier rows it did not rerun (`ui_clone.fast.motion_receipts merge-click`); closing counts and
+    exit code cover every row, an unscoped run still replaces the file, and an interrupted run still leaves no closing
+    verdict. Each row carries `# row generated: <UTC>` (a row kept from a file without one takes that file's
+    `# generated:`), and `motion_coverage` judges a row by its own age, so a retained row older than the newest
+    implementation input is `stale` and unresolved, never merged into freshness.
+  - Click and hover families whose only problems are UNMEASURABLE rows report `unmeasurable` in `coverageText`
+    (was `fail`); divergence, a declared hover selector with no verdict, a missing target id or incomplete discovery
+    stay `fail`. The tier is unchanged: unmeasurable rows still block `PASS`.
+  - `video-motion-compare.sh` printed "setup/extraction/window error, exit 2 — the recording must be re-run" for every
+    exit 2, including a splash whose strict temporal SSIM cannot be certified. It prints the compare's own
+    `UNMEASURABLE` cause and keeps the old text only when the compare named none. `click-state-compare.sh` does the same
+    instead of "ROI/setup capture failed before any comparison" for a click that produced no visible change.
+  - Click captures said "reference hover target ROI capture failed" (also "match index" / "scroll state"); the
+    message names the action (`click` or `hover`).
+  - `VIDEO_COMPARE_AFFECTED_SELECTOR=body` was applied (the ROI became the full viewport) but the log still printed only
+    the click selector, so it looked ignored; the reference frames were identical after the click, so no ROI could show
+    a change. The log prints `Measured over: <selector>`, the no-change message repeats it, and `final-qa.md` says it widens the ROI only.
+  Fixtures and replays only; no live run.
 - Fast QA keeps the reference's canvas-hide style across reloads. `install_gpu_toggle` injects a `<style>` that the
   strict DOM layer relies on, and a reload discards it. The reveal-trigger variance probe
   (`qa_motion._annotate_reveal_text_variance`) and its confirmation pass reload the reference after the style was

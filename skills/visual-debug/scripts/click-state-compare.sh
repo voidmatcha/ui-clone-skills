@@ -36,6 +36,10 @@
 #                            otherwise misses.
 #
 # Output: <ref-dir>/transitions/click-state-result.txt (❌ on any failure)
+#   A scoped rerun (CLICK_TARGET_IDS or VIEWPORTS set) keeps the complete rows of
+#   the previous result for targets it did not rerun, each with its own
+#   "# row generated:" time; the closing counts and exit code cover all rows.
+#   An unscoped run replaces the file.
 
 set -uo pipefail
 
@@ -111,6 +115,17 @@ TRANSITION_SPEC="$REF_DIR/transition-spec.json"
 OUT_DIR="$REF_DIR/transitions/click-state"
 mkdir -p "$OUT_DIR"
 RESULT="$REF_DIR/transitions/click-state-result.txt"
+
+# A scoped rerun must not erase the rows it did not rerun: keep the previous
+# result for the merge at the end. The file itself is still truncated below, so
+# an interrupted run never inherits an earlier closing verdict.
+PRIOR_RESULT=""
+if [ -n "$CLICK_TARGET_IDS" ] || [ -n "$VIEWPORTS" ]; then
+  if [ -f "$RESULT" ]; then
+    PRIOR_RESULT="$(mktemp "${TMPDIR:-/tmp}/click-state-prior.XXXXXX")" || PRIOR_RESULT=""
+    [ -n "$PRIOR_RESULT" ] && { cp "$RESULT" "$PRIOR_RESULT" || PRIOR_RESULT=""; }
+  fi
+fi
 
 NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 {
@@ -236,7 +251,7 @@ fi
 TARGETS_FILE="$(mktemp)"
 DECLARED_TARGETS_FILE="$(mktemp)"
 DISCOVERED_TARGETS_FILE="$(mktemp)"
-trap 'rm -f "$TARGETS_FILE" "$DECLARED_TARGETS_FILE" "$DISCOVERED_TARGETS_FILE"' EXIT
+trap 'rm -f "$TARGETS_FILE" "$DECLARED_TARGETS_FILE" "$DISCOVERED_TARGETS_FILE" "$PRIOR_RESULT"' EXIT
 
 # An observed click control is an acceptance obligation, not part of the
 # first-N speculative discovery sample. The existing transition-spec format
@@ -371,12 +386,18 @@ for VP in "${VP_LIST[@]}"; do
     {
       echo "## $NAME ($TTYPE) [$VP_LABEL] — id: $TARGET_ID"
       echo "selector: $SELECTOR"
+      echo "# row generated: $(date -u +"%Y-%m-%dT%H:%M:%SZ")"
       echo
     } >> "$RESULT"
 
+    COMPARE_LOG="$(mktemp "${TMPDIR:-/tmp}/click-state-compare.XXXXXX")"
     bash "$COMPARE" "$SESSION-cs${VP_SESSION_SUFFIX}-$RUN_COUNT" "$ORIG_URL" "$IMPL_URL" \
-         "$TARGET_DIR" "click:$SELECTOR" </dev/null >> "$RESULT" 2>&1
+         "$TARGET_DIR" "click:$SELECTOR" </dev/null > "$COMPARE_LOG" 2>&1
     COMPARE_STATUS=$?
+    cat "$COMPARE_LOG" >> "$RESULT"
+    # The last "UNMEASURABLE: <cause>" line the compare printed (ANSI colour stripped).
+    COMPARE_CAUSE="$(sed $'s/\x1b\\[[0-9;]*m//g' "$COMPARE_LOG" | sed -n 's/^[[:space:]]*UNMEASURABLE: //p' | tail -n 1)"
+    rm -f "$COMPARE_LOG"
     # video-transition-compare.sh's exit-code contract: 0=clean, 1=measured
     # SSIM divergence, 2=UNMEASURABLE (ROI/setup/recording failure — no
     # measurement was ever taken). Collapsing both non-zero cases into
@@ -390,7 +411,11 @@ for VP in "${VP_LIST[@]}"; do
       echo "⚠️ $TARGET_ID UNMEASURABLE [$VP_LABEL] — label: $NAME; unmeasurable-by-noise: the reference ROI fails against its own second recording (noise-bound), not an implementation fail and never a pass; see $TARGET_DIR/result.txt" >> "$RESULT"
       UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
     elif [ "$COMPARE_STATUS" -eq 2 ]; then
-      echo "⚠️ $TARGET_ID UNMEASURABLE [$VP_LABEL] — label: $NAME; ROI/setup capture failed before any comparison (exit 2); re-run to measure, never a pass" >> "$RESULT"
+      if [ -n "$COMPARE_CAUSE" ]; then
+        echo "⚠️ $TARGET_ID UNMEASURABLE [$VP_LABEL] — label: $NAME; $COMPARE_CAUSE (exit 2); never a pass" >> "$RESULT"
+      else
+        echo "⚠️ $TARGET_ID UNMEASURABLE [$VP_LABEL] — label: $NAME; ROI/setup capture failed before any comparison (exit 2); re-run to measure, never a pass" >> "$RESULT"
+      fi
       UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
     else
       echo "❌ $TARGET_ID divergence [$VP_LABEL] — label: $NAME; inspect $TARGET_DIR/diff-frames/" >> "$RESULT"
@@ -423,6 +448,23 @@ done
     echo "❌ $FAIL_COUNT/$RUN_COUNT click target-run(s) diverged, $UNMEASURABLE_COUNT/$RUN_COUNT UNMEASURABLE; discovery incomplete=$DISCOVERY_INCOMPLETE"
   fi
 } >> "$RESULT"
+
+# Fold the previous result's rows for targets this scoped run did not rerun back in;
+# the closing counts, and so the exit code below, then cover every row.
+if [ -n "$PRIOR_RESULT" ]; then
+  MERGE_RC=0
+  MERGE_OUT="$(PYTHONPATH="$(cd "$(dirname "$0")/../../.." && pwd)${PYTHONPATH:+:$PYTHONPATH}" \
+    python3 -m ui_clone.fast.motion_receipts merge-click "$PRIOR_RESULT" "$RESULT" 2>&1)" || MERGE_RC=$?
+  MERGE_LINE="$(printf '%s\n' "$MERGE_OUT" | sed -n 's/^merged: //p')"
+  if [ "$MERGE_RC" -ne 0 ] || { [ -n "$MERGE_OUT" ] && [ -z "$MERGE_LINE" ] && ! printf '%s' "$MERGE_OUT" | grep -q '^click result merge: none'; }; then
+    # Earlier rows may now be missing from the result: say so, never leave it looking complete.
+    echo "⚠️ UNMEASURABLE: could not merge the earlier click rows into this result; rerun the targets that are missing from it" >> "$RESULT"
+    UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
+  elif [ -n "$MERGE_LINE" ]; then
+    FAIL_COUNT="$(printf '%s\n' "$MERGE_LINE" | sed -n 's/.*fail=\([0-9]*\).*/\1/p')"
+    UNMEASURABLE_COUNT="$(printf '%s\n' "$MERGE_LINE" | sed -n 's/.*unmeasurable=\([0-9]*\).*/\1/p')"
+  fi
+fi
 
 echo "Wrote $RESULT"
 # severity=block: a diverging click target-run must fail the gate so the

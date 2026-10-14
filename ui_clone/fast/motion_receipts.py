@@ -12,13 +12,16 @@ Stdlib only: the completion hook imports this module on every Stop.
 CLI (called by the wrappers):
     python -m ui_clone.fast.motion_receipts splash <ref-dir> <splash-dir> <wrapper-log> [<impl-lifecycle-summary>]
     python -m ui_clone.fast.motion_receipts click <target-dir> <probe.json> <click-state-result.txt> <target-id> <viewport-label>
+    python -m ui_clone.fast.motion_receipts merge-click <prior-result.txt> <click-state-result.txt>
 """
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -111,6 +114,93 @@ def click_section(text: str, target_id: str, viewport: str = "single") -> str:
             end = re.search(r"^#{2,3} ", rest, re.MULTILINE)
             return rest[: end.start()] if end else rest
     return ""
+
+
+_ROW_HEADER_RE = re.compile(r"^## .*\[(?P<vp>[^\]]+)\] — id: (?P<id>.+)$", re.MULTILINE)
+_ROW_VERDICT_RE = re.compile(
+    r"^(?:✅|⚠️|❌)\s+(?P<id>.+?)\s+(?P<word>clean|divergence|UNMEASURABLE)\s+\[(?P<vp>[^\]]+)\]", re.MULTILINE)
+_CLICK_SUMMARY_RE = re.compile(r"^(?:✅ all \d+ click target-run|❌ \d+/\d+ click target-run)", re.MULTILINE)
+_ROW_STAMP_RE = re.compile(r"^# row generated: (?P<ts>\S+)$", re.MULTILINE)
+_FILE_STAMP_RE = re.compile(r"^# generated: (?P<ts>\S+)$", re.MULTILINE)
+
+
+def _epoch(stamp: str | None) -> float | None:
+    """Seconds since the epoch of a wrapper stamp (``YYYY-MM-DDTHH:MM:SSZ``, UTC); None when unreadable."""
+    try:
+        return float(calendar.timegm(time.strptime(stamp or "", "%Y-%m-%dT%H:%M:%SZ")))
+    except ValueError:
+        return None
+
+
+def click_rows(text: str) -> list[dict[str, Any]]:
+    """Each click target-run in a ``click-state-result.txt``: its key, verdict word, text and stamp.
+
+    A row runs from its ``## ... — id:`` header to the next ``##``/``###`` heading or the closing summary;
+    only a row with its own verdict line (``clean``, ``divergence`` or ``UNMEASURABLE``) is complete.
+    """
+    summary = _CLICK_SUMMARY_RE.search(text)
+    limit = summary.start() if summary else len(text)
+    headers = list(_ROW_HEADER_RE.finditer(text, 0, limit))
+    rows: list[dict[str, Any]] = []
+    for header in headers:
+        rest = text[header.end():limit]
+        end = re.search(r"^#{2,3} ", rest, re.MULTILINE)
+        body = text[header.start(): header.end() + (end.start() if end else len(rest))]
+        target, viewport = header.group("id").strip(), header.group("vp")
+        verdict = next((m for m in _ROW_VERDICT_RE.finditer(body)
+                        if m.group("id").strip() == target and m.group("vp") == viewport), None)
+        stamp = _ROW_STAMP_RE.search(body)
+        rows.append({"id": target, "viewport": viewport, "text": body, "start": header.start(),
+                     "word": verdict.group("word") if verdict else None,
+                     "stamp": stamp.group("ts") if stamp else None})
+    return rows
+
+
+def merge_click_result(prior: str, current: str) -> tuple[str, dict[str, int]] | None:
+    """The finished ``current`` result plus the complete rows of ``prior`` that it did not rerun.
+
+    A scoped rerun (``CLICK_TARGET_IDS`` or ``VIEWPORTS``) rewrites the result file, so the targets it
+    skipped would otherwise vanish from the completion tier. A retained row keeps its own generation
+    time (``# row generated:``, else the prior file's ``# generated:``), so the stale-row rule in
+    ``_click_status`` still sees how old it is. Returns None for a ``current`` without its closing
+    summary: an unfinished run stays unfinished. The summary and counts cover every row.
+    """
+    summary = _CLICK_SUMMARY_RE.search(current)
+    if summary is None:
+        return None
+    now = click_rows(current)
+    ran = {(row["id"], row["viewport"]) for row in now}
+    file_stamp = _FILE_STAMP_RE.search(prior)
+    retained: list[str] = []
+    verdicts = [row["word"] for row in now]
+    for row in click_rows(prior):
+        if row["word"] is None or (row["id"], row["viewport"]) in ran:
+            continue
+        text = row["text"].rstrip("\n")
+        if row["stamp"] is None and file_stamp:
+            first, _, rest = text.partition("\n")
+            text = f"{first}\n# row generated: {file_stamp.group('ts')}" + (f"\n{rest}" if rest else "")
+        retained.append(text)
+        verdicts.append(row["word"])
+    counts = {"retained": len(retained), "total": len(verdicts), "fail": verdicts.count("divergence"),
+              "unmeasurable": verdicts.count("UNMEASURABLE")}
+    if not retained:
+        return current, counts
+    incomplete = re.search(r"discovery incomplete=(\d+)", current[summary.start():])
+    discovery = int(incomplete.group(1)) if incomplete else 0
+    if counts["fail"] == 0 and counts["unmeasurable"] == 0 and discovery == 0:
+        closing = f"✅ all {counts['total']} click target-run(s) within SSIM threshold"
+    else:
+        closing = (f"❌ {counts['fail']}/{counts['total']} click target-run(s) diverged, "
+                   f"{counts['unmeasurable']}/{counts['total']} UNMEASURABLE; discovery incomplete={discovery}")
+    body = current[:summary.start()].rstrip("\n")
+    note = f"# merged: {len(retained)} row(s) retained from earlier invocation(s); each keeps its own generation time"
+    lines = body.split("\n")
+    at = next((i + 1 for i, line in enumerate(lines) if line.startswith("# target ids:")), min(1, len(lines)))
+    lines.insert(at, note)
+    merged = "\n".join(lines) + "\n\n### retained rows from earlier invocations (not rerun here)\n\n" \
+        + "\n\n".join(retained) + f"\n\n\n{closing}\n"
+    return merged, counts
 
 
 # --- receipt writers -----------------------------------------------------------
@@ -333,7 +423,9 @@ def _video_motion(ref_dir: Path, applicable: dict[str, str]) -> dict[str, tuple[
     return out
 
 
-def _click_status(ref_dir: Path, applicable: dict[str, str]) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]] | None:
+def _click_status(
+    ref_dir: Path, applicable: dict[str, str], not_before: float | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]] | None:
     path = ref_dir / "transitions" / "click-state-result.txt"
     text = _read_text(path)
     if text is None:
@@ -342,10 +434,19 @@ def _click_status(ref_dir: Path, applicable: dict[str, str]) -> tuple[dict[str, 
         return None
     problems: list[str] = []
     limits: list[dict[str, Any]] = []
+    stale: set[tuple[str, str]] = set()
+    diverged = unmeasurable = other = False
+    for row in click_rows(text):
+        written = _epoch(row["stamp"])
+        # A row carries the time it was measured, so a row kept from an earlier invocation is judged by
+        # its own age, not by the (newer) file it was merged into.
+        if not_before is not None and written is not None and written < not_before:
+            stale.add((row["id"], row["viewport"]))
+            problems.append(f"motion click {row['id']}: result row is older than the implementation it covers")
     seen: set[tuple[str, str, str]] = set()
     for match in CLICK_RESULT_RE.finditer(text):
         target, status, viewport = match.group("target"), match.group("status"), match.group("viewport")
-        if (target, status, viewport) in seen:
+        if (target, status, viewport) in seen or (target, viewport) in stale:
             continue
         seen.add((target, status, viewport))
         if status == "divergence":
@@ -358,17 +459,28 @@ def _click_status(ref_dir: Path, applicable: dict[str, str]) -> tuple[dict[str, 
                 continue
             why = probe_verdict_text(read_probe_verdict(directory / safe_name(target)))
             problems.append(f"motion click {target}: divergence without a validated receipt" + (f" ({why})" if why else ""))
+            diverged = True
         else:
+            unmeasurable = True
             problems.append(f"motion click {target}: UNMEASURABLE")
-    problems += [f"motion click: {line.strip()[:120]}" for line in dict.fromkeys(CLICK_SETUP_RE.findall(text))]
+    for line in dict.fromkeys(CLICK_SETUP_RE.findall(text)):
+        problems.append(f"motion click: {line.strip()[:120]}")
+        if line.startswith("⚠️ UNMEASURABLE:"):
+            unmeasurable = True
+        else:
+            other = True
     lines = [line for line in text.splitlines() if line.startswith(("✅ all ", "❌ ", "✅ no click-*"))]
     if not lines:
         return _family("incomplete", "no final verdict line (the run did not finish)"), limits, \
             problems + ["motion click: click-state-result.txt has no final verdict line (the run did not finish)"]
     if "discovery incomplete=1" in lines[-1]:
         problems.append("motion click: click discovery was incomplete")
+        other = True
     if problems:
-        return _family("fail", "; ".join(problems[:3]), covered=len(limits)), limits, problems
+        # Only a measured divergence (or a missing target / unfinished discovery) is a failure; rows that
+        # could not be measured are reported as such, and a row older than the implementation as stale.
+        status = "fail" if diverged or other else "unmeasurable" if unmeasurable else "stale"
+        return _family(status, "; ".join(problems[:3]), covered=len(limits)), limits, problems
     return _family("limit" if limits else "pass", cl.REASON_NETWORK_LATENCY if limits else ""), limits, []
 
 
@@ -378,12 +490,19 @@ def _hover_status(ref_dir: Path, applicable: dict[str, str]) -> tuple[dict[str, 
         if "hover" in applicable:
             return _family("not-run", "hover-state-result.txt is missing"), ["motion hover: hover-state-compare has not run"]
         return None
-    problems = [f"motion hover {m.group('target')}: {m.group('status')}" for m in HOVER_RESULT_RE.finditer(text)]
-    problems += [f"motion hover {m.group('selector')}: declared selector has no verdict" for m in HOVER_DECLARED_GAP_RE.finditer(text)]
-    problems += [f"motion hover: {line.strip()[:120]}" for line in dict.fromkeys(MOTION_SETUP_RE.findall(text))]
+    rows = list(HOVER_RESULT_RE.finditer(text))
+    gaps = list(HOVER_DECLARED_GAP_RE.finditer(text))
+    setup = list(dict.fromkeys(MOTION_SETUP_RE.findall(text)))
+    problems = [f"motion hover {m.group('target')}: {m.group('status')}" for m in rows]
+    problems += [f"motion hover {m.group('selector')}: declared selector has no verdict" for m in gaps]
+    problems += [f"motion hover: {line.strip()[:120]}" for line in setup]
     problems = list(dict.fromkeys(problems))
     if problems:
-        return _family("fail", "; ".join(problems[:3])), problems
+        # Rows that could not be measured are named unmeasurable, not failed; a measured divergence, a
+        # declared selector with no verdict, or any other setup problem keeps the family at fail.
+        unmeasured_only = not gaps and all(m.group("status").startswith("unmeasurable") for m in rows) \
+            and all(line.lstrip("❌⚠️ ").startswith("UNMEASURABLE:") for line in setup)
+        return _family("unmeasurable" if unmeasured_only else "fail", "; ".join(problems[:3])), problems
     return _family("pass"), []
 
 
@@ -455,7 +574,7 @@ def motion_coverage(ref_dir: Path, *, not_before: float | None = None) -> dict[s
         families[family] = status
         limits += found
         unresolved += problems
-    click = _click_status(ref_dir, applicable)
+    click = _click_status(ref_dir, applicable, not_before)
     if click:
         families["click"] = click[0]
         limits += click[1]
@@ -515,6 +634,18 @@ def main(argv: list[str] | None = None) -> int:
                     ref_dir, impl_lifecycle or default_impl_lifecycle(ref_dir), splash_dir, section)
                 print("checker-limit receipt: none (failure not explained" + (f"; {why}" if why else "") + ")")
                 return 0
+        elif args[:1] == ["merge-click"] and len(args) == 3:
+            prior, current = _read_text(Path(args[1])), _read_text(Path(args[2]))
+            merged = merge_click_result(prior or "", current or "") if current else None
+            if merged is None:
+                print("click result merge: none (no finished run to merge into)")
+                return 0
+            if merged[0] != current:
+                Path(args[2]).write_text(merged[0], encoding="utf-8")
+            counts = merged[1]
+            print(f"merged: retained={counts['retained']} total={counts['total']} "
+                  f"fail={counts['fail']} unmeasurable={counts['unmeasurable']}")
+            return 0
         elif args[:1] == ["click"] and len(args) == 6:
             wrapper = _read_text(Path(args[3])) or ""
             written = write_click_receipt(Path(args[1]), _json(Path(args[2])), click_section(wrapper, args[4], args[5]))

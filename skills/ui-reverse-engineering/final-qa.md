@@ -71,7 +71,7 @@ results or behavior remain incomplete even when the repair queue is empty.
 For gated or virtual-scroll pages, verify post-unlock states with the input
 that reaches them; use [stateful experiences](stateful-experience.md) for
 substantial gated states. Zero physical scroll range makes the
-settled-position pre-filter inapplicable. Name the sampled state for each pass.
+settled-position pre-filter inapplicable. Name each pass's sampled state.
 
 | Found in recon | Check |
 | --- | --- |
@@ -107,7 +107,7 @@ A click ROI whose reference fails its own recording is `UNMEASURABLE`
 (noise-bound), never PASS.
 
 A trigger ROI does not certify its panel. For page-wide effects, measure
-`VIDEO_COMPARE_AFFECTED_SELECTOR=body` and retain trigger results separately.
+`VIDEO_COMPARE_AFFECTED_SELECTOR=body` (it widens the ROI only) and retain trigger results separately.
 A panel hidden before the action cannot serve as its pre-action measurement ROI.
 
 ## 3. Repair loop

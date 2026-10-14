@@ -102,7 +102,11 @@ an unfinished result (no completion sentinel or final verdict line), an
 `UNMEASURABLE` row, or a divergence without a validated receipt makes a
 Fast QA `PASS` or `PASS_WITH_CHECKER_LIMITS` report `INCOMPLETE`; Fast QA alone never
 keeps either past it. Motion rows all covered by receipts turn a Fast QA `PASS` into the
-limit tier. An `INCOMPLETE` Fast QA keeps its tier and reports the motion state. `default_done` names the tier and `coverageText`
+limit tier. A click or hover family whose only problems are `UNMEASURABLE` rows reports
+`unmeasurable` in `coverageText`, not `fail`. A scoped `click-state-compare.sh` rerun
+(`CLICK_TARGET_IDS` or `VIEWPORTS`) keeps the complete earlier rows it did not rerun, each
+with its own `# row generated:` time; a row older than the newest implementation input is
+`stale`. An `INCOMPLETE` Fast QA keeps its tier and reports the motion state. `default_done` names the tier and `coverageText`
 when it accepts a ref or blocks, and blocks the limit tier when a motion result file is
 older than the newest implementation file. Reasons:
 

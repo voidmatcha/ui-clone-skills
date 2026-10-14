@@ -498,8 +498,10 @@ echo ""
 mkdir -p "$OUT_DIR"/{ref-video,impl-video,ref-frames,impl-frames,diff-frames}
 
 TARGET_ROI_SELECTOR=""
+# Names the action in the UNMEASURABLE messages shared by click and hover captures.
+TARGET_ACTION_KIND="hover"
 case "$ACTION" in
-  click:*) TARGET_ROI_SELECTOR="${ACTION#click:}" ;;
+  click:*) TARGET_ROI_SELECTOR="${ACTION#click:}"; TARGET_ACTION_KIND="click" ;;
   hover:*) TARGET_ROI_SELECTOR="${ACTION#hover:}" ;;
   hover-and-out:*) TARGET_ROI_SELECTOR="${ACTION#hover-and-out:}" ;;
 esac
@@ -1092,7 +1094,7 @@ if not isinstance(measurement_match_index, int) or isinstance(measurement_match_
 print(match_index, measurement_match_index)
 PY
   ); then
-    echo "UNMEASURABLE: hover target match index is unavailable"
+    echo "UNMEASURABLE: $TARGET_ACTION_KIND target match index is unavailable"
     return 2
   fi
   target_scroll_y=$(python3 - "$target_rect" <<'PY'
@@ -1637,6 +1639,9 @@ prepare_target_roi_filters() {
     return 1
   fi
   echo "  Target ROI: $TARGET_ROI_SELECTOR"
+  if [ "$TARGET_MEASURE_SELECTOR" != "$TARGET_ROI_SELECTOR" ]; then
+    echo "  Measured over: $TARGET_MEASURE_SELECTOR (VIDEO_COMPARE_AFFECTED_SELECTOR)"
+  fi
   echo "    ref:  $TARGET_ROI_REF_FILTER"
   echo "    impl: $TARGET_ROI_IMPL_FILTER"
   return 0
@@ -2896,17 +2901,17 @@ else
   if [ -n "$TARGET_ROI_SELECTOR" ]; then
     if ! capture_target_roi \
         "${SESSION}-orig" "$TARGET_ROI_SELECTOR" "$TARGET_MEASURE_SELECTOR" "$TARGET_ROI_REF_RAW"; then
-      echo -e "${RED}UNMEASURABLE: reference hover target ROI capture failed${NC}"
+      echo -e "${RED}UNMEASURABLE: reference ${TARGET_ACTION_KIND} target ROI capture failed${NC}"
       agent-browser --session "${SESSION}-orig" close 2>/dev/null
       exit 2
     fi
     if ! TARGET_ROI_FORCED_MATCH_INDEX=$(target_match_index_from_rect "$TARGET_ROI_REF_RAW"); then
-      echo -e "${RED}UNMEASURABLE: reference hover target match index is unavailable${NC}"
+      echo -e "${RED}UNMEASURABLE: reference ${TARGET_ACTION_KIND} target match index is unavailable${NC}"
       agent-browser --session "${SESSION}-orig" close 2>/dev/null
       exit 2
     fi
     if ! TARGET_ROI_FORCED_SCROLL_Y=$(target_scroll_y_from_rect "$TARGET_ROI_REF_RAW"); then
-      echo -e "${RED}UNMEASURABLE: reference hover target scroll state is unavailable${NC}"
+      echo -e "${RED}UNMEASURABLE: reference ${TARGET_ACTION_KIND} target scroll state is unavailable${NC}"
       agent-browser --session "${SESSION}-orig" close 2>/dev/null
       exit 2
     fi
@@ -2959,7 +2964,7 @@ else
   if [ -n "$TARGET_ROI_SELECTOR" ]; then
     if ! capture_target_roi \
         "${SESSION}-impl" "$TARGET_ROI_SELECTOR" "$TARGET_MEASURE_SELECTOR" "$TARGET_ROI_IMPL_RAW" "$TARGET_ROI_FORCED_MATCH_INDEX" "$TARGET_ROI_FORCED_SCROLL_Y"; then
-      echo -e "${RED}UNMEASURABLE: implementation hover target ROI capture failed${NC}"
+      echo -e "${RED}UNMEASURABLE: implementation ${TARGET_ACTION_KIND} target ROI capture failed${NC}"
       agent-browser --session "${SESSION}-impl" close 2>/dev/null
       exit 2
     fi
@@ -3946,6 +3951,9 @@ if [ -n "$TARGET_ROI_SELECTOR" ]; then
   if [ "$TARGET_REF_FC" -eq 1 ] && [ "$TARGET_REF_LC" -eq 1 ]; then
     echo -e "${RED}UNMEASURABLE: reference selector interaction produced no visible target-local change${NC}"
     echo "  Selector: $TARGET_ROI_SELECTOR"
+    if [ "$TARGET_MEASURE_SELECTOR" != "$TARGET_ROI_SELECTOR" ]; then
+      echo "  Measured over: $TARGET_MEASURE_SELECTOR — widening the measured element cannot help when nothing in it changes after the action"
+    fi
     echo "  Re-run after confirming the browser hover/click state reaches the recorder."
     exit 2
   fi
