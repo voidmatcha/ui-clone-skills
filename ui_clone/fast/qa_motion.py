@@ -606,7 +606,7 @@ def _sample_reveal_states_pair(
     ref_js: str,
     impl_js: str,
     qa: Any,
-) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+) -> tuple[dict[str, list[dict[str, Any]]] | None, dict[str, list[dict[str, Any]]]]:
     """Scroll ref and impl to each offset TOGETHER (interleaved: scroll both,
     wait once, sample both), rather than fully sweeping one side through
     every offset before starting the other.
@@ -626,15 +626,17 @@ def _sample_reveal_states_pair(
     """
     ref_samples: dict[str, list[dict[str, Any]]] = {}
     impl_samples: dict[str, list[dict[str, Any]]] = {}
+    ref_sample_failed = False
     for offset in offsets:
         qa._scroll_to(ref_session, offset)
         qa._scroll_to(impl_session, offset)
         time.sleep(REVEAL_SETTLE_S)
         ref_data = qa._unwrap_eval_json(qa._eval_text(ref_session, ref_js))
         impl_data = qa._unwrap_eval_json(qa._eval_text(impl_session, impl_js))
+        ref_sample_failed |= not isinstance(ref_data, dict)
         _accumulate_sample(ref_samples, ref_data if isinstance(ref_data, dict) else {})
         _accumulate_sample(impl_samples, impl_data if isinstance(impl_data, dict) else {})
-    return ref_samples, impl_samples
+    return (None if ref_sample_failed else ref_samples), impl_samples
 
 
 CONFIRM_SETTLE_S = 5.0
@@ -655,7 +657,13 @@ def _reveal_trigger_pass(
     ref_candidates = qa._unwrap_eval_json(
         qa._eval_text(ref_session, _reveal_candidates_js(io_selectors))
     )
-    if not isinstance(ref_candidates, list) or not ref_candidates:
+    if not isinstance(ref_candidates, list):
+        qa._eval_text(ref_session, _REVEAL_CLEANUP_JS)
+        return {
+            "checked": 0, "matched": 0, "failures": [], "outcomes": [],
+            "note": None, "error": "reveal candidate extraction failed on ref",
+        }
+    if not ref_candidates:
         qa._eval_text(ref_session, _REVEAL_CLEANUP_JS)
         return {
             "checked": 0,
@@ -712,6 +720,11 @@ def _reveal_trigger_pass(
     qa._eval_text(impl_session, _TEXT_CLEANUP_JS)
     qa._scroll_to(ref_session, 0)
     qa._scroll_to(impl_session, 0)
+    if ref_samples is None:
+        return {
+            "checked": 0, "matched": 0, "failures": [], "outcomes": [],
+            "note": None, "error": "reveal state sample extraction failed on ref",
+        }
 
     checked = 0
     failures: list[dict[str, Any]] = []
@@ -870,6 +883,8 @@ def _run_reveal_trigger(
     reliable without giving up on catching a real static-at-load regression.
     """
     first = _reveal_trigger_pass(ref_session, impl_session, motion, qa)
+    if first.get("error"):
+        return {"name": "reveal-trigger", "pass": False, "status": "unmeasurable", "detail": first["error"]}
     if first.get("unresolved") and not first["failures"]:
         first["unresolved"] = _annotate_reveal_text_variance(first["unresolved"], ref_session, qa)
         return {
@@ -897,6 +912,8 @@ def _run_reveal_trigger(
     qa._reload(impl_session)
     time.sleep(CONFIRM_SETTLE_S)
     second = _reveal_trigger_pass(ref_session, impl_session, motion, qa)
+    if second.get("error"):
+        return {"name": "reveal-trigger", "pass": False, "status": "unmeasurable", "detail": second["error"]}
 
     second_failure_keys = (
         {(f["candidateId"], f["category"]) for f in second["failures"]}

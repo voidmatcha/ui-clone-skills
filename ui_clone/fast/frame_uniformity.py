@@ -11,7 +11,7 @@ Rules (``classify``):
 
 - Only the reference flat, other side with content: reference-frame-uniform.
 - Only the clone flat, reference with content: implementation-frame-uniform
-  (graded as before; the receipt marks it so noise-bound can never hide it).
+  (the row fails; the receipt also prevents noise-bound from hiding it).
 - Both flat: a uniform-by-design page (pure colour sections) is compared
   normally, unless intro settle was incomplete, which makes the reference
   flat frame suspect again.

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import math
 import os
@@ -898,10 +899,12 @@ def compare_slice(
         and diff_fraction <= effective_slice_threshold
         and ssim >= effective_ssim_threshold
     )
+    widened = passed and (diff_fraction > slice_threshold or ssim < ssim_threshold)
     return {
         "diffFraction": round(diff_fraction, 4),
         "ssim": round(ssim, 4),
         "pass": passed,
+        "widened": widened,
         "selfCalibration": calibration,
         "effectiveSliceThreshold": round(effective_slice_threshold, 4),
         "effectiveSsimThreshold": round(effective_ssim_threshold, 4),
@@ -1966,6 +1969,8 @@ def capture_and_compare_slice(
         row["maskRects"] = [list(rect) for rect in rects]
         if uniform_receipt is not None:
             row["frameUniformity"] = uniform_receipt
+            if uniform_receipt["reason"] == frame_uniformity.REASON_IMPLEMENTATION_UNIFORM:
+                row.update({"pass": False, "status": "fail"})
         return row
 
     canvases_on_screen = rendered_check and bool(
@@ -2085,6 +2090,8 @@ def capture_and_compare_slice(
     row["domPass"] = row["pass"]
     if dom_uniform is not None:
         row["frameUniformity"] = dom_uniform
+        if dom_uniform["reason"] == frame_uniformity.REASON_IMPLEMENTATION_UNIFORM:
+            row.update({"pass": False, "domPass": False, "status": "fail"})
     if canvases_on_screen:
         with (
             Image.open(ref_vis) as ref_image,
@@ -2141,13 +2148,22 @@ def run_page_checks(
     if width == REFERENCE_BBOX_WIDTH:
         motion_path = (source_root or ref_root) / "motion.json"
         try:
-            motion = json.loads(motion_path.read_text(encoding="utf-8")) if motion_path.is_file() else None
+            motion_present = motion_path.is_file()
+            motion = json.loads(motion_path.read_text(encoding="utf-8")) if motion_present else None
+            if motion_present and not isinstance(motion, dict):
+                raise ValueError("motion.json must contain an object")
         except (OSError, ValueError):
+            rows.append({"name": "transition-fires", "pass": False, "status": "unmeasurable",
+                         "detail": "motion.json is unreadable; reference transitions are unmeasurable"})
             motion = None
         try:
-            rows += run_motion_checks(
+            motion_rows = run_motion_checks(
                 ref_session, impl_session, width=width, out_dir=out_dir, recon=recon, motion=motion
             )
+            rows += [row for row in motion_rows if not (
+                row.get("name") == "transition-fires"
+                and any(item.get("name") == "transition-fires" for item in rows)
+            )]
         except Exception as exc:  # noqa: BLE001 - reported as a failing row
             rows.append({"name": "motion-checks", "pass": False, "detail": f"crashed: {exc}"})
     try:
@@ -2542,6 +2558,60 @@ def record_clone_reloads(row: dict[str, Any], frames: list[tuple[Image.Image, di
     row["cloneReload"] = {"samples": {"count": len(items), "items": items}}
 
 
+def repeated_slice_issue(slices: list[dict[str, Any]], ref_height: float) -> tuple[str | None, str | None]:
+    """Flag a whole-page sweep that only photographed the same fixed surface."""
+    if (len(slices) < 3 or len({row.get("offset") for row in slices}) < 3
+            or ref_height <= 2 * DEFAULT_VIEWPORT_HEIGHT):
+        return None, None
+    hashes: dict[str, set[str]] = {"refPath": set(), "implPath": set()}
+    baselines: dict[str, np.ndarray] = {}
+    near_identical = {"refPath": True, "implPath": True}
+    for row in slices:
+        for key in hashes:
+            path = row.get(key)
+            if not isinstance(path, str):
+                return "slice-evidence-unreadable", f"missing {key} for scroll slice {row.get('offset')}"
+            try:
+                with Image.open(path) as source:
+                    image = source.convert("RGB")
+                    digest = hashlib.sha256(image.size[0].to_bytes(4, "big")
+                                            + image.size[1].to_bytes(4, "big") + image.tobytes()).hexdigest()
+                    if digest not in hashes[key] and near_identical[key]:
+                        pixels = np.asarray(image)
+                    else:
+                        pixels = None
+            except (OSError, ValueError):
+                return "slice-evidence-unreadable", f"unreadable {key} for scroll slice {row.get('offset')}"
+            hashes[key].add(digest)
+            if pixels is None:
+                continue
+            baseline = baselines.get(key)
+            if baseline is None:
+                baselines[key] = pixels
+            elif near_identical[key]:
+                if pixels.shape != baseline.shape:
+                    near_identical[key] = False
+                    continue
+                changed = np.any(pixels != baseline, axis=2)
+                count = int(np.count_nonzero(changed))
+                # Permit only sparse, low-amplitude pixel noise. Distinct content
+                # and even a full-frame one-level colour change remain measurable.
+                if count > max(1, pixels.shape[0] * pixels.shape[1] // 1000):
+                    near_identical[key] = False
+                elif count:
+                    delta = np.abs(pixels[changed].astype(np.int16) - baseline[changed].astype(np.int16))
+                    near_identical[key] = bool(np.max(delta) <= 2)
+    if all(len(values) == 1 for values in hashes.values()):
+        return "repeated-slices", (
+            f"all {len(slices)} slices are pixel-identical (fixed overlay or non-scrolling document)"
+        )
+    if all(near_identical.values()):
+        return "repeated-slices", (
+            f"all {len(slices)} slices are perceptually identical (fixed overlay or non-scrolling document)"
+        )
+    return None, None
+
+
 def envelope_candidates(slices: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Slices with no reload data yet whose reference frame is usable."""
     return [
@@ -2638,6 +2708,7 @@ def run_width(
         offsets = list(range(0, max(int(total_h), 1), DEFAULT_VIEWPORT_HEIGHT)) or [0]
     slices: list[dict[str, Any]] = []
     scroll_issue: str | None = "; ".join(measurement_issues) or None
+    scroll_issue_code: str | None = None
     slice_dir = ref_root / "slices" / str(width)
     for offset in offsets:
         _scroll_to(ref_session, offset)
@@ -2678,6 +2749,9 @@ def run_width(
         row["offset"] = offset
         row["settleSeconds"] = round(waited, 2)
         slices.append(row)
+
+    if scroll_issue is None:
+        scroll_issue_code, scroll_issue = repeated_slice_issue(slices, ref_h)
 
     # Per-load randomness and time-based animation are invisible to the
     # same-session calibration. Reference variants already re-roll on reload
@@ -2783,6 +2857,7 @@ def run_width(
         "slices": slices,
         "scrollStatus": "unmeasurable" if scroll_issue else "measured",
         "scrollIssue": scroll_issue,
+        "scrollIssueCode": scroll_issue_code,
         "scrollDriver": scroll_drivers,
         "scrollCoverage": scroll_coverage,
         "sectionQuick": section_quick,
@@ -3039,7 +3114,11 @@ def refresh_completion(
     noise = report.get("noiseBound")
     base = "PASS" if report.get("pass") else "NOISE-BOUND" if isinstance(noise, dict) and noise.get("onlyNoiseBound") else "FAIL"
     # pass stays False under the limit tier: nothing here is a complete pass
-    report["verdict"] = checker_limits.TIER_LIMITS if completion["tier"] == checker_limits.TIER_LIMITS else base
+    report["verdict"] = (
+        checker_limits.TIER_LIMITS if completion["tier"] == checker_limits.TIER_LIMITS
+        else checker_limits.TIER_INCOMPLETE if completion["tier"] == checker_limits.TIER_INCOMPLETE and base == "PASS"
+        else base
+    )
     if isinstance(report.get("scope"), dict):
         report["scope"]["completionTier"] = completion["tier"]
 
@@ -3072,6 +3151,8 @@ def build_markdown(report: dict[str, Any]) -> str:
     if machine_line:
         lines.append(machine_line)
     noise = report.get("noiseBound") or {}
+    if report.get("widenedSlices"):
+        lines.append(f"{report['widenedSlices']} slices passed under widened thresholds")
     if noise.get("rows"):
         lines.append(
             f"noise-bound: {noise['rows']} slice row(s) at widths {noise.get('widths')} are not distinguishable "
@@ -3300,6 +3381,8 @@ def build_report(
     ]
     noise_rows = sum(int(r["noiseBound"]["count"]) for r in width_reports.values()
                      if isinstance(r.get("noiseBound"), dict))
+    widened_rows = sum(1 for width in width_reports.values() for row in width.get("slices", [])
+                       if row.get("pass") is True and row.get("widened") is True)
     only_noise = bool(noise_rows) and not overall_pass and all(
         r.get("pass") or (isinstance(r.get("noiseBound"), dict) and r["noiseBound"].get("only"))
         for r in width_reports.values()
@@ -3309,6 +3392,7 @@ def build_report(
         "verdict": "PASS" if overall_pass else "NOISE-BOUND" if only_noise else "FAIL",
         "completion": {},
         "noiseBound": {"rows": noise_rows, "widths": sorted(noise_widths), "onlyNoiseBound": only_noise},
+        "widenedSlices": widened_rows,
         "stochastic": stochastic_summary(width_reports),
         "component": component,
         "refUrl": ref_url,
@@ -3325,7 +3409,9 @@ def build_report(
         motion_receipts.motion_coverage(ref_dir) if ref_dir is not None else None,
     )
     if report["completion"]["tier"] == checker_limits.TIER_LIMITS:
-        report["verdict"] = checker_limits.TIER_LIMITS  # pass stays False: nothing here is a complete pass
+        report["verdict"] = checker_limits.TIER_LIMITS
+    elif report["completion"]["tier"] == checker_limits.TIER_INCOMPLETE and report["verdict"] == "PASS":
+        report["verdict"] = checker_limits.TIER_INCOMPLETE
     return report
 
 

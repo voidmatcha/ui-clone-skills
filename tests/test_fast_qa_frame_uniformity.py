@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from ui_clone.fast import checker_limits as cl
 from ui_clone.fast import frame_uniformity as fu
@@ -198,6 +198,37 @@ def test_flat_clone_over_reference_content_stays_a_fail_candidate(
 
 
 @pytest.mark.parametrize("toggle", [True, False])
+@pytest.mark.parametrize("mark", ["heading", "band", "faint"])
+def test_sparse_content_over_blank_clone_fails_every_report_layer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toggle: bool, mark: str,
+) -> None:
+    reference = Image.new("RGB", (1440, 900), "white")
+    draw = ImageDraw.Draw(reference)
+    if mark == "heading":
+        draw.text((80, 340), "Our story", fill="black", font=ImageFont.load_default(size=72))
+    elif mark == "faint":
+        draw.rectangle((0, 0, 719, 899), fill=(253, 253, 253))
+    else:
+        draw.rectangle((0, 440, 1439, 457), fill="black")
+    harness = Harness(monkeypatch, ref_frames=[reference], impl=Image.new("RGB", reference.size, "white"))
+    row = harness.slice(tmp_path, toggle=toggle)
+    if mark == "faint":
+        assert row["frameUniformity"]["ref"]["stddev"] > fu.UNIFORM_MAX_STDDEV
+    assert row["frameUniformity"]["reason"] == fu.REASON_IMPLEMENTATION_UNIFORM
+    assert row["diffFraction"] < qa.DEFAULT_SLICE_THRESHOLD
+    assert row["pass"] is False and row["status"] == "fail"
+    width = {"width": 1440, "pass": row["pass"], "heightPass": True,
+             "docHeightRef": 1800, "docHeightImpl": 1800, "checks": [], "sections": [],
+             "slices": [{**row, "offset": 900}]}
+    report = qa.build_report("story", "https://ref", "http://impl", {"1440": width}, [])
+    assert width["pass"] is False and report["pass"] is False
+    assert report["completion"]["tier"] == cl.TIER_INCOMPLETE
+    markdown = qa.build_markdown(report)
+    assert "overall: FAIL" in markdown
+    assert "slice offset=900: FAIL — implementation-frame-uniform" in markdown
+
+
+@pytest.mark.parametrize("toggle", [True, False])
 def test_uniform_by_design_page_compares_normally(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toggle: bool,
 ) -> None:
@@ -258,6 +289,11 @@ def noise_limit_row(offset: int = 0) -> dict[str, Any]:
     samples = [{"cloneDiff": 0.0, "cloneSsim": 1.0, "baselineDiff": 0.06, "baselineSsim": 0.88}] * 3
     receipt = cl.baseline_outlier_receipt(samples, requested=3, slice_threshold=0.03, ssim_threshold=0.9)
     return {"offset": offset, "pass": False, "status": "noise-bound", "diffFraction": 0.06,
+            "independentCalibration": {"samples": {"requested": 3, "items": [
+                {"cloneDiff": sample["cloneDiff"], "cloneSsim": sample["cloneSsim"],
+                 "diffFraction": sample["baselineDiff"], "ssim": sample["baselineSsim"]}
+                for sample in samples
+            ]}},
             "checkerLimit": {"reason": cl.REASON_BASELINE_OUTLIER, "receipt": receipt}}
 
 

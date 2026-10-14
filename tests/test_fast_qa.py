@@ -442,6 +442,14 @@ def test_compare_slice_uses_second_reference_as_bounded_noise_floor(tmp_path: Pa
     assert result["selfCalibration"]["pass"] is True
     assert result["effectiveSliceThreshold"] > qa.DEFAULT_SLICE_THRESHOLD
     assert result["pass"] is True
+    assert result["widened"] is True
+    report = qa.build_report("noise", "https://ref", "http://impl", {
+        "1440": {"width": 1440, "pass": True, "heightPass": True,
+                 "docHeightRef": 900, "docHeightImpl": 900, "slices": [result],
+                 "checks": [], "sections": []},
+    }, [])
+    assert report["widenedSlices"] == 1
+    assert "1 slices passed under widened thresholds" in qa.build_markdown(report)
 
 
 def test_compare_slice_rejects_unstable_reference_calibration(tmp_path: Path) -> None:
@@ -1051,9 +1059,119 @@ def test_wait_intro_settle_polls_until_stable_without_recon(monkeypatch: pytest.
 
     monkeypatch.setattr(qa, "_screenshot", fake_screenshot)
     monkeypatch.setattr(qa.time, "sleep", lambda s: None)
-    qa.wait_intro_settle("sess", tmp_path, settle_ms=None)
+    clock = iter(float(n) for n in range(100))
+    monkeypatch.setattr(qa.time, "monotonic", lambda: next(clock))
+    assert qa.wait_intro_settle("sess", tmp_path, settle_ms=None) is True
     # Should have returned once two consecutive frames matched, well before
     # the 15s poll cap logic would need to give up.
+
+
+@pytest.mark.parametrize("contents", ["{corrupt", "[]", "null"])
+def test_corrupt_motion_receipt_is_unmeasurable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contents: str,
+) -> None:
+    from ui_clone.fast import qa_content, qa_motion
+
+    (tmp_path / "motion.json").write_text(contents, encoding="utf-8")
+    monkeypatch.setattr(qa_motion, "run_motion_checks", lambda *_a, **_k: [
+        {"name": "transition-fires", "pass": True, "detail": "no CSS transitions recorded on ref"},
+    ])
+    monkeypatch.setattr(qa_content, "run_content_checks", lambda *_a, **_k: [])
+    rows = qa.run_page_checks("ref", "impl", width=1440, ref_root=tmp_path, recon=None)
+    transition = next(row for row in rows if row["name"] == "transition-fires")
+    assert transition["pass"] is False and transition["status"] == "unmeasurable"
+
+
+def test_incomplete_completion_never_keeps_pass_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(qa.motion_receipts, "final_completion", lambda *_a: {
+        "tier": "INCOMPLETE", "incompleteReasons": ["applicable splash failed"],
+    })
+    report = {"component": "story", "pass": True, "widths": {}, "verdict": "PASS"}
+    qa.refresh_completion(report, tmp_path)
+    assert report["pass"] is True
+    assert report["verdict"] != "PASS"
+    assert "overall: INCOMPLETE" in qa.build_markdown(report)
+
+
+def test_build_report_labels_applicable_missing_splash_incomplete(tmp_path: Path) -> None:
+    (tmp_path / "motion.json").write_text(
+        json.dumps({"loadLifecycle": {"hasTransientOverlay": True}}), encoding="utf-8",
+    )
+    width = {"width": 1440, "pass": True, "heightPass": True,
+             "docHeightRef": 900, "docHeightImpl": 900, "slices": [], "checks": [], "sections": []}
+    report = qa.build_report("story", "https://ref", "http://impl", {"1440": width}, [],
+                             health={"pass": True, "checks": []}, ref_dir=tmp_path)
+    assert report["pass"] is True
+    assert report["completion"]["tier"] == "INCOMPLETE"
+    assert report["verdict"] == "INCOMPLETE"
+    assert "overall: INCOMPLETE" in qa.build_markdown(report)
+
+
+@pytest.mark.parametrize("mode", ["same", "near_same", "sparse_distinct", "distinct", "two_same", "flat_short"])
+def test_run_width_repeated_slices_guard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str,
+) -> None:
+    monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa, "_inner_width", lambda _s: 390)
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
+    monkeypatch.setattr(qa, "_doc_height", lambda _s: 900.0 if mode == "flat_short" else
+                        2700.0 if mode in ("near_same", "sparse_distinct") else 6773.0)
+    monkeypatch.setattr(qa, "_scroll_driver", lambda _s: {"kind": "window"})
+    monkeypatch.setattr(qa, "install_gpu_toggle", lambda *_a: False)
+    monkeypatch.setattr(qa, "run_page_checks", lambda *_a, **_k: [])
+    monkeypatch.setattr(qa, "_scroll_to", lambda *_a: None)
+    monkeypatch.setattr(qa, "_scroll_position", lambda _s: 6000.0)
+    monkeypatch.setattr(qa, "wait_slice_settled", lambda *_a, **_k: 0.0)
+    monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(qa, "run_independent_calibration", lambda *_a, **_k: None)
+    monkeypatch.setattr(qa, "run_rendered_reload_calibration", lambda *_a, **_k: None)
+
+    def capture(_ref: str, _impl: str, offset: int, **kwargs: Any) -> dict[str, Any]:
+        index = offset // 900
+        slice_dir = kwargs["slice_dir"]
+        slice_dir.mkdir(parents=True, exist_ok=True)
+        ref = slice_dir / f"dom-{offset:06d}-ref.png"
+        impl = slice_dir / f"dom-{offset:06d}-impl.png"
+        if mode in ("near_same", "sparse_distinct"):
+            image = Image.new("RGB", (64, 64), "white")
+            image.putpixel((index, index), (254, 254, 254) if mode == "near_same" else (0, 0, 0))
+        else:
+            value = 0 if mode in ("same", "flat_short") or (mode == "two_same" and index < 2) else index
+            image = Image.new("RGB", (8, 8), (value, 20, 30))
+        image.save(ref)
+        image.save(impl)
+        return {"pass": True, "diffFraction": 0.0, "ssim": 1.0,
+                "refPath": str(ref), "implPath": str(impl)}
+
+    monkeypatch.setattr(qa, "capture_and_compare_slice", capture)
+    width = qa.run_width("ref", "impl", 390, ref_url="https://ref", impl_url="http://impl",
+                         ref_root=tmp_path, recon=None, intro_settle_ms=None,
+                         slice_threshold=qa.DEFAULT_SLICE_THRESHOLD,
+                         ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD)
+    report = qa.build_report("modal", "https://ref", "http://impl", {"390": width}, [])
+    if mode == "same":
+        assert width["pass"] is False and width["scrollStatus"] == "unmeasurable"
+        assert width["scrollIssueCode"] == "repeated-slices"
+        assert "8 slices are pixel-identical" in width["scrollIssue"]
+        assert report["completion"]["tier"] == "INCOMPLETE"
+    elif mode == "near_same":
+        assert [row["offset"] for row in width["slices"]] == [0, 900, 1800]
+        assert width["pass"] is False and width["scrollStatus"] == "unmeasurable"
+        assert width["scrollIssueCode"] == "repeated-slices"
+        assert "3 slices are perceptually identical" in width["scrollIssue"]
+        assert report["completion"]["tier"] == "INCOMPLETE"
+    else:
+        assert width["pass"] is True and width["scrollStatus"] == "measured"
+
+
+def test_repeated_slice_guard_fails_closed_on_missing_image() -> None:
+    rows = [{"offset": offset, "refPath": "/missing.png", "implPath": "/missing.png"}
+            for offset in (0, 900, 1800)]
+    code, detail = qa.repeated_slice_issue(rows, 4000.0)
+    assert code == "slice-evidence-unreadable"
+    assert detail is not None and "unreadable refPath" in detail
 
 
 # --------------------------------------------------------------------------

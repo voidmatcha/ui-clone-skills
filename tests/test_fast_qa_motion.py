@@ -10,6 +10,7 @@ session is required.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -213,6 +214,30 @@ def test_run_reveal_trigger_no_candidates_passes(monkeypatch: Any) -> None:
     assert row["name"] == "reveal-trigger"
 
 
+@pytest.mark.parametrize("raw", ["", "not JSON", "{}", "null"])
+def test_reveal_candidate_extraction_failure_is_unmeasurable(raw: str) -> None:
+    from ui_clone.fast import qa as real_qa
+
+    fake_qa = MagicMock()
+    fake_qa._eval_text.return_value = raw
+    fake_qa._unwrap_eval_json.side_effect = real_qa._unwrap_eval_json
+    row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), fake_qa)
+    assert row["pass"] is False and row["status"] == "unmeasurable"
+    assert row["detail"] == "reveal candidate extraction failed on ref"
+
+
+@pytest.mark.parametrize("returncode", [1, 124])
+def test_reveal_candidate_browser_failure_is_unmeasurable(monkeypatch: Any, returncode: int) -> None:
+    from ui_clone.fast import qa as real_qa
+
+    monkeypatch.setattr(real_qa, "_run_agent_browser", lambda args: subprocess.CompletedProcess(
+        args, returncode, stdout="", stderr="eval failed",
+    ))
+    row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), real_qa)
+    assert row["pass"] is False and row["status"] == "unmeasurable"
+    assert row["detail"] == "reveal candidate extraction failed on ref"
+
+
 def test_reveal_candidates_js_does_not_require_declared_transition() -> None:
     # Regression: 2024.feconf.kr's live ref reveals ~58 elements on scroll
     # (App.tsx's setupReveal()) that carry NO CSS transitionDuration/
@@ -391,6 +416,26 @@ def test_run_reveal_trigger_end_to_end_detects_static_impl(monkeypatch: Any) -> 
     assert "statically" in row["failures"][0]["reason"]
     qa._reload.assert_any_call("ref")
     qa._reload.assert_any_call("impl")
+
+
+def test_failed_reference_reveal_sample_is_unmeasurable(monkeypatch: Any) -> None:
+    monkeypatch.setattr(qm.time, "sleep", lambda _s: None)
+    qa = MagicMock()
+    qa.DEFAULT_VIEWPORT_HEIGHT = 900
+    qa._doc_height.return_value = 900.0
+    ref_candidates = [{"idx": 0, "text": "our story", "opacity": 0, "transform": "none"}]
+    impl_candidates = [{"idx": 3, "text": "our story"}]
+    evals, unwrapped = _pass_sequence(
+        ref_candidates, impl_candidates,
+        [{"0": {"opacity": 0, "transform": "none"}}],
+        [{"3": {"opacity": 1, "transform": "none"}}],
+    )
+    unwrapped[2] = None  # reference sample eval failed at offset 0
+    qa._eval_text.side_effect = evals
+    qa._unwrap_eval_json.side_effect = unwrapped
+    row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), qa)
+    assert row["pass"] is False and row["status"] == "unmeasurable"
+    assert row["detail"] == "reveal state sample extraction failed on ref"
 
 
 def test_run_reveal_trigger_flaky_failure_does_not_reproduce_on_confirm_pass(monkeypatch: Any) -> None:
@@ -607,6 +652,9 @@ def test_run_motion_checks_restores_scroll_and_returns_three_rows(monkeypatch: A
     )
     names = {row["name"] for row in rows}
     assert names == {"keyframes-diff", "reveal-trigger", "transition-fires"}
+    reveal = next(row for row in rows if row["name"] == "reveal-trigger")
+    assert reveal["pass"] is False and reveal["status"] == "unmeasurable"
+    assert all(row["pass"] for row in rows) is False
     assert fake_qa._scroll_to.call_count >= 2
     fake_qa._scroll_to.assert_any_call("ref-sess", 0)
     fake_qa._scroll_to.assert_any_call("impl-sess", 0)

@@ -190,6 +190,19 @@ def test_renamed_scroll_elements_measure_lower_slices_and_still_require_progress
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stuck: bool,
 ) -> None:
     _patch_run_width(monkeypatch, height=2700, inner=1440)
+
+    def capture(_ref: str, _impl: str, offset: int, **kwargs: Any) -> dict[str, Any]:
+        slice_dir = kwargs["slice_dir"]
+        slice_dir.mkdir(parents=True, exist_ok=True)
+        ref = slice_dir / f"dom-{offset:06d}-ref.png"
+        impl = slice_dir / f"dom-{offset:06d}-impl.png"
+        image = Image.new("RGB", (8, 8), (offset // 900, 20, 30))
+        image.save(ref)
+        image.save(impl)
+        return {"diffFraction": 0.0, "ssim": 1.0, "pass": True,
+                "refPath": str(ref), "implPath": str(impl)}
+
+    monkeypatch.setattr(qa, "capture_and_compare_slice", capture)
     positions: dict[str, float] = {}
     monkeypatch.setattr(qa, "_scroll_to", lambda session, offset: positions.update({session: offset}))
     monkeypatch.setattr(qa, "_scroll_position", lambda session: 0.0 if stuck else positions[session])
@@ -207,6 +220,10 @@ def test_renamed_scroll_elements_measure_lower_slices_and_still_require_progress
     assert [row["offset"] for row in report["slices"]] == ([0] if stuck else [0, 900, 1800])
     if stuck:
         assert "did not reach requested scroll offset" in report["scrollIssue"]
+        assert report["scrollStatus"] == "unmeasurable"
+    else:
+        assert report["scrollStatus"] == "measured"
+        assert report["scrollIssueCode"] is None
 
 
 # -- finding 5: failed screenshots are not a 0.0 stddev --------------------
