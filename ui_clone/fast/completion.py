@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ui_clone import build_stamp
 from ui_clone.fast import checker_limits
 from ui_clone.fast.recon import validate_component
 
@@ -59,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     from ui_clone.fast import qa
 
-    print("\n".join(qa.completion_lines(report["completion"])))
+    print("\n".join([*qa.completion_lines(report["completion"]), *build_stamp.checker_lines(report)]))
     return 0 if report["completion"]["tier"] == checker_limits.TIER_PASS else 1
 
 

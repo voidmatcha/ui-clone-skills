@@ -981,3 +981,117 @@ def test_repair_plan_tier_is_derived_from_the_current_motion_files(tmp_path: Pat
     assert plan["completion"]["tier"] == cl.TIER_INCOMPLETE
     assert plan["completion"]["motionFamilies"]["splash"]["status"] == "stale"
     assert any(issue["kind"] == "splash-stale" for issue in plan["issues"])
+
+
+# --- checker build stamp: which code captured and which code graded --------------------------
+
+
+def stamp_of(char: str) -> dict[str, Any]:
+    return {"schema": 1, "treeSha256": char * 64, "fileCount": 3}
+
+
+def test_fast_qa_report_records_the_capturing_checker_and_the_grader(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(qa.build_stamp, "checker_stamp", lambda *_a, **_k: stamp_of("a"))
+    monkeypatch.setattr(qa, "_run_agent_browser", lambda args: subprocess.CompletedProcess(args, 0, "", ""))
+
+    def crash(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("health crashed")
+
+    monkeypatch.setattr(qa, "run_health", crash)
+    assert qa.run_qa("https://r.test/", "http://i.test/", "demo", "s", ref_root=tmp_path, widths_override=[1440],
+                     slice_threshold=0.03, ssim_threshold=0.9) == 1
+    stored = json.loads((tmp_path / "demo" / "fast-qa-iteration.json").read_text())
+    assert stored["checker"] == stamp_of("a") and stored["completion"]["gradedBy"] == stamp_of("a")
+    lines = (tmp_path / "demo" / "fast-qa-iteration.md").read_text().splitlines()
+    assert "checker " + "a" * 12 in lines and not any(line.startswith("graded by") for line in lines)
+
+
+def test_completion_command_regrades_with_its_own_stamp_and_keeps_the_capture_stamp(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from ui_clone.fast import completion
+
+    ref_dir, _impl, rows = final_ref(tmp_path)
+    write_motion(ref_dir, SPLASH_CLEAN)
+    monkeypatch.setattr(qa.build_stamp, "checker_stamp", lambda *_a, **_k: stamp_of("a"))
+    qa.refresh_completion(rows, ref_dir)
+    rows["checker"] = stamp_of("a")
+    (ref_dir / "fast-qa.json").write_text(json.dumps(rows))
+    (ref_dir / "fast-qa.md").write_text(qa.build_markdown(rows))
+    assert "checker " + "a" * 12 in (ref_dir / "fast-qa.md").read_text()
+
+    code = completion.main(["demo", "--ref-root", str(ref_dir.parent)])
+    same = capsys.readouterr().out
+    assert code == 1 and "checker " + "a" * 12 in same and "graded by" not in same
+
+    monkeypatch.setattr(qa.build_stamp, "checker_stamp", lambda *_a, **_k: stamp_of("b"))
+    completion.main(["demo", "--ref-root", str(ref_dir.parent)])
+    out = capsys.readouterr().out
+    assert out.count("completion:") == 1
+    assert "checker " + "b" * 12 in out and f"graded by {'b' * 12} (captured by {'a' * 12})" in out
+    final = json.loads((ref_dir / "fast-qa.json").read_text())
+    assert final["checker"] == stamp_of("a") and final["completion"]["gradedBy"] == stamp_of("b")
+    assert f"graded by {'b' * 12} (captured by {'a' * 12})" in (ref_dir / "fast-qa.md").read_text()
+
+
+def test_reports_without_or_with_malformed_stamps_still_load_everywhere(
+        tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from ui_clone.fast import completion
+
+    ref_dir, _impl, rows = final_ref(tmp_path)
+    write_motion(ref_dir, SPLASH_CLEAN)
+    assert "checker" not in rows
+    (ref_dir / "fast-qa.json").write_text(json.dumps(rows))
+
+    assert "checker" not in qa.build_markdown(rows)  # an older report prints no stamp line
+    plan = repair_plan.build_repair_plan("https://r.test/", "http://i.test/", "demo", "s", ref_root=ref_dir.parent)
+    assert plan["completion"]["tier"]
+    assert "\n".join(_verification_section(ref_dir))  # teardown reads the same file
+
+    completion.main(["demo", "--ref-root", str(ref_dir.parent)])  # an older capture: grader known, capturer unknown
+    assert "(captured by unknown)" in capsys.readouterr().out
+    stored = json.loads((ref_dir / "fast-qa.json").read_text())
+    assert "checker" not in stored and stored["completion"]["gradedBy"]["treeSha256"]
+
+    bad = {**stored, "checker": "garbage", "completion": {**stored["completion"], "gradedBy": 7}}
+    (ref_dir / "fast-qa.json").write_text(json.dumps(bad))
+    assert qa.build_markdown(bad)
+    assert repair_plan.build_repair_plan("https://r.test/", "http://i.test/", "demo", "s",
+                                         ref_root=ref_dir.parent)["completion"]["tier"]
+    completion.main(["demo", "--ref-root", str(ref_dir.parent)])
+    assert json.loads((ref_dir / "fast-qa.json").read_text())["completion"]["gradedBy"]["treeSha256"]
+
+
+def run_crashed_qa(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    monkeypatch.setattr(qa, "_run_agent_browser", lambda args: subprocess.CompletedProcess(args, 0, "", ""))
+
+    def crash(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("health crashed")
+
+    monkeypatch.setattr(qa, "run_health", crash)
+    assert qa.run_qa("https://r.test/", "http://i.test/", "demo", "s", ref_root=tmp_path, widths_override=[1440],
+                     slice_threshold=0.03, ssim_threshold=0.9) == 1
+    stored: dict[str, Any] = json.loads((tmp_path / "demo" / "fast-qa-iteration.json").read_text())
+    return stored
+
+
+def test_one_qa_run_grades_with_its_capture_stamp_and_flags_a_tree_that_changed_mid_run(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    stamps = iter([stamp_of("a"), stamp_of("b")])  # start of the run, then the end of the run
+    monkeypatch.setattr(qa.build_stamp, "checker_stamp", lambda *_a, **_k: next(stamps))
+    stored = run_crashed_qa(tmp_path, monkeypatch)
+    assert stored["checker"] == {**stamp_of("a"), "treeChangedDuringRun": True}
+    assert stored["completion"]["gradedBy"] == stamp_of("b")
+    text = (tmp_path / "demo" / "fast-qa-iteration.md").read_text()
+    assert f"graded by {'b' * 12} (captured by {'a' * 12})" in text and "changed during the capture run" in text
+
+
+def test_a_failing_stamp_never_stops_the_qa_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(_root: Path) -> Any:
+        raise OSError("walk failed")
+
+    monkeypatch.setattr(qa.build_stamp, "tree_files", boom)
+    stored = run_crashed_qa(tmp_path, monkeypatch)
+    assert "treeSha256" not in stored["checker"] and "walk failed" in stored["checker"]["error"]
+    assert stored["completion"]["tier"] == cl.TIER_INCOMPLETE
+    assert "checker " not in (tmp_path / "demo" / "fast-qa-iteration.md").read_text()

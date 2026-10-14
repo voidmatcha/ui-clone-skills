@@ -20,7 +20,8 @@ Usage:
   ui-clone repair-plan <ref-url> <impl-url> <component> <session> --impl-root <path> [options]
   ui-clone routes <ref-url> <impl-url> <component> <session> [options]
   ui-clone completion <component> [--ref-root <dir>]
-  ui-clone fast <recon|gpu|qa|repair-plan|routes|completion> ...
+  ui-clone stamp [--root <dir>]
+  ui-clone fast <recon|gpu|qa|repair-plan|routes|completion|stamp> ...
   ui-clone hooks enable|disable|status [--project-root <path>] [--json]
   ui-clone teardown <ref-dir> [--out <path>]
 
@@ -117,6 +118,6 @@ if (modules.has(first)) {
   runPythonModule(modules.get(first), rest);
 }
 
-// recon, qa, gpu, repair-plan, routes, and completion are the fast workflow; the optional `fast` prefix is
+// recon, qa, gpu, repair-plan, routes, completion, and stamp are the fast workflow; the optional `fast` prefix is
 // accepted for parity with `python -m ui_clone.fast`.
 runPythonModule("ui_clone.fast", argv);

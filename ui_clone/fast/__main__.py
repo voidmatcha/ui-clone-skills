@@ -1,4 +1,4 @@
-"""`python -m ui_clone.fast <recon|gpu|qa|repair-plan> ...` entry point."""
+"""`python -m ui_clone.fast <recon|gpu|qa|repair-plan|completion|routes|stamp> ...` entry point."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ USAGE = """usage:
   python -m ui_clone.fast repair-plan <ref-url> <impl-url> <component> <session> [options]
   python -m ui_clone.fast completion <component> [--ref-root <dir>]   (final tier, after the motion checks)
   python -m ui_clone.fast routes <ref-url> <impl-url> <component> <session> [options]
+  python -m ui_clone.fast stamp [--root <dir>]   (checker build stamp JSON of this checkout or <dir>)
 Run a subcommand with --help for its options."""
 
 
@@ -44,6 +45,10 @@ def main(argv: list[str] | None = None) -> int:
         from ui_clone.fast import routes
 
         return routes.main(rest)
+    if command == "stamp":
+        from ui_clone import build_stamp
+
+        return build_stamp.main(rest)
     print(f"unknown subcommand: {command}\n{USAGE}", file=sys.stderr)
     return 2
 

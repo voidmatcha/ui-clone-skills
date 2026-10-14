@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from ui_clone import build_stamp
 from ui_clone.fast import capture_block, navigation_recovery, scroll_driver
 
 PROBES_DIR = Path(__file__).resolve().parents[2] / "skills" / "ui-reverse-engineering" / "scripts" / "probes"
@@ -1197,6 +1198,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"invalid --widths: {exc}", file=sys.stderr)
         return 2
 
+    checker = build_stamp.checker_stamp()
     try:
         ref_root = Path(args.ref_root).expanduser().resolve()
         manifest = run_recon(
@@ -1224,6 +1226,7 @@ def main(argv: list[str] | None = None) -> int:
                     "captureStatus": "error",
                     "error": str(exc),
                     "intent": args.intent,
+                    "checker": checker,
                 },
                 indent=2,
             ),
@@ -1232,6 +1235,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     manifest["intent"] = args.intent
+    manifest["checker"] = checker
     manifest_path = ref_root / args.component / "recon.json"
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")

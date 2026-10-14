@@ -13,8 +13,8 @@ Use the in-checkout Python module while npm publishing is paused:
 python -m ui_clone.fast --help
 ```
 
-The wrapper exposes the same five subcommands (`recon`, `gpu`, `qa`,
-`repair-plan`, `routes`) as `node bin/ui-clone <subcommand> ...`. Do not use an unlinked
+The wrapper exposes the same subcommands (`recon`, `gpu`, `qa`,
+`repair-plan`, `routes`, `completion`, `stamp`) as `node bin/ui-clone <subcommand> ...`. Do not use an unlinked
 registry copy (`npx ui-clone-cli`) to validate checkout changes. Completion
 hooks recognize the module, `node bin/ui-clone`, and `npx ui-clone-cli` forms.
 
@@ -340,6 +340,31 @@ full final QA and applicable motion checks.
 After the motion checks, `python -m ui_clone.fast completion <component> [--ref-root tmp/ref]`
 re-derives the stored `completion` block from the Fast QA rows and the current motion results and
 prints the single final tier (see Completion tiers).
+
+### Checker build stamp
+
+`fast-qa.json#checker` and `recon.json#checker` record the code that captured the report;
+`fast-qa.json#completion.gradedBy` records the code that last derived the tier (`fast qa` and
+`python -m ui_clone.fast completion` both set it, and `completion` keeps the capture stamp). A stamp is
+`{"schema": 1, "treeSha256", "fileCount", "skippedUnreadable"}` plus `gitHead` and `dirty` only when a `.git`
+sits next to the checker root. A missing `.git`, a failing `git` or an unreadable file never fails a run; if
+hashing itself fails the stamp is `{"schema": 1, "error": ...}` with no `treeSha256`. `treeSha256` hashes the
+sorted relative paths and bytes of `ui_clone/**/*.py`, `scripts/verify/**`, `scripts/lib/**`,
+`skills/visual-debug/scripts/**`, `skills/visual-debug/prompts/**` and `skills/ui-reverse-engineering/scripts/**`
+(the recon probe bundle). It skips `__pycache__`, `.venv`, `node_modules`, tool caches, `.DS_Store` and `*.pyc`, ignores
+mtimes and modes, and follows symlinks. A checkout, a `git archive` extraction and the `cp -RL` snapshot
+`install.sh` stages hash alike, so a bench harness can map a stamp to a commit with
+`python -m ui_clone.fast stamp [--root DIR]` (prints the stamp JSON; default root is the running checkout or
+snapshot).
+
+Read it as a checker-code version, not a whole-plugin version: `bin/`, `hooks/` and the `SKILL.md`,
+recon-routing and final-QA instructions do not move it. `gitHead` names the code only when `dirty` is `false`,
+and `dirty` is computed over the hashed file set, so an edit outside it (docs, tests, hooks) leaves it `false`.
+Within one `fast qa` run the grader is the capturer unless the tree changed during the run; then the capture
+stamp carries `treeChangedDuringRun: true`. `fast-qa.md` and the `completion` command print
+`checker <first 12 hex>`, plus `graded by <h12> (captured by <h12>)` when the grader differs from the capturer
+(`unknown` for a report that predates the field). This is informational only and never blocks; older reports
+without the fields load unchanged. Motion wrapper result files are not stamped.
 
 ## Route coverage
 

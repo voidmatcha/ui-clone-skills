@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- Reports record which checker code captured and graded them (`ui_clone/build_stamp.py`).
+  - `fast-qa.json#checker` and `recon.json#checker` carry `{schema, treeSha256, fileCount, skippedUnreadable, gitHead?, dirty?}`;
+    `fast-qa.json#completion.gradedBy` is the code that last derived the tier, so
+    `python -m ui_clone.fast completion` re-grading a stored report no longer hides a different checker. The hash covers
+    `ui_clone/**/*.py`, `scripts/verify`, `scripts/lib`, `skills/visual-debug/scripts` and `prompts`, and
+    `skills/ui-reverse-engineering/scripts` (the recon probes) by path and bytes, and is equal for a checkout, a `git archive`
+    extraction and the `cp -RL` Claude snapshot (no `.git` there). It is a checker-code version, not a whole-plugin
+    one; `gitHead` identifies a commit only when `dirty` is false.
+  - A stamp never stops a run: unreadable files are counted, non-UTF-8 names hash, and any failure becomes an
+    `error` stamp. One `fast qa` run grades with its capture stamp unless the tree changed mid-run
+    (`treeChangedDuringRun: true`).
+  - New `python -m ui_clone.fast stamp [--root DIR]` (also `ui-clone stamp`) prints the stamp for any extracted commit.
+    `fast-qa.md` and the `completion` output print `checker <h12>` and, when the grader differs, `graded by <h12> (captured by <h12>)`
+    (informational only). Older reports without the fields load unchanged; motion wrapper result files are not stamped.
 - Motion wrapper results keep what they measured and name the real cause (oumahi.art run 4).
   - `click-state-compare.sh` rewrote `click-state-result.txt` on every call, so a mobile-only rerun
     (`VIEWPORTS=390x844 CLICK_TARGET_IDS=...`) dropped the desktop cover row from the completion tier. A scoped rerun now

@@ -49,7 +49,7 @@ from uuid import uuid4
 import numpy as np
 from PIL import Image, ImageDraw
 
-from ui_clone import canvas_motion
+from ui_clone import build_stamp, canvas_motion
 from ui_clone.fast import (
     capture_block,
     checker_limits,
@@ -3024,14 +3024,18 @@ def apply_completion_scope(report: dict[str, Any]) -> None:
         scope["stochasticWidths"] = report["stochastic"]["widths"]
 
 
-def refresh_completion(report: dict[str, Any], ref_dir: Path, impl_root: Path | None = None) -> None:
+def refresh_completion(
+    report: dict[str, Any], ref_dir: Path, impl_root: Path | None = None, graded_by: dict[str, Any] | None = None,
+) -> None:
     """Set the report's completion block, verdict and scope tier from its rows and the motion results now on disk.
 
     Fast QA usually finishes before the motion checks, so the block written with the report can describe
     older motion files; this is the one place that block (and ``python -m ui_clone.fast completion``) is derived.
+    ``graded_by`` is the stamp of the code doing the grading (a QA run passes its own); default is the code on disk now.
     """
     completion = motion_receipts.final_completion(report, ref_dir, impl_root)
-    report["completion"] = completion
+    # gradedBy: the code that derived this tier now; report["checker"] (the capture stamp) is left alone.
+    report["completion"] = {**completion, "gradedBy": graded_by or build_stamp.checker_stamp()}
     noise = report.get("noiseBound")
     base = "PASS" if report.get("pass") else "NOISE-BOUND" if isinstance(noise, dict) and noise.get("onlyNoiseBound") else "FAIL"
     # pass stays False under the limit tier: nothing here is a complete pass
@@ -3062,6 +3066,7 @@ def build_markdown(report: dict[str, Any]) -> str:
     lines.append(f"ref: {report.get('refUrl')}")
     lines.append(f"impl: {report.get('implUrl')}")
     lines.append(f"overall: {report.get('verdict') or ('PASS' if report.get('pass') else 'FAIL')}")
+    lines.extend(build_stamp.checker_lines(report))
     lines.extend(completion_lines(report.get("completion")))
     machine_line = machine.markdown_line(report.get("machine"))
     if machine_line:
@@ -3637,6 +3642,7 @@ def run_qa(
             pass
     crash_error: list[str] = []
     machine_start = machine.snapshot()
+    checker_stamp = build_stamp.checker_stamp()  # the code this run loaded, taken before any capture
     intro_settle_ms = resolve_intro_settle_ms(recon)
     implementation_inputs = snapshot_impl_inputs(impl_root, (out_root,)) if impl_root is not None else None
 
@@ -3686,6 +3692,7 @@ def run_qa(
         if NAVIGATION_EVENTS:
             report["navigationTimeouts"] = list(NAVIGATION_EVENTS)
         report["machine"] = machine.summary(machine_start, machine.snapshot())
+        report["checker"], graded_by = build_stamp.run_stamps(checker_stamp)
         if implementation_inputs is not None:
             report["implementationInputs"] = implementation_inputs
         report["domStrategy"] = detect_dom_strategy(impl_root)
@@ -3699,7 +3706,7 @@ def run_qa(
             "bandWidths": list(band_widths or []),
             "artifactRoot": str(artifact_root),
         }
-        refresh_completion(report, out_root, impl_root)
+        refresh_completion(report, out_root, impl_root, graded_by)
         apply_completion_scope(report)
         if crash_error:
             report["scope"]["error"] = crash_error[0]
