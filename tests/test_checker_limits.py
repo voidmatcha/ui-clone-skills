@@ -301,6 +301,44 @@ def test_splash_limit_is_refused_when_any_condition_fails(tmp_path: Path, kwargs
     assert cl.splash_load_latency_limit(ref_dir, impl, splash, wrapper) is None
 
 
+def test_splash_failure_names_the_condition_that_refused_the_receipt(tmp_path: Path) -> None:
+    ref_dir, impl, splash, wrapper = splash_fixture(tmp_path)
+    assert cl.splash_load_latency_failure(ref_dir, impl, splash, wrapper) == ""
+    cases: list[tuple[dict[str, Any], str]] = [
+        (dict(impl_selectors=["#preloader"]), "overlay sequences differ"),
+        (dict(impl_exit=4000, impl_load=2900.0), "ordinary jitter"),
+        (dict(impl_load=3500.0), "opposite directions"),
+        (dict(tail=10), "settled tail 10 frames"),
+        (dict(min_ssim=0.3), "a different picture"),
+    ]
+    for index, (kwargs, expected) in enumerate(cases):
+        ref_dir, impl, splash, wrapper = splash_fixture(tmp_path / str(index), **kwargs)
+        assert expected in cl.splash_load_latency_failure(ref_dir, impl, splash, wrapper)
+    ref_dir, impl, splash, wrapper = splash_fixture(tmp_path / "missing")
+    impl.unlink()
+    assert "clone lifecycle summary missing" in cl.splash_load_latency_failure(ref_dir, impl, splash, wrapper)
+
+
+def test_a_persistent_cover_without_an_exit_is_not_a_splash(tmp_path: Path) -> None:
+    ref_dir, impl, splash, wrapper = splash_fixture(tmp_path)
+    for path in (ref_dir / "load-lifecycle-summary.json", impl):
+        summary = json.loads(path.read_text())
+        summary["overlays"][0]["exitMs"] = None
+        path.write_text(json.dumps(summary))
+    assert cl.splash_load_latency_limit(ref_dir, impl, splash, wrapper) is None
+    assert "persistent cover is not a splash" in cl.splash_load_latency_failure(ref_dir, impl, splash, wrapper)
+
+
+def test_splash_cli_says_why_no_receipt_was_written(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    ref_dir, impl, splash, wrapper = splash_fixture(tmp_path, min_ssim=0.3)
+    log = tmp_path / "wrapper.log"
+    log.write_text(wrapper)
+    assert motion_receipts.main(["splash", str(ref_dir), str(splash), str(log), str(impl)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("checker-limit receipt: none (failure not explained; ") and "a different picture" in out
+    assert not (splash / motion_receipts.RECEIPT_NAME).exists()
+
+
 def test_splash_limit_needs_navigation_alignment_and_lifecycle_evidence(tmp_path: Path) -> None:
     ref_dir, impl, splash, wrapper = splash_fixture(tmp_path)
     assert cl.splash_load_latency_limit(ref_dir, None, splash, wrapper) is None

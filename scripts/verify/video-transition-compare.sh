@@ -157,6 +157,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mkdir -p "$OUT_DIR"
+# Slow-load navigation recoveries (nav-recovery.sh) are logged here and in the
+# wrapper output; a rerun starts a fresh log (the prior one is archived below).
+export UI_CLONE_NAV_EVENTS="$OUT_DIR/navigation-recovery.json"
 if ! ui_clone_exclusive_lock_acquire \
   "$TRANSITION_LOCK_DIR" "$TRANSITION_LOCK_TOKEN" \
   "transition artifact dir $OUT_DIR" "$SESSION"; then
@@ -223,6 +226,7 @@ if entries:
 PY
 }
 archive_previous_transition_attempt || exit 2
+rm -f "$UI_CLONE_NAV_EVENTS"
 
 # The archive guard only runs when a prior invocation exists. A first capture
 # also needs room for its raw recording and frame extraction. This configurable
@@ -422,9 +426,10 @@ else:
         command = []
     else:
         frames = list(source.glob("f-*.png"))
-    count, pixels, largest_png = len(frames), 0, 0
+    count, pixels = len(frames), 0
+    frame_sizes = []
     for frame in frames:
-        largest_png = max(largest_png, frame.stat().st_size)
+        frame_sizes.append(frame.stat().st_size)
         with frame.open("rb") as handle:
             header = handle.read(24)
         if header[:8] != b"\x89PNG\r\n\x1a\n" or len(header) != 24:
@@ -432,9 +437,17 @@ else:
         width, height = struct.unpack(">II", header[16:24])
         pixels = max(pixels, width * height)
 per_frame = pixels * bytes_per_pixel + 65536
-if mode not in {"video", "reserve"}:
-    per_frame = min(per_frame, largest_png * 4 + 65536)
-additional = count * per_frame
+if mode in {"video", "reserve"}:
+    additional = count * per_frame
+else:
+    # Bound each output by its own source frame (4x headroom), not by the largest
+    # frame in the family: a 900-frame hover family of ~0.7 MB deltas with one
+    # 1.7 MB outlier projected 6.3 GB against ~0.6 GB actually written and
+    # stopped a measurable run. The per-frame "single" guard still checks the
+    # real frame at write time.
+    bounds = [min(per_frame, size * 4 + 65536) for size in frame_sizes]
+    additional = sum(bounds)
+    per_frame = max(bounds, default=per_frame)
 if mode == "family":
     additional += per_frame  # One temporary union mask.
 
@@ -1975,7 +1988,10 @@ start_record_epoch() {
 open_session_or_unmeasurable() {
   local session="$1"
   local url="$2"
-  if ! agent-browser --session "$session" open "$url" 2>&1 | head -1; then
+  # A slow reference whose `load` outlasts agent-browser's fixed ~25s navigation
+  # wait fails `open` with the document already committed; ab_open_recover
+  # continues on a committed document, retries once otherwise, and records it.
+  if ! ab_open_recover "$session" "$url"; then
     echo -e "${RED}UNMEASURABLE: browser navigation failed for selector recording${NC}"
     return 2
   fi
@@ -2843,7 +2859,9 @@ _splash_record() {
       return 2
     fi
     sleep 0.2
-    agent-browser --session "$session" open "$url" 2>&1 | head -1
+    # A failed open is not fatal here: the navigation-anchor wait below re-records
+    # or ends UNMEASURABLE. ab_open_recover keeps the timeout visible and logged.
+    ab_open_recover "$session" "$url" "$side-splash" || true
     freeze_videos "$session" "$side" immediate
     _splash_mask_media "$session" "$side"
     if ! _wait_nav_anchor "$session"; then
@@ -3022,7 +3040,7 @@ if [[ "$SELF_CAL_ELIGIBLE" -eq 1 ]]; then
   preflight_capture_space "refcal-selector" || exit 2
   TARGET_ROI_REFCAL_RAW="$OUT_DIR/refcal-video/target-roi-refcal.json"
   mkdir -p "$OUT_DIR/refcal-video"
-  if ! { agent-browser --session "${SESSION}-refcal" open "$ORIG_URL" 2>&1 | head -1 \
+  if ! { ab_open_recover "${SESSION}-refcal" "$ORIG_URL" refcal \
       && sleep "$PRE_ACTION_WAIT" \
       && agent-browser --session "${SESSION}-refcal" set viewport "$VIEW_W" "$VIEW_H" 2>&1 | head -1; }; then
     echo -e "${YELLOW}  ⚠ refcal navigation or viewport failed — continuing without self-calibration (strict verdict)${NC}"

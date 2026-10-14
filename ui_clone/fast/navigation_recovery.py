@@ -13,15 +13,23 @@ probes the document, continues when one exists, otherwise retries once after a
 bounded backoff, and returns an event that callers store (recon.json step
 detail, the Fast QA report). It never retries a non-timeout failure and never
 bypasses a block; the load still goes through the caller's blocked-page probe.
+
+The shell wrappers (video-transition-compare, hover/click state compare, the
+viewport helper) reach the same logic through the CLI at the bottom of this
+module: ``python -m ui_clone.fast.navigation_recovery open <session> <url>``.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 RETRY_BACKOFF_S = 3.0
@@ -156,3 +164,138 @@ def _continued(
     event["finalReadyState"] = final.get("readyState") if final else None
     event["settleWaitedS"] = waited
     return event
+
+
+# --- CLI for the shell wrappers --------------------------------------------------
+
+OPEN_TIMEOUT_ENV = "UI_CLONE_AB_OPEN_TIMEOUT"  # same ceiling lib/ab-timeout.sh applies to a bare open
+DEFAULT_OPEN_TIMEOUT_S = 30.0
+PROBE_TIMEOUT_S = 15.0
+CLOSE_TIMEOUT_S = 5.0
+EVENT_LOG_VERSION = 1
+
+
+def _ab(session: str, args: list[str], timeout_s: float) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["agent-browser", "--session", session, *args],
+                          capture_output=True, text=True, timeout=timeout_s, check=False)
+
+
+def _open_timeout_s() -> float:
+    try:
+        value = float(os.environ.get(OPEN_TIMEOUT_ENV, ""))
+    except ValueError:
+        return DEFAULT_OPEN_TIMEOUT_S
+    return value if value > 0 else DEFAULT_OPEN_TIMEOUT_S
+
+
+def _first_line(text: str) -> str:
+    return next((line.strip() for line in (text or "").splitlines() if line.strip()), "")
+
+
+def append_event(path: Path, entry: dict[str, Any]) -> None:
+    """Add one recovery event to the JSON event log a wrapper keeps beside its recordings."""
+    try:
+        existing = json.loads(path.read_text(encoding="utf-8"))
+        events = existing.get("events") if isinstance(existing, dict) else None
+    except (OSError, ValueError):
+        events = None
+    events = events if isinstance(events, list) else []
+    events.append(entry)
+    path.write_text(json.dumps({"schemaVersion": EVENT_LOG_VERSION, "events": events}, indent=2) + "\n", encoding="utf-8")
+
+
+def open_with_recovery(
+    session: str, url: str, *, label: str = "", events_path: Path | None = None, quiet: bool = False,
+) -> int:
+    """`agent-browser open` that survives the CLI's fixed navigation wait; 0 ok/recovered, 1 other failure, 2 never committed.
+
+    The CLI's own timeout text is always printed and the recovery is recorded in
+    ``events_path`` and on stdout (which the wrappers keep in their result files).
+    ``quiet`` drops only the success line of a clean first-try open.
+    """
+    ceiling = _open_timeout_s()
+
+    def run() -> NavResult:
+        try:
+            proc = _ab(session, ["open", url], ceiling)
+        except subprocess.TimeoutExpired:
+            message = f"agent-browser open exceeded {ceiling:g}s"
+            print(message)
+            return NavResult(False, True, message)
+        except OSError as exc:
+            return NavResult(False, False, f"agent-browser could not be run: {exc}")
+        text = (proc.stdout or "") + (proc.stderr or "")
+        if proc.returncode == 0:
+            first_line = _first_line(proc.stdout)
+            if first_line and not quiet:
+                print(first_line)
+            return NavResult(True)
+        print(_first_line(text) or f"rc={proc.returncode}")  # the CLI's own timeout/failure text is never hidden
+        return NavResult(False, proc.returncode == 124 or is_timeout_text(text), f"rc={proc.returncode}: {text.strip()[:ERROR_CHARS]}")
+
+    def probe() -> dict[str, Any] | None:
+        try:
+            proc = _ab(session, ["eval", DOCUMENT_STATE_SCRIPT], PROBE_TIMEOUT_S)
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        return parse_document_state((proc.stdout or "").strip())
+
+    def record(event: dict[str, Any]) -> None:
+        if events_path is not None:
+            try:
+                append_event(events_path, {"label": label, "session": session, **event})
+            except OSError as exc:
+                print(f"navigation-recovery: could not write {events_path}: {exc}", file=sys.stderr)
+
+    try:
+        event = navigate_with_recovery(run, probe, command="open", url=url)
+    except NavigationTimeout as exc:
+        record(exc.event)
+        print(f"✗ navigation-recovery{f' [{label}]' if label else ''}: {exc}")
+        try:
+            _ab(session, ["close"], CLOSE_TIMEOUT_S)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        return 2
+    except RuntimeError as exc:
+        print(f"✗ navigation-recovery{f' [{label}]' if label else ''}: open failed without a timeout ({exc})")
+        return 1
+    if event:
+        record(event)
+        state = event.get("documentState") or {}
+        print(f"↻ navigation-recovery{f' [{label}]' if label else ''}: open timed out {event['timeouts']}x on {url}; "
+              f"{event['recovery']} (attempts={event['attempts']}, readyState "
+              f"{state.get('readyState', 'n/a')} -> {event.get('finalReadyState', 'n/a')}, "
+              f"settled {event.get('settleWaitedS', 0):g}s) — the timeout is recorded, not hidden")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    events: Path | None = None
+    label = ""
+    quiet = False
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--quiet":
+            quiet = True
+            i += 1
+        elif args[i] in ("--events", "--label") and i + 1 < len(args):
+            if args[i] == "--events":
+                events = Path(args[i + 1])
+            else:
+                label = args[i + 1]
+            i += 2
+        else:
+            rest.append(args[i])
+            i += 1
+    if len(rest) != 3 or rest[0] != "open":
+        print("usage: python -m ui_clone.fast.navigation_recovery open <session> <url> [--events FILE] [--label NAME] [--quiet]",
+              file=sys.stderr)
+        return 64
+    return open_with_recovery(rest[1], rest[2], label=label, events_path=events, quiet=quiet)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

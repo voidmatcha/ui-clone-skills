@@ -96,6 +96,27 @@ def test_family_projection_counts_all_new_sides(tmp_path: Path) -> None:
     )
 
 
+def test_family_projection_bounds_each_frame_by_its_own_size(tmp_path: Path) -> None:
+    # One noisy outlier among many small deltas must not price every frame at the
+    # outlier's size (a hover run projected 6.3 GB for ~0.6 GB of real output).
+    frames = tmp_path / "ref"
+    frames.mkdir()
+    Image.frombytes("RGB", (120, 120), os.urandom(120 * 120 * 3)).save(frames / "f-000001.png")
+    for index in range(2, 41):
+        Image.new("RGB", (120, 120)).save(frames / f"f-{index:06d}.png")
+    sizes = [path.stat().st_size for path in frames.glob("f-*.png")]
+    raster = 120 * 120 * 8 + 65536
+    bounds = [min(raster, size * 4 + 65536) for size in sizes]
+    projected = sum(bounds) + max(bounds)  # plus the temporary union mask
+    assert projected < len(sizes) * max(bounds) * 0.5
+    passing = _guard(tmp_path, "family", frames, [projected + 1024])
+    assert passing.returncode == 0, passing.stderr
+    blocked = _guard(tmp_path, "family", frames, [projected + 1023])
+    assert blocked.returncode == 2
+    receipt = json.loads((tmp_path / "resource-status.json").read_text())
+    assert receipt["projectedAdditionalBytes"] == projected
+
+
 def test_seeded_extraction_uses_native_dimensions_and_duration(tmp_path: Path) -> None:
     video = tmp_path / "ref-video" / "raw.webm"
     video.parent.mkdir()

@@ -75,6 +75,11 @@ _SHIM="$_SCRIPT_DIR/../../../scripts/lib/timeout-shim.sh"
 # shellcheck source=lib/ab-timeout.sh
 [ -f "$_SCRIPT_DIR/lib/ab-timeout.sh" ] && . "$_SCRIPT_DIR/lib/ab-timeout.sh" || true
 
+# Slow-load navigation recovery for the presence probe's reference open (the
+# per-target recordings recover inside video-transition-compare.sh).
+# shellcheck source=../../../scripts/lib/nav-recovery.sh
+[ -f "$_SCRIPT_DIR/../../../scripts/lib/nav-recovery.sh" ] && . "$_SCRIPT_DIR/../../../scripts/lib/nav-recovery.sh" || true
+
 MAX_HOVER_TARGETS="${MAX_HOVER_TARGETS:-5}"
 HOVER_EXIT_CAPTURE="${HOVER_EXIT_CAPTURE:-0}"
 VIEWPORTS="${VIEWPORTS:-}"
@@ -2179,7 +2184,9 @@ PY
   register_hover_session "$PROBE_SESSION"
   REF_PRESENT="{}"
   IMPL_PRESENT="{}"
-  if agent-browser --session "$PROBE_SESSION" open "$ORIG_URL" >/dev/null 2>&1; then
+  # Recovery lines (and any unrecovered timeout) go to the result file.
+  if UI_CLONE_NAV_EVENTS="$REF_DIR/transitions/hover-presence-navigation-recovery.json" \
+      ab_open_recover "$PROBE_SESSION" "$ORIG_URL" "hover-presence-ref${VP_LABEL:+ $VP_LABEL}" --quiet >> "$RESULT" 2>&1; then
     [ -n "$VP" ] && agent-browser --session "$PROBE_SESSION" set viewport "$VP_W" "$VP_H" >/dev/null 2>&1
     sleep 4
     REF_PRESENT=$(agent-browser --session "$PROBE_SESSION" eval "$PROBE_JS" 2>/dev/null | python3 -c 'import sys,json

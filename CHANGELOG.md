@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+- Shell recording wrappers recover from the same slow-load `open` timeout. `video-transition-compare.sh` (click,
+  hover, video-motion, splash and refcal recordings), the hover presence probe and `ab_open_at_viewport` open
+  through `ui_clone.fast.navigation_recovery open` (`scripts/lib/nav-recovery.sh`): a committed document
+  continues, otherwise one retry, otherwise the row stays `UNMEASURABLE` with the reason. The CLI's timeout text
+  stays in the output, a `↻ navigation-recovery` line is added to it, and each event is written to
+  `navigation-recovery.json` beside the recording. Found on oumahi.art mobile clicks (reference `load` ~19-30s;
+  five attempts all UNMEASURABLE). Fixtures with a fake `agent-browser` only; no live run.
+- A failing splash row without a checker-limit receipt now says which condition refused it
+  (`checker-limit receipt: none (failure not explained; <condition>)`), like the click network-probe verdict.
+  oumahi.art splash replay: no receipt is correct, not a checker defect. The reference has no overlay with an exit
+  (`#coverScreen` stays up, `exitMs` null), the clone lifecycle summary was never captured at the default
+  `impl-recon` path, and the failing aligned frames 21-61 sit at SSIM 0.05-0.07 (reference still black, clone
+  already showing content), below the 0.5 "different picture" floor. The pragadheesh splash receipt still
+  qualifies unchanged. No threshold changed.
+- The video comparison's normalization disk guard bounds each frame by its own PNG size (4x headroom) instead of
+  the largest frame of the whole family. The oumahi hover run priced 897 delta frames of ~0.7 MB at the 1.7 MB
+  outlier (6.3 GB projected, 6.05 GB free) for ~0.6 GB actually written, and stopped as
+  `INCOMPLETE_RESOURCE_BLOCKED`. The reserve, the raster cap and the per-frame write guards are unchanged.
 - Recon, Fast QA and the click probe survive slow loads. `agent-browser open`/`reload` wait a fixed ~25s for
   navigation and neither `AGENT_BROWSER_DEFAULT_TIMEOUT` nor a per-command `--timeout` changes it (measured on
   agent-browser 0.37.1 against a local page with a stalled subresource: both still failed at ~26s, leaving the

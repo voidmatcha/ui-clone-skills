@@ -69,7 +69,7 @@ def test_viewport_critical_scripts_set_viewport_explicitly() -> None:
 def test_helper_asserts_inner_width() -> None:
     helper = (REPO_ROOT / "scripts/lib/viewport.sh").read_text()
     pre_navigation = helper.index('agent-browser --session "$session" set viewport')
-    navigation = helper.index('agent-browser --session "$session" open "$url"')
+    navigation = helper.index('ab_open_recover "$session" "$url"')  # open + slow-load recovery
     assert pre_navigation < navigation
     assert "innerWidth" in helper
     assert "set viewport" in helper

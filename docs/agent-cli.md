@@ -242,6 +242,13 @@ its recovery (`continued-without-retry`, `retry-succeeded`, `continued-after-ret
 list and fails `page-navigation` when a load never committed. A recovered load still goes through the
 blocked-page probe above.
 
+The click, hover, video-motion and splash recordings (`video-transition-compare.sh`, the hover presence
+probe, `ab_open_at_viewport`) open the reference through the same logic: `python -m ui_clone.fast.navigation_recovery
+open <session> <url>` via `scripts/lib/nav-recovery.sh`. The CLI's own timeout text is still printed; a
+`↻ navigation-recovery` line follows in the wrapper output (so it lands in `*-result.txt`) and the event is
+appended to `navigation-recovery.json` in the recording directory. A page that never commits stays
+`UNMEASURABLE`.
+
 ## Final QA
 
 ```bash

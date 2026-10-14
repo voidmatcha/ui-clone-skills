@@ -18,6 +18,10 @@
 #   tolerance) — converting any future silent-ignore regression into a loud
 #   error instead of a bogus motion verdict.
 
+# Slow-load navigation recovery (see nav-recovery.sh).
+# shellcheck source=nav-recovery.sh
+. "$(dirname "${BASH_SOURCE[0]}")/nav-recovery.sh"
+
 ab_unwrap_eval_number() {
   # agent-browser eval output is double-JSON-encoded; unwrap to a bare int.
   python3 -c '
@@ -46,7 +50,7 @@ ab_open_at_viewport() {
     echo "viewport.sh: pre-navigation set viewport ${w}x${h} failed (session $session)" >&2
     return 1
   fi
-  if ! agent-browser --session "$session" open "$url" >/dev/null 2>&1; then
+  if ! ab_open_recover "$session" "$url" "$session" --quiet; then
     echo "viewport.sh: agent-browser open failed for $url (session $session)" >&2
     return 1
   fi

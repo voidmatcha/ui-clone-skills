@@ -220,27 +220,46 @@ def splash_load_latency_limit(
     falls below SPLASH_FAIL_MIN_SSIM. It rules out nothing about what the
     splash shows while loading; that stays unmeasured.
     """
+    return _evaluate_splash(ref_dir, impl_lifecycle_summary, splash_dir, wrapper_text)[0]
+
+
+def splash_load_latency_failure(
+    ref_dir: Path, impl_lifecycle_summary: Path | None, splash_dir: Path, wrapper_text: str,
+) -> str:
+    """The first condition that kept a splash row from a load-latency receipt ('' when it qualifies)."""
+    return _evaluate_splash(ref_dir, impl_lifecycle_summary, splash_dir, wrapper_text)[1]
+
+
+def _evaluate_splash(
+    ref_dir: Path, impl_lifecycle_summary: Path | None, splash_dir: Path, wrapper_text: str,
+) -> tuple[dict[str, Any] | None, str]:
     ref = _lifecycle(_read_json(ref_dir / "load-lifecycle-summary.json"))
+    if not ref:
+        return None, f"reference lifecycle summary missing or incomplete ({ref_dir / 'load-lifecycle-summary.json'})"
     impl = _lifecycle(_read_json(impl_lifecycle_summary)) if impl_lifecycle_summary else None
-    if not ref or not impl or [o["selector"] for o in ref] != [o["selector"] for o in impl]:
-        return None
+    if not impl:
+        return None, (f"clone lifecycle summary missing or incomplete ({impl_lifecycle_summary}); run fast recon on "
+                      "the clone first, or pass its load-lifecycle-summary.json")
+    if [o["selector"] for o in ref] != [o["selector"] for o in impl]:
+        return None, f"overlay sequences differ (reference {[o['selector'] for o in ref]} vs clone {[o['selector'] for o in impl]})"
     ref_splash = next((o for o in ref if _num(o.get("exitMs")) is not None), None)
     impl_splash = next((o for o in impl if _num(o.get("exitMs")) is not None), None)
     if not ref_splash or not impl_splash or ref_splash["selector"] != impl_splash["selector"]:
-        return None
+        missing = "reference" if not ref_splash else "clone" if not impl_splash else "different overlays"
+        return None, f"no splash overlay exits on both sides (no exit on the {missing} side; a persistent cover is not a splash)"
     ref_exit, impl_exit = float(ref_splash["exitMs"]), float(impl_splash["exitMs"])
     ref_load = _load_end_ms(splash_dir / "splash-navigation-ref.txt")
     impl_load = _load_end_ms(splash_dir / "splash-navigation-impl.txt")
     if ref_load is None or impl_load is None:
-        return None
+        return None, "splash-navigation-{ref,impl}.txt has no load event time"
     align, fps = _ALIGN_RE.search(wrapper_text), _FPS_RE.search(wrapper_text)
     try:
         result = (splash_dir / "result.txt").read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return None
+        return None, "splash result.txt is unreadable"
     fails = [(int(m.group(1)), float(m.group(2))) for m in _FAIL_ROW_RE.finditer(result)]
     if not align or not fps or not fails:
-        return None
+        return None, "wrapper has no first-change alignment/FPS line or the result lists no failing frames"
     first, aligned = int(align.group(1)) + 1, int(align.group(3))
     last = first + aligned - 1
     tail = last - max(frame for frame, _ in fails)
@@ -254,31 +273,47 @@ def splash_load_latency_limit(
         "settledTailFrames": tail,
         "arcFrames": aligned,
     }
-    if not splash_receipt_holds(receipt):
-        return None
-    return {"reason": REASON_LOAD_LATENCY, "receipt": receipt}
+    why = _splash_receipt_failure(receipt)
+    if why:
+        return None, why
+    return {"reason": REASON_LOAD_LATENCY, "receipt": receipt}, ""
 
 
 def splash_receipt_holds(receipt: Any) -> bool:
     """True when a splash receipt's own numbers still satisfy the load-latency predicate."""
+    return not _splash_receipt_failure(receipt)
+
+
+def _splash_receipt_failure(receipt: Any) -> str:
+    """The first predicate a splash receipt's numbers violate, or '' when they all hold."""
     if not isinstance(receipt, dict):
-        return False
+        return "receipt is not an object"
     sequence, splash = receipt.get("overlaySequence"), receipt.get("splashOverlay")
     exits, loads, fails = receipt.get("exitMs"), receipt.get("loadEventEndMs"), receipt.get("failingFrames")
     if not (isinstance(sequence, list) and sequence and splash in sequence
             and isinstance(exits, dict) and isinstance(loads, dict) and isinstance(fails, dict)):
-        return False
+        return "receipt is malformed"
     ref_exit, impl_exit = _num(exits.get("ref")), _num(exits.get("impl"))
     ref_load, impl_load = _num(loads.get("ref")), _num(loads.get("impl"))
     count, span_ms, min_ssim = _num(fails.get("count")), _num(fails.get("spanMs")), _num(fails.get("minSsim"))
     tail = _num(receipt.get("settledTailFrames"))
     if (ref_exit is None or impl_exit is None or ref_load is None or impl_load is None or count is None
             or count < 1 or span_ms is None or min_ssim is None or tail is None):
-        return False
+        return "receipt is missing numbers"
     exit_gap, load_gap = ref_exit - impl_exit, ref_load - impl_load
-    if min(abs(exit_gap), abs(load_gap)) < LOAD_LATENCY_MIN_DELTA_MS or (exit_gap > 0) != (load_gap > 0):
-        return False
-    return tail >= SETTLED_TAIL_FRAMES and span_ms <= max(ref_exit, impl_exit) and min_ssim >= SPLASH_FAIL_MIN_SSIM
+    if min(abs(exit_gap), abs(load_gap)) < LOAD_LATENCY_MIN_DELTA_MS:
+        return (f"exit gap {exit_gap:.0f} ms / load gap {load_gap:.0f} ms: one is under "
+                f"{LOAD_LATENCY_MIN_DELTA_MS} ms (ordinary jitter, not load latency)")
+    if (exit_gap > 0) != (load_gap > 0):
+        return f"exit gap {exit_gap:.0f} ms and load gap {load_gap:.0f} ms point in opposite directions"
+    if tail < SETTLED_TAIL_FRAMES:
+        return f"settled tail {tail:.0f} frames < {SETTLED_TAIL_FRAMES}: failing frames run to the end of the arc"
+    if span_ms > max(ref_exit, impl_exit):
+        return f"failing span {span_ms:.0f} ms exceeds the slower overlay exit ({max(ref_exit, impl_exit):.0f} ms)"
+    if min_ssim < SPLASH_FAIL_MIN_SSIM:
+        return (f"a failing frame has SSIM {min_ssim:.3f} < {SPLASH_FAIL_MIN_SSIM}: a different picture, "
+                "not a different progress value")
+    return ""
 
 
 # --- click: network-latency-driven ----------------------------------------------

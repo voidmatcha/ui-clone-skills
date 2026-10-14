@@ -507,8 +507,14 @@ def main(argv: list[str] | None = None) -> int:
         if args[:1] == ["splash"] and len(args) in (4, 5):
             ref_dir, splash_dir = Path(args[1]), Path(args[2])
             wrapper = _read_text(Path(args[3])) or ""
-            written = write_splash_receipt(ref_dir, splash_dir, mode_section(wrapper, "Splash / intro") or wrapper,
-                                           Path(args[4]) if len(args) == 5 else None)
+            section = mode_section(wrapper, "Splash / intro") or wrapper
+            impl_lifecycle = Path(args[4]) if len(args) == 5 else None
+            written = write_splash_receipt(ref_dir, splash_dir, section, impl_lifecycle)
+            if written is None:
+                why = cl.splash_load_latency_failure(
+                    ref_dir, impl_lifecycle or default_impl_lifecycle(ref_dir), splash_dir, section)
+                print("checker-limit receipt: none (failure not explained" + (f"; {why}" if why else "") + ")")
+                return 0
         elif args[:1] == ["click"] and len(args) == 6:
             wrapper = _read_text(Path(args[3])) or ""
             written = write_click_receipt(Path(args[1]), _json(Path(args[2])), click_section(wrapper, args[4], args[5]))
