@@ -4,6 +4,7 @@
   const records = new Map();
   const started = performance.now();
   let stopped = false;
+  let finalRecord = null;
   let dirty = true;
   let scanLimited = false;
   const stamp = () => Math.round(performance.now() - started);
@@ -58,7 +59,8 @@
         selector: el.id ? '#' + CSS.escape(el.id) : el.tagName.toLowerCase() +
           [...el.classList].map(name => '.' + CSS.escape(name)).join(''),
         firstSeenMs: stamp(), lastSeenMs: stamp(), exitMs: null,
-        initialStyle: { opacity: cs.opacity, transform: cs.transform, zIndex: cs.zIndex },
+        initialStyle: { opacity: cs.opacity, transform: cs.transform, zIndex: cs.zIndex,
+          pointerEvents: cs.pointerEvents },
         bbox: { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top },
         ...snapshot(el), markupSampleMs: stamp(), markupSamples: 1, markupDirty: false,
       });
@@ -82,12 +84,15 @@
   // Coalesce parser mutations; never force layout in each mutation callback.
   const observer = new MutationObserver(() => { dirty = true; });
   observer.observe(document, { childList: true, subtree: true });
-  const stop = () => {
+  const stop = (selfStopped = false) => {
+    if (finalRecord) return finalRecord;
     sample(); stopped = true; clearInterval(timer); observer.disconnect();
+    const stoppedAtMs = stamp();
     const overlays = [...records.values()];
-    return { schemaVersion: 1, observedUntilMs: stamp(), scanLimited,
-      hasTransientOverlay: overlays.some(row => row.exitMs !== null), overlays };
+    finalRecord = { schemaVersion: 1, observedUntilMs: stoppedAtMs, stoppedAtMs,
+      selfStopped, scanLimited, hasTransientOverlay: overlays.some(row => row.exitMs !== null), overlays };
+    return finalRecord;
   };
-  globalThis.__uiCloneLoadLifecycle = { stop };
-  setTimeout(() => { if (!stopped) stop(); }, 15000);
+  globalThis.__uiCloneLoadLifecycle = { stop: () => stop() };
+  setTimeout(() => { if (!stopped) stop(true); }, 15000);
 })();

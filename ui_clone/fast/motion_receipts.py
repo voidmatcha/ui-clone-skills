@@ -388,8 +388,11 @@ def applicable_families(ref_dir: Path) -> dict[str, str]:
     motion = _json(ref_dir / "motion.json")
     if isinstance(motion, dict):
         lifecycle = motion.get("loadLifecycle")
-        if isinstance(lifecycle, dict) and lifecycle.get("hasTransientOverlay") is True:
-            found["splash"] = "motion.json loadLifecycle.hasTransientOverlay"
+        if isinstance(lifecycle, dict):
+            if lifecycle.get("status") == "partial":
+                found["splash"] = "lifecycle window ended while overlays were visible"
+            elif lifecycle.get("hasTransientOverlay") is True:
+                found["splash"] = "motion.json loadLifecycle.hasTransientOverlay"
         if any(isinstance(motion.get(key), list) and motion[key] for key in ("scrollTrigger", "scrollTimelines")) \
                 or motion.get("lenis"):
             found["scroll"] = "motion.json scroll-driven signals"
@@ -472,7 +475,10 @@ def _video_motion(ref_dir: Path, applicable: dict[str, str]) -> dict[str, tuple[
         text, "Splash / intro" if f == "splash" else "Scroll-driven motion"))]
     for family in wanted:
         if text is None:
-            out[family] = (_family("not-run", "video-motion-result.txt is missing"), [], [f"motion {family}: video-motion-compare has not run"])
+            detail = "video-motion-result.txt is missing"
+            if family == "splash" and applicable.get(family) == "lifecycle window ended while overlays were visible":
+                detail = applicable[family]
+            out[family] = (_family("not-run", detail), [], [f"motion {family}: video-motion-compare has not run ({detail})"])
             continue
         if _VIDEO_SENTINEL not in text.splitlines():
             out[family] = (_family("incomplete", "completion sentinel is missing"), [],

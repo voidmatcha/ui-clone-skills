@@ -262,7 +262,7 @@ def test_describe_gpu_surfaces_does_not_remeasure_ambiguous_legacy_selectors() -
                 "global.document = {querySelectorAll() { return [{}, {}]; }};"
                 "process.stdout.write(JSON.stringify(" + script + "));"
             )
-            result = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True)
+            result = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True, timeout=10)
             measured = json.loads(result.stdout)
             assert all(row["found"] is False for row in measured)
             return measured
@@ -518,6 +518,54 @@ def test_run_recon_happy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r
 
     step_names = {s["step"] for s in manifest["steps"]}
     assert {"build-bundle", "open", "intro-settle", "settle-scroll", "surface-map", "motion-probe", "section-specs", "close"} <= step_names
+
+
+def test_persistent_cover_with_no_sections_records_gate_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(recon, "build_bundle", lambda path: path.write_text("// fixture"))
+    monkeypatch.setattr(recon, "measure_intro_settle", lambda browser: 0)
+    monkeypatch.setattr(recon, "detect_reference_variants", lambda *args: {"distinct": 1})
+
+    class CoverBrowser(FakeBrowser):
+        def eval_json(self, script: str) -> Any:
+            if "tokensProbe" in script:
+                return {"page": {"sections": []}}
+            if "__uiCloneLoadLifecycle" in script:
+                return {"schemaVersion": 1, "hasTransientOverlay": False, "overlays": [{
+                    "selector": "#cover", "exitMs": None,
+                    "initialStyle": {"pointerEvents": "auto"},
+                    "bbox": {"x": 0, "y": 0, "width": 1440, "height": 900},
+                }]}
+            return super().eval_json(script)
+
+    manifest = recon.run_recon("https://example.com", "cover", "cover-session",
+                               ref_root=tmp_path, widths=[1440], timeout_ms=5000,
+                               browser_factory=CoverBrowser)
+    assert manifest["captureStatus"] != "blocked"
+    assert manifest["gateSuspect"]["selector"] == "#cover"
+    monkeypatch.setattr(recon, "run_recon", lambda *args, **kwargs: manifest)
+    recon.main(["https://example.com", "cover", "cover-session", "--ref-root", str(tmp_path)])
+    assert "Fast QA covers only the landing state" in capsys.readouterr().out
+
+
+def test_canvas_only_no_sections_has_no_gate_suspect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(recon, "build_bundle", lambda path: path.write_text("// fixture"))
+    monkeypatch.setattr(recon, "measure_intro_settle", lambda browser: 0)
+    monkeypatch.setattr(recon, "detect_reference_variants", lambda *args: {"distinct": 1})
+
+    class CanvasBrowser(FakeBrowser):
+        def eval_json(self, script: str) -> Any:
+            if "tokensProbe" in script:
+                return {"page": {"sections": []}}
+            if "__uiCloneLoadLifecycle" in script:
+                return {"schemaVersion": 1, "hasTransientOverlay": False, "overlays": []}
+            return super().eval_json(script)
+
+    manifest = recon.run_recon("https://example.com", "canvas", "canvas-session",
+                               ref_root=tmp_path, widths=[1440], timeout_ms=5000,
+                               browser_factory=CanvasBrowser)
+    assert "gateSuspect" not in manifest
 
 
 def test_mobile_only_recon_specs_use_requested_width(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -990,6 +1038,7 @@ def test_clip_ancestry_probe_executes_with_nested_and_sibling_sections() -> None
             output = subprocess.check_output(
                 ["node", "-e", prelude + "console.log(JSON.stringify(" + script + "));"],
                 text=True,
+                timeout=10,
             )
             return json.loads(output)
 

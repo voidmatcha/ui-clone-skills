@@ -102,9 +102,12 @@ def summarize_load_lifecycle(evidence: dict[str, Any], raw_path: Path) -> dict[s
     overlays = evidence["overlays"]
     summary = project(evidence, ("schemaVersion", "observedUntilMs", "scanLimited",
                                   "hasTransientOverlay"))
+    for optional in ("stoppedAtMs", "selfStopped"):
+        if optional in evidence:
+            summary[optional] = evidence[optional]
     summary.update({
         "summarySchemaVersion": 1,
-        "status": "captured",
+        "status": "partial" if evidence.get("selfStopped") is True else "captured",
         "rawArtifact": str(raw_path),
         "overlayCount": len(overlays),
         "overlaysTruncated": len(overlays) > LOAD_SUMMARY_MAX_OVERLAYS,
@@ -130,6 +133,8 @@ def summarize_load_lifecycle(evidence: dict[str, Any], raw_path: Path) -> dict[s
                             ("bbox", ("x", "y", "width", "height"))):
             if isinstance(overlay.get(key), dict):
                 row[key] = project(overlay[key], fields)
+                if key == "initialStyle" and "pointerEvents" in overlay[key]:
+                    row[key]["pointerEvents"] = overlay[key]["pointerEvents"]
             elif key not in overlay:
                 row.setdefault("missingFields", []).append(key)
             else:
@@ -137,6 +142,25 @@ def summarize_load_lifecycle(evidence: dict[str, Any], raw_path: Path) -> dict[s
         compact.append(row)
     summary["overlays"] = compact
     return summary
+
+
+def gate_suspect(lifecycle: Any, section_count: int) -> dict[str, Any] | None:
+    """Notice a persistent, pointer-blocking cover over an unsectioned landing state."""
+    if section_count != 0 or not isinstance(lifecycle, dict):
+        return None
+    for row in lifecycle.get("overlays", []):
+        if not isinstance(row, dict) or row.get("exitMs", False) is not None:
+            continue
+        style, bbox = row.get("initialStyle"), row.get("bbox")
+        if not isinstance(style, dict) or style.get("pointerEvents") in (None, "none"):
+            continue
+        if not isinstance(bbox, dict):
+            continue
+        width, height = bbox.get("width"), bbox.get("height")
+        if (isinstance(width, int | float) and isinstance(height, int | float)
+                and width * height >= 0.9 * 1440 * DEFAULT_VIEWPORT_HEIGHT):
+            return {"selector": row.get("selector"), "coverage": width * height / (1440 * DEFAULT_VIEWPORT_HEIGHT)}
+    return None
 
 
 class ReconError(RuntimeError):
@@ -811,6 +835,9 @@ def _run_recon_with_browser(
             "hasTransientOverlay": load_lifecycle.get("hasTransientOverlay") is True,
             "overlayCount": len(load_lifecycle["overlays"]),
         }
+        if load_lifecycle.get("selfStopped") is True:
+            manifest["loadLifecycle"]["status"] = "partial"
+            manifest["loadLifecycle"]["selfStopped"] = True
         steps.append(StepResult("load-lifecycle", True, detail=manifest["loadLifecycle"]))
     except Exception as exc:  # noqa: BLE001 - missing early evidence is not absence
         load_lifecycle = None
@@ -866,7 +893,9 @@ def _run_recon_with_browser(
         motion = browser.eval_json("(() => motionProbe())()")
         if isinstance(motion, dict):
             motion["loadLifecycle"] = {
-                "status": "captured" if isinstance(load_lifecycle, dict) else "unknown",
+                "status": ("partial" if load_lifecycle.get("selfStopped") is True else "captured")
+                if isinstance(load_lifecycle, dict) else "unknown",
+                "selfStopped": isinstance(load_lifecycle, dict) and load_lifecycle.get("selfStopped") is True,
                 "hasTransientOverlay": isinstance(load_lifecycle, dict) and load_lifecycle.get("hasTransientOverlay") is True,
                 "artifact": str(out_dir / "load-lifecycle.json"),
             }
@@ -1116,6 +1145,9 @@ def _run_recon_with_browser(
         except Exception as exc:  # noqa: BLE001 - unknown ancestry cannot hide sections
             steps.append(StepResult("clip-section-ancestry", False, str(exc)))
     manifest["sections"] = build_manifest_sections(spec_tokens or {}, specs_written, clip_ancestry)
+    suspect = gate_suspect(load_lifecycle, len(manifest["sections"]))
+    if suspect:
+        manifest["gateSuspect"] = suspect
 
     manifest["steps"] = [s.to_json() for s in steps]
     if load_events:
@@ -1240,6 +1272,8 @@ def main(argv: list[str] | None = None) -> int:
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"Wrote {manifest_path}")
+    if manifest.get("gateSuspect"):
+        print("recon notice: Fast QA covers only the landing state; declare the gate click in transition-spec.json")
     if manifest.get("captureStatus") == "blocked":
         print(f"recon: {capture_block.blocked_message(manifest)}", file=sys.stderr)
     return 0 if manifest.get("captureStatus") == "ok" else 1

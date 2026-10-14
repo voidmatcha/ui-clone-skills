@@ -818,3 +818,35 @@ def test_stop_blocks_a_blocked_recon_even_with_passing_qa(tmp_path: Path) -> Non
     r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
     assert _blocked(r.stdout), r.stdout[:400]
     assert "captureStatus blocked" in r.stdout
+
+
+def test_stop_blocks_incomplete_and_capture_error_recon(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _write_passing_qa(ref)
+    for status in ("incomplete", "error"):
+        (ref / "recon.json").write_text(json.dumps({"url": "https://example.org",
+            "captureStatus": status, "steps": [{"step": "open", "ok": False}]}))
+        result = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+        assert _blocked(result.stdout), result.stdout[:400]
+        assert f"captureStatus {status}" in result.stdout
+
+
+def test_stop_allows_capture_error_only_from_close(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _write_passing_qa(ref)
+    (ref / "recon.json").write_text(json.dumps({"url": "https://example.org",
+        "captureStatus": "error", "steps": [{"step": "open", "ok": True},
+                                             {"step": "close", "ok": False}]}))
+    result = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert not _blocked(result.stdout), result.stdout[:400]
+
+
+def test_stop_blocks_capture_error_without_step_receipts(tmp_path: Path) -> None:
+    ref = _recon_ref(tmp_path)
+    _mark(ref)
+    _write_passing_qa(ref)
+    (ref / "recon.json").write_text(json.dumps({"captureStatus": "error"}))
+    result = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
+    assert _blocked(result.stdout), result.stdout[:400]

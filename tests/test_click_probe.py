@@ -55,7 +55,8 @@ def test_probe_clicks_with_the_real_pointer_and_returns_new_fetches(monkeypatch:
     assert out["clicked"] is True and out["dispatch"] == "pointer" and out["error"] is None
     assert out["fetches"] == fetches and out["settled"] == [{"asset": "a.webp"}]
     verbs = [call[1] for call in browser.calls]
-    assert verbs[:3] == ["open", "set", "reload"] and verbs[-1] == "close"
+    assert verbs[:4] == ["open", "set", "eval", "reload"] and verbs[-1] == "close"
+    assert "timeOrigin" in browser.calls[2][2]
     mouse = [call[2:] for call in browser.calls if call[1] == "mouse"]
     assert mouse == [("move", "10", "20"), ("down", "left"), ("up", "left")]
 

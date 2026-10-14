@@ -31,6 +31,20 @@ def _lifecycle(path: Path, exit_ms: int) -> Path:
     return path
 
 
+def test_partial_lifecycle_requires_unmeasured_splash(tmp_path: Path) -> None:
+    ref = tmp_path / "ref"
+    ref.mkdir()
+    (ref / "motion.json").write_text(json.dumps({"loadLifecycle": {
+        "status": "partial", "selfStopped": True, "hasTransientOverlay": False}}))
+    coverage = motion_receipts.motion_coverage(ref)
+    splash = coverage["families"]["splash"]
+    assert splash["applicable"] is True
+    assert splash["status"] in ("not-run", "unmeasurable")
+    assert "lifecycle window ended while overlays were visible" in splash["detail"]
+    tier = motion_receipts.final_completion({"pass": True}, ref)
+    assert tier["tier"] == cl.TIER_INCOMPLETE
+
+
 def _stub(path: Path, body: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("#!/usr/bin/env bash\n" + body)

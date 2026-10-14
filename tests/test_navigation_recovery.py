@@ -61,6 +61,34 @@ def test_timeout_with_no_document_retries_once_with_backoff_then_raises() -> Non
     assert info.value.event["recovery"] == "failed" and info.value.event["timeouts"] == 2
 
 
+def test_open_timeout_does_not_accept_the_previous_document() -> None:
+    calls: list[int] = []
+
+    def run() -> NavResult:
+        calls.append(1)
+        return NavResult(False, True, TIMEOUT)
+
+    old = {"url": "https://old.example/", "readyState": "complete", "hasDocument": True}
+    with pytest.raises(NavigationTimeout):
+        navigation_recovery.navigate_with_recovery(
+            run, lambda: old, command="open", url="https://new.example/", sleep=lambda _: None)
+    assert len(calls) == 2
+
+
+def test_reload_timeout_does_not_accept_the_same_document() -> None:
+    calls: list[int] = []
+    old = {**COMMITTED, "readyState": "complete", "timeOrigin": 1000}
+
+    def run() -> NavResult:
+        calls.append(1)
+        return NavResult(False, True, TIMEOUT)
+
+    with pytest.raises(NavigationTimeout):
+        navigation_recovery.navigate_with_recovery(
+            run, lambda: old, command="reload", url=None, sleep=lambda _: None)
+    assert len(calls) == 2
+
+
 # -- Fast QA open/reload ---------------------------------------------------
 
 
@@ -226,7 +254,7 @@ def _shell(tmp_path: Path, script: str, state: dict[str, Any]) -> tuple[subproce
 
 def test_shell_helper_continues_on_a_committed_document_and_logs_the_timeout(tmp_path: Path) -> None:
     proc, log = _shell(tmp_path, 'source scripts/lib/nav-recovery.sh; ab_open_recover ref-session https://slow.test/ ref',
-                       {**COMMITTED, "readyState": "complete"})
+                       {**COMMITTED, "url": "https://slow.test/", "readyState": "complete"})
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "Operation timed out" in proc.stdout and "continued-without-retry" in proc.stdout
     assert log.read_text().split().count("open") == 1
@@ -238,7 +266,7 @@ def test_wrapper_open_helper_recovers_instead_of_reporting_unmeasurable(tmp_path
     source = (REPO / "scripts/verify/video-transition-compare.sh").read_text()
     body = "open_session_or_unmeasurable() {" + source.split("open_session_or_unmeasurable() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
     script = f'source scripts/lib/nav-recovery.sh; RED=; NC=\n{body}\nopen_session_or_unmeasurable s https://slow.test/'
-    proc, _log = _shell(tmp_path, script, {**COMMITTED, "readyState": "complete"})
+    proc, _log = _shell(tmp_path, script, {**COMMITTED, "url": "https://slow.test/", "readyState": "complete"})
     assert proc.returncode == 0 and "UNMEASURABLE" not in proc.stdout
     assert "navigation-recovery" in proc.stdout
 

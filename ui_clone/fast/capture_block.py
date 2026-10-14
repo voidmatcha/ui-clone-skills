@@ -217,8 +217,24 @@ def blocked_message(manifest: dict[str, Any]) -> str:
 
 
 def blocked_recon_problem(recon: Any) -> str | None:
-    """Why a stored recon.json cannot be a reference, or None when it was not recorded as blocked."""
-    if not isinstance(recon, dict) or recon.get("captureStatus") != "blocked":
+    """Why a stored recon is unsafe for completion, except a close-only cleanup error."""
+    if not isinstance(recon, dict):
+        return None
+    status = recon.get("captureStatus")
+    if status == "incomplete":
+        return "recon.json is captureStatus incomplete; re-run recon before QA."
+    if status == "error":
+        steps = recon.get("steps")
+        close_only = (isinstance(steps, list) and bool(steps)
+                      and any(isinstance(step, dict) and step.get("step") == "close"
+                              and step.get("ok") is False for step in steps)
+                      and all(isinstance(step, dict) and (step.get("ok") is True
+                              or step.get("step") == "close" and step.get("ok") is False)
+                              for step in steps))
+        if not close_only:
+            return "recon.json is captureStatus error from capture steps; re-run recon before QA."
+        return None
+    if status != "blocked":
         return None
     return (
         "recon.json is captureStatus blocked (the reference loaded as a block/error page; see blockedCaptures). "

@@ -143,6 +143,19 @@ def test_recon_writes_identical_raw_and_adds_summary_link(tmp_path: Path,
     assert motion["loadLifecycle"]["status"] == "captured"
 
 
+def test_self_stopped_lifecycle_is_partial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    evidence = evidence_fixture()
+    evidence.update({"selfStopped": True, "stoppedAtMs": 15000, "hasTransientOverlay": False})
+    evidence["overlays"][0]["exitMs"] = None
+    manifest = run_fixture(tmp_path, monkeypatch, evidence)
+    summary = json.loads((tmp_path / "summary" / "load-lifecycle-summary.json").read_text())
+    motion = json.loads((tmp_path / "summary" / "motion.json").read_text())
+    assert summary["status"] == "partial" and summary["selfStopped"] is True
+    assert manifest["loadLifecycle"]["status"] == "partial"
+    assert motion["loadLifecycle"]["status"] == "partial"
+    assert motion["loadLifecycle"]["selfStopped"] is True
+
+
 @pytest.mark.parametrize("evidence", [RuntimeError("preload unavailable"), {}, None])
 def test_recon_failure_remains_unknown_without_summary(tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch, evidence: Any) -> None:

@@ -41,6 +41,7 @@ DOCUMENT_STATE_SCRIPT = """(() => JSON.stringify({
   url: location.href,
   readyState: document.readyState,
   hasDocument: !!document.documentElement && !!document.body,
+  timeOrigin: performance.timeOrigin,
 }))()"""
 
 _TIMEOUT_RE = re.compile(r"timed out|timeout", re.IGNORECASE)
@@ -91,6 +92,19 @@ def has_document(state: dict[str, Any] | None) -> bool:
     return state.get("readyState") in ("loading", "interactive", "complete") and state.get("hasDocument") is True
 
 
+def _committed_document(state: dict[str, Any] | None, command: str, url: str | None,
+                        previous: dict[str, Any] | None) -> bool:
+    if not has_document(state):
+        return False
+    if command == "open" and url is not None and state is not None:
+        return str(state["url"]).rstrip("/") == url.rstrip("/")
+    if command == "reload" and previous and has_document(previous):
+        before, after = previous.get("timeOrigin"), state.get("timeOrigin") if state else None
+        if isinstance(before, int | float) and isinstance(after, int | float):
+            return before != after
+    return True
+
+
 def navigate_with_recovery(
     run: Callable[[], NavResult],
     probe: Callable[[], dict[str, Any] | None],
@@ -107,6 +121,7 @@ def navigate_with_recovery(
     RuntimeError for a non-timeout failure (never retried).
     """
     sleep = sleep or time.sleep
+    previous = probe() if command == "reload" else None
     first = run()
     if first.ok:
         return None
@@ -118,7 +133,7 @@ def navigate_with_recovery(
     }
 
     state = probe()
-    if has_document(state):
+    if _committed_document(state, command, url, previous):
         return _continued(event, "continued-without-retry", state, probe, sleep, settle_s)
 
     sleep(backoff_s)
@@ -134,13 +149,13 @@ def navigate_with_recovery(
         raise RuntimeError(second.error)
     event["timeouts"] = 2
     state = probe()
-    if has_document(state):
+    if _committed_document(state, command, url, previous):
         return _continued(event, "continued-after-retry", state, probe, sleep, settle_s)
     event["recovery"] = "failed"
     event["documentState"] = state
     raise NavigationTimeout(
         f"agent-browser {command} timed out twice ({backoff_s:g}s backoff between attempts) and no "
-        f"document exists (url={state.get('url') if state else 'unknown'}); the page never committed",
+        f"document exists for the target (url={state.get('url') if state else 'unknown'}); the page never committed",
         event,
     )
 
