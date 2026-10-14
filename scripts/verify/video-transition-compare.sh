@@ -70,6 +70,10 @@ export UI_CLONE_VMC_INVOCATION_ID="${UI_CLONE_VMC_INVOCATION_ID:-$TRANSITION_LOC
 TRANSITION_LOCK_HELD=0
 
 RECORD_DURATION="${RECORD_DURATION:-5}"
+RECORD_WINDOW_DURATION="$RECORD_DURATION"
+if [[ "$ACTION" == hover-and-out:* ]]; then
+  RECORD_WINDOW_DURATION=$(awk -v duration="$RECORD_DURATION" 'BEGIN { printf "%.6f", duration * 2 }')
+fi
 SSIM_THRESHOLD="${SSIM_THRESHOLD:-0.90}"
 # Self-calibration is on by default for every selector-driven recording: record the
 # reference a second time (same action, same forced target) and judge each
@@ -189,8 +193,9 @@ rm -f "$UI_CLONE_NAV_EVENTS"
 # guards remain authoritative and preserve partial evidence on resource stops.
 preflight_capture_space() {
   local phase="$1"
+  local window_duration="${RECORD_WINDOW_DURATION:-$RECORD_DURATION}"
   PYTHONPATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)${PYTHONPATH:+:$PYTHONPATH}" \
-  python3 - "$OUT_DIR" "$phase" "${UI_CLONE_VMC_MIN_FREE_BYTES:-536870912}" "$ACTION" "$VIEW_W" "$VIEW_H" "$FPS" "$RECORD_DURATION" <<'PY'
+  python3 - "$OUT_DIR" "$phase" "${UI_CLONE_VMC_MIN_FREE_BYTES:-536870912}" "$ACTION" "$VIEW_W" "$VIEW_H" "$FPS" "$window_duration" <<'PY'
 import json
 import os
 import shutil
@@ -489,7 +494,7 @@ echo -e "${BOLD}═══ Transition Compare ═══${NC}"
 echo "Original: $ORIG_URL"
 echo "Implementation: $IMPL_URL"
 echo "Action: $ACTION"
-echo "Duration: ${RECORD_DURATION}s, FPS: $FPS, SSIM threshold: $SSIM_THRESHOLD"
+echo "Duration: ${RECORD_WINDOW_DURATION}s, FPS: $FPS, SSIM threshold: $SSIM_THRESHOLD"
 if [[ "$UI_CLONE_VMC_HIDE_CANVAS" == "1" ]]; then
   echo "Canvas: hidden during recording (${CANVAS_MASK_SELECTORS:-canvas}) — GPU surfaces verified separately"
 fi
@@ -3129,7 +3134,7 @@ _selector_working_video() {
   # Browser-side record stop/save may keep a variable orchestration tail after
   # the intended selector window. Preserve the raw recording for audit, but align the
   # bounded working clip to the measured action onset instead of assuming the
-  # final RECORD_DURATION seconds begin at the action. Keep a short baseline
+  # selector window begins at the action. Keep a short baseline
   # so target-local delta frames have a true pre-action source frame.
   trim_start=$(awk -v onset="$action_onset" -v baseline="$VIDEO_COMPARE_ACTION_BASELINE_SECONDS" '
     BEGIN {
@@ -3142,7 +3147,7 @@ _selector_working_video() {
   # extraction below is the single place that resamples to $FPS; doing it here
   # as well inflated a 10fps selector recording to 60fps and encoded the same
   # duplicate frames twice.
-  if ! ffmpeg -y -ss "$trim_start" -i "$raw" -t "$RECORD_DURATION" \
+  if ! ffmpeg -y -ss "$trim_start" -i "$raw" -t "$RECORD_WINDOW_DURATION" \
       -an -c:v libx264 -crf 18 -preset fast -pix_fmt yuv420p \
       "$working" 2> "$fflog"; then
     echo -e "${RED}UNMEASURABLE: selector ${side} working WebM trim failed${NC}"
@@ -3151,13 +3156,19 @@ _selector_working_video() {
     return 2
   fi
   working_duration=$(_recorded_duration "$working")
-  if ! awk -v value="$working_duration" -v record="$RECORD_DURATION" '
+  if ! awk -v value="$working_duration" -v record="$RECORD_WINDOW_DURATION" '
     BEGIN { exit !(value + 0 > 0 && value <= record + 0.25) }
   '; then
     echo -e "${RED}UNMEASURABLE: selector ${side} working WebM duration is outside the bounded tail (${working_duration}s)${NC}"
     return 2
   fi
-  python3 - "$receipt" "$raw" "$working" "$raw_duration" "$trim_start" "$working_duration" "$RECORD_DURATION" "$FPS" "$action_onset" <<'PY'
+  if [[ "$ACTION" == hover-and-out:* ]] \
+    && ! awk -v value="$working_duration" -v record="$RECORD_WINDOW_DURATION" \
+      'BEGIN { exit !(value + 0 >= record - 0.25) }'; then
+    echo -e "${RED}UNMEASURABLE: selector ${side} recording ended before the hover exit window (${working_duration}s < ${RECORD_WINDOW_DURATION}s)${NC}"
+    return 2
+  fi
+  python3 - "$receipt" "$raw" "$working" "$raw_duration" "$trim_start" "$working_duration" "$RECORD_WINDOW_DURATION" "$FPS" "$action_onset" <<'PY'
 import hashlib
 import json
 import sys
@@ -3816,11 +3827,11 @@ if int(derived * fps) + 1 < 1 or int(derived * fps) + 1 > frame_count:
 print(f"{derived:.6f}\t1")
 PY
   }
-  _ref_normalized=$(_normalize_selector_action_onset "$REF_ACTION_ONSET_SECONDS" "$REF_COUNT" "$FPS" "$RECORD_DURATION") || {
+  _ref_normalized=$(_normalize_selector_action_onset "$REF_ACTION_ONSET_SECONDS" "$REF_COUNT" "$FPS" "$RECORD_WINDOW_DURATION") || {
     echo -e "${RED}UNMEASURABLE: selector action onset cannot be mapped into retained ref video timeline${NC}"
     exit 2
   }
-  _impl_normalized=$(_normalize_selector_action_onset "$IMPL_ACTION_ONSET_SECONDS" "$IMPL_COUNT" "$FPS" "$RECORD_DURATION") || {
+  _impl_normalized=$(_normalize_selector_action_onset "$IMPL_ACTION_ONSET_SECONDS" "$IMPL_COUNT" "$FPS" "$RECORD_WINDOW_DURATION") || {
     echo -e "${RED}UNMEASURABLE: selector action onset cannot be mapped into retained impl video timeline${NC}"
     exit 2
   }
@@ -3832,7 +3843,7 @@ PY
       exit 2
     fi
     ACTION_ONSET_DERIVED_FROM_RETAINED_TAIL=true
-    echo "  Selector action onset exceeded retained video timeline; derived onset from retained video tail (record duration ${RECORD_DURATION}s)"
+    echo "  Selector action onset exceeded retained video timeline; derived onset from retained video tail (record duration ${RECORD_WINDOW_DURATION}s)"
   fi
   REF_TIMING_SEARCH_START=$(awk -v seconds="$REF_ACTION_ONSET_SECONDS" -v fps="$FPS" '
     BEGIN {

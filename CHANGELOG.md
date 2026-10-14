@@ -2,6 +2,9 @@
 
 ## [0.9.0] - 2026-10-01
 
+- `hover-and-out` retains both entry and exit in its action-aligned comparison
+  window. A recording that ends before the exit window is `UNMEASURABLE`;
+  the prior five-second trim discarded the exit from a ten-second action.
 - Completion consumers derive the combined Fast QA and motion tier from current evidence. Hover
   requires a closing verdict; a truncated result is incomplete, a failed fallback is a failure,
   and a capped sweep reports its sampled target count. A partial load lifecycle makes splash

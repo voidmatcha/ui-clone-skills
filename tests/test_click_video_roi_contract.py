@@ -1,10 +1,13 @@
+import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
+
 VIDEO_COMPARE = (
-    Path(__file__).resolve().parents[1]
-    / "scripts"
-    / "verify"
-    / "video-transition-compare.sh"
+    Path(__file__).resolve().parents[1] / "scripts" / "verify" / "video-transition-compare.sh"
 )
 
 
@@ -61,3 +64,134 @@ def test_selector_tail_trim_does_not_duplicate_final_fps_resampling() -> None:
 
     assert '-vf "fps=$FPS"' not in trim_block
     assert 'local filter="fps=$FPS"' in script
+
+
+@pytest.mark.skipif(
+    not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
+    reason="ffmpeg and ffprobe are required for the recorded-window fixture",
+)
+def test_hover_exit_working_video_keeps_exit_and_rejects_truncation(tmp_path: Path) -> None:
+    script = VIDEO_COMPARE.read_text(encoding="utf-8")
+    function = (
+        "_selector_working_video() {"
+        + script.split("_selector_working_video() {", 1)[1].split(
+            "\n}\n\nbuild_target_roi_delta_frames()", 1
+        )[0]
+        + "\n}\n"
+    )
+    window_config = (
+        'RECORD_DURATION="${RECORD_DURATION:-5}"'
+        + script.split('RECORD_DURATION="${RECORD_DURATION:-5}"', 1)[1].split("SSIM_THRESHOLD=", 1)[
+            0
+        ]
+    )
+    harness = tmp_path / "working-video.sh"
+    harness.write_text(
+        "set -euo pipefail\n"
+        'RED=""; NC=""; TARGET_ROI_SELECTOR=".card"\n'
+        "RECORD_DURATION=1; VIDEO_COMPARE_ACTION_BASELINE_SECONDS=0.25; FPS=20\n"
+        'UI_CLONE_VMC_SKIP_RECORD=0; OUT_DIR="$1"; ACTION="$2"\n'
+        + window_config
+        + '_raw_video_path() { printf "%s\\n" "$OUT_DIR/ref-video/raw.mp4"; }\n'
+        "_recorded_duration() { ffprobe -v error -show_entries format=duration "
+        '-of default=noprint_wrappers=1:nokey=1 "$1"; }\n'
+        "write_video_source_metadata() { return 0; }\n"
+        + function
+        + "_selector_working_video ref\n",
+        encoding="utf-8",
+    )
+
+    full = tmp_path / "full"
+    (full / "ref-video").mkdir(parents=True)
+    (full / "ref-video" / "action-onset-seconds.txt").write_text("0.5\n")
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=32x32:r=20:d=1.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=32x32:r=20:d=1.5",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(full / "ref-video" / "raw.mp4"),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+    def run_window(out: Path, action: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(harness), str(out), action],
+            env=os.environ.copy(),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    exit_run = run_window(full, "hover-and-out:.card")
+    assert exit_run.returncode == 0, exit_run.stdout + exit_run.stderr
+    receipt = json.loads((full / "ref-video" / "working-video.json").read_text())
+    assert receipt["recordDurationSeconds"] == 2
+    assert receipt["workingDurationSeconds"] >= 1.75
+    late_pixel = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-ss",
+            "1.8",
+            "-i",
+            str(full / "ref-video" / "working.mp4"),
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    ).stdout[:3]
+    assert late_pixel[2] > late_pixel[0]  # The blue exit interval survived.
+
+    short = tmp_path / "short"
+    (short / "ref-video").mkdir(parents=True)
+    (short / "ref-video" / "action-onset-seconds.txt").write_text("0.5\n")
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=32x32:r=20:d=1.3",
+            "-c:v",
+            "libx264",
+            str(short / "ref-video" / "raw.mp4"),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    entry_run = run_window(short, "hover:.card")
+    assert entry_run.returncode == 0, entry_run.stdout + entry_run.stderr
+    exit_truncated = run_window(short, "hover-and-out:.card")
+    assert exit_truncated.returncode == 2
+    assert "ended before the hover exit window" in exit_truncated.stdout
