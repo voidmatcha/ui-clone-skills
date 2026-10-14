@@ -416,7 +416,7 @@ p = Path(sys.argv[1])
 with p.open("a") as out:
     out.write("\n" + "subprocess.run([])\n" * 118)
 MUTATE
-assert_fails "Subprocess timeouts — ratchet exceeded" "$REV" "subprocess.run without timeout="
+assert_fails "Subprocess timeouts — ratchet exceeded" "$REV" "subprocess calls without timeout="
 restore "$file"
 
 # Only the disposable child index is changed for this tracked-file invariant.

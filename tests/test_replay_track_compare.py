@@ -262,7 +262,7 @@ def _run_compare(ref: Path, wrapper: Path, log_path: Path) -> subprocess.Complet
 
 
 def test_replay_track_compare_captures_declared_track_and_writes_aggregate() -> None:
-    with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp_name:
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp_name:
         tmp_root = Path(tmp_name)
         ref = tmp_root / "ref"
         ref.mkdir()
@@ -327,7 +327,7 @@ def test_candidate_paths_keep_duplicate_declarations_distinct(tmp_path: Path) ->
 def test_replay_track_compare_does_not_reuse_stale_candidate() -> None:
     """A wrapper that exits 0 without writing must not have the previous run's
     candidate track read as this run's fresh capture."""
-    with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp_name:
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp_name:
         tmp_root = Path(tmp_name)
         ref = tmp_root / "ref"
         ref.mkdir()
@@ -356,7 +356,7 @@ def test_replay_track_compare_does_not_reuse_stale_candidate() -> None:
 
 
 def test_replay_track_compare_derives_scroll_action_capture_args_from_reference_trigger() -> None:
-    with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp_name:
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp_name:
         tmp_root = Path(tmp_name)
         ref = tmp_root / "ref"
         ref.mkdir()
@@ -387,7 +387,7 @@ def test_replay_track_compare_derives_scroll_action_capture_args_from_reference_
 
 
 def test_replay_track_compare_propagates_lenis_wheel_transport_arg() -> None:
-    with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp_name:
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp_name:
         tmp_root = Path(tmp_name)
         ref = tmp_root / "ref"
         ref.mkdir()
@@ -407,7 +407,7 @@ def test_replay_track_compare_propagates_lenis_wheel_transport_arg() -> None:
 
 
 def test_replay_track_compare_propagates_ready_wait_arg_for_scroll_progress() -> None:
-    with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp_name:
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp_name:
         tmp_root = Path(tmp_name)
         ref = tmp_root / "ref"
         ref.mkdir()
@@ -425,7 +425,7 @@ def test_replay_track_compare_propagates_ready_wait_arg_for_scroll_progress() ->
 
 
 def test_replay_track_compare_propagates_ready_wait_arg_for_scroll_action() -> None:
-    with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp_name:
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp_name:
         tmp_root = Path(tmp_name)
         ref = tmp_root / "ref"
         ref.mkdir()
@@ -443,7 +443,7 @@ def test_replay_track_compare_propagates_ready_wait_arg_for_scroll_action() -> N
 
 
 def test_replay_track_compare_fails_when_candidate_omits_lenis_wheel_transport() -> None:
-    with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp_name:
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp_name:
         tmp_root = Path(tmp_name)
         ref = tmp_root / "ref"
         ref.mkdir()
@@ -465,7 +465,7 @@ def test_replay_track_compare_fails_when_candidate_omits_lenis_wheel_transport()
 
 
 def test_replay_track_compare_fails_when_candidate_uses_wrong_transport() -> None:
-    with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp_name:
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp_name:
         tmp_root = Path(tmp_name)
         ref = tmp_root / "ref"
         ref.mkdir()
@@ -487,7 +487,7 @@ def test_replay_track_compare_fails_when_candidate_uses_wrong_transport() -> Non
 
 
 def test_replay_track_compare_collects_top_level_scroll_schema() -> None:
-    with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp_name:
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp_name:
         tmp_root = Path(tmp_name)
         ref = tmp_root / "ref"
         ref.mkdir()
@@ -506,7 +506,7 @@ def test_replay_track_compare_collects_top_level_scroll_schema() -> None:
 
 
 def test_replay_track_compare_fails_when_replay_keys_yield_zero_usable_tracks() -> None:
-    with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp_name:
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp_name:
         tmp_root = Path(tmp_name)
         ref = tmp_root / "ref"
         ref.mkdir()
@@ -526,7 +526,7 @@ def test_replay_track_compare_fails_when_replay_keys_yield_zero_usable_tracks() 
 
 
 def test_replay_track_compare_verifies_candidate_manifest_before_compare() -> None:
-    with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp_name:
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp_name:
         tmp_root = Path(tmp_name)
         ref = tmp_root / "ref"
         ref.mkdir()
@@ -563,7 +563,7 @@ def test_replay_track_compare_verifies_candidate_manifest_before_compare() -> No
 
 
 def test_replay_track_compare_refuses_manifest_mismatch_before_capture() -> None:
-    with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp_name:
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp_name:
         tmp_root = Path(tmp_name)
         ref = tmp_root / "ref"
         ref.mkdir()

@@ -51,7 +51,6 @@ def test_captured_display_none_is_hidden(tmp_path: Path) -> None:
         {"tag": "div", "class": "tab-data", "display": "none",
          "styles": {"position": "static"}, "children": [{"tag": "p", "text": "hidden"}]},
     ])
-    assert 'boxSizing' not in blob or True  # smoke
     assert 'display: "none"' in blob, "inactive tab-data must render display:none"
 
 

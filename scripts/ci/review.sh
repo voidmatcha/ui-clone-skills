@@ -11,7 +11,6 @@
 #   [] Security gate passes
 #   [] Sub-doc step numbers match SKILL.md pipeline
 #   [] No stale refs to deleted files (validate-gate.sh, run-pipeline.sh, ui_skills.*)
-#   [] README numbers accurate (sub-doc count, token count, FPS)
 #   [] Cross-skill refs use correct relative paths (../visual-debug/...)
 #   [] Public SKILL.md local Markdown links resolve
 #   [] Public SKILL.md word/line context size is reported (advisory only)
@@ -277,23 +276,23 @@ else
   err "dead-flag agent-browser opens (--viewport/--wait are silently ignored; use ab_open_at_viewport): $DEAD_OPEN"
 fi
 
-# Ratchet: subprocess.run in tests without timeout=. pytest-timeout (pyproject
+# Ratchet: subprocess calls in tests without timeout=. pytest-timeout (pyproject
 # timeout=300, thread method) is the hard net, but a per-call timeout= fails
 # faster and surfaces the offending call. Legacy call-sites predate the net;
 # this ratchet forbids new un-timed calls without forcing a one-shot cleanup.
 # Lower SUBPROCESS_NO_TIMEOUT_BASELINE as call-sites are fixed. Opt-in
 # integration tests carry their own generous timeouts and are excluded.
 section "Subprocess timeouts"
-SUBPROCESS_NO_TIMEOUT_BASELINE=117
+SUBPROCESS_NO_TIMEOUT_BASELINE=123
 NO_TIMEOUT_COUNT=$(python3 scripts/ci/review_checks.py count-subprocess-without-timeout 2>/dev/null || echo "ERR")
 if [ "$NO_TIMEOUT_COUNT" = "ERR" ]; then
-  warn "could not scan tests for un-timed subprocess.run (python3 failed)"
+  warn "could not scan tests for un-timed subprocess calls (python3 failed)"
 elif [ "$NO_TIMEOUT_COUNT" -gt "$SUBPROCESS_NO_TIMEOUT_BASELINE" ]; then
-  err "subprocess.run without timeout= in tests rose to $NO_TIMEOUT_COUNT (baseline $SUBPROCESS_NO_TIMEOUT_BASELINE) — add timeout= to new calls"
+  err "subprocess calls without timeout= in tests rose to $NO_TIMEOUT_COUNT (baseline $SUBPROCESS_NO_TIMEOUT_BASELINE) — add timeout= to new calls"
 elif [ "$NO_TIMEOUT_COUNT" -lt "$SUBPROCESS_NO_TIMEOUT_BASELINE" ]; then
-  ok "subprocess.run without timeout= dropped to $NO_TIMEOUT_COUNT — lower SUBPROCESS_NO_TIMEOUT_BASELINE to $NO_TIMEOUT_COUNT"
+  err "subprocess calls without timeout= dropped to $NO_TIMEOUT_COUNT — lower SUBPROCESS_NO_TIMEOUT_BASELINE to $NO_TIMEOUT_COUNT"
 else
-  ok "subprocess.run without timeout= at baseline ($NO_TIMEOUT_COUNT)"
+  ok "subprocess calls without timeout= at baseline ($NO_TIMEOUT_COUNT)"
 fi
 
 # ── 10. Language consistency ──

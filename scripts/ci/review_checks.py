@@ -342,6 +342,7 @@ def find_hangul() -> int:
 
 def count_subprocess_without_timeout() -> int:
     integ = pathlib.Path("tests/integration")
+    subprocess_calls = {"run", "check_output", "check_call", "call", "Popen"}
     count = 0
     for path in sorted(pathlib.Path("tests").rglob("*.py")):
         if integ in path.parents:
@@ -350,17 +351,34 @@ def count_subprocess_without_timeout() -> int:
             tree = ast.parse(path.read_text(encoding="utf-8"))
         except (OSError, SyntaxError):
             continue
+        module_names = {"subprocess"}
+        direct_names: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                module_names.update(
+                    alias.asname or alias.name
+                    for alias in node.names
+                    if alias.name == "subprocess"
+                )
+            elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+                direct_names.update(
+                    alias.asname or alias.name
+                    for alias in node.names
+                    if alias.name in subprocess_calls
+                )
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
-            if (
+            is_subprocess_call = (
                 isinstance(func, ast.Attribute)
-                and func.attr == "run"
+                and func.attr in subprocess_calls
                 and isinstance(func.value, ast.Name)
-                and func.value.id == "subprocess"
-                and "timeout" not in {keyword.arg for keyword in node.keywords}
-            ):
+                and func.value.id in module_names
+            ) or (isinstance(func, ast.Name) and func.id in direct_names)
+            if is_subprocess_call and "timeout" not in {
+                keyword.arg for keyword in node.keywords
+            }:
                 count += 1
     print(count)
     return 0
