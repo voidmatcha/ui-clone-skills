@@ -84,3 +84,12 @@ def test_effective_threshold_never_exceeds_static_threshold() -> None:
     for self_ssim in ("1.0", "0.999999", "0.95"):
         _is_pass, effective = _self_pass(0.5, 0.90, self_ssim=self_ssim, margin=0.0)
         assert effective <= 0.90
+
+
+def test_zero_motion_refcal_cannot_widen_selector_arc() -> None:
+    result = _bash(
+        f'source "{ALIGN_LIB}"; '
+        'arc_calibrated_verdict 1 41 100 1 65 100 1 1 100 18 20'
+    )
+    assert result.returncode == 1
+    assert "second reference has no detected motion" in result.stdout

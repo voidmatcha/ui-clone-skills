@@ -29,7 +29,7 @@ def record(manifest: Path, home: Path, prefix: str) -> None:
     rows = processes()
     owned = json.loads(manifest.read_text()) if manifest.exists() else {}
     for pid_file in home.glob("*.pid"):
-        if not pid_file.stem.startswith(prefix):
+        if pid_file.stem != prefix and not pid_file.stem.startswith(prefix + "-"):
             continue
         try:
             daemon = int(pid_file.read_text().strip())

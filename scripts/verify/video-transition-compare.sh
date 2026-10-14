@@ -3262,7 +3262,7 @@ PYBOUND
     exit 2
   fi
   local count
-  count=$(ls "$frames_dir/"*.png 2>/dev/null | wc -l | tr -d ' ')
+  count=$(find "$frames_dir" -maxdepth 1 -type f -name '*.png' -print | wc -l | tr -d ' ')
   if [ "$count" -eq 0 ]; then
     echo -e "${RED}ERROR: ffmpeg produced 0 frames for $side recording${NC}"
     tail -5 "$fflog" | sed 's/^/    /'
@@ -3721,15 +3721,15 @@ for SIDE in ref impl; do
   fi
 done
 
-REF_COUNT=$(ls "$OUT_DIR/ref-frames/"*.png 2>/dev/null | wc -l | tr -d ' ')
-IMPL_COUNT=$(ls "$OUT_DIR/impl-frames/"*.png 2>/dev/null | wc -l | tr -d ' ')
+REF_COUNT=$(find "$OUT_DIR/ref-frames" -maxdepth 1 -type f -name '*.png' -print | wc -l | tr -d ' ')
+IMPL_COUNT=$(find "$OUT_DIR/impl-frames" -maxdepth 1 -type f -name '*.png' -print | wc -l | tr -d ' ')
 MIN_COUNT=$((REF_COUNT < IMPL_COUNT ? REF_COUNT : IMPL_COUNT))
 
 echo "  Ref frames: $REF_COUNT, Impl frames: $IMPL_COUNT, Comparing: $MIN_COUNT"
 
 if [[ "$MIN_COUNT" -eq 0 ]]; then
   echo -e "${RED}ERROR: No frames to compare${NC}"
-  exit 1
+  exit 2
 fi
 
 # ── Phase 3.5: Timing analysis (always runs) ──
@@ -4068,6 +4068,7 @@ PIXEL_FAIL=0
 # whose impl score is within UI_CLONE_VMC_NOISE_BOUND_MARGIN of that self score.
 LOOP_FAIL=0
 NOISE_BOUND_FRAMES=0
+SELF_CAL_RESCUED_COUNT=0
 RESULTS=""
 
 if [[ "$SKIP_SSIM" == "true" ]]; then
@@ -4091,8 +4092,8 @@ else
   REF_OFF=$((REF_FC - 1))
   IMPL_OFF=$((IMPL_FC - 1))
   ALIGNED_COUNT=$MIN_COUNT
-  REF_TOTAL=$(ls "$OUT_DIR/ref-frames/"*.png 2>/dev/null | wc -l | tr -d ' ')
-  IMPL_TOTAL=$(ls "$OUT_DIR/impl-frames/"*.png 2>/dev/null | wc -l | tr -d ' ')
+  REF_TOTAL=$(find "$OUT_DIR/ref-frames" -maxdepth 1 -type f -name '*.png' -print | wc -l | tr -d ' ')
+  IMPL_TOTAL=$(find "$OUT_DIR/impl-frames" -maxdepth 1 -type f -name '*.png' -print | wc -l | tr -d ' ')
 
   # Captured-window sanity for splash. A truncated
   # recording (run-5: ref 60 frames of ~300 expected — only the settled
@@ -4146,7 +4147,7 @@ else
   if [[ "$REFCAL_AVAILABLE" -eq 1 ]]; then
     REFCAL_FC=$(cat "$OUT_DIR/refcal-frames/.first-change" 2>/dev/null || echo 1)
     REFCAL_LC=$(cat "$OUT_DIR/refcal-frames/.last-change" 2>/dev/null || echo 1)
-    REFCAL_TOTAL=$(ls "$OUT_DIR/refcal-frames/"*.png 2>/dev/null | wc -l | tr -d ' ')
+    REFCAL_TOTAL=$(find "$OUT_DIR/refcal-frames" -maxdepth 1 -type f -name '*.png' -print | wc -l | tr -d ' ')
     REFCAL_OFF=$((REFCAL_FC - 1))
   fi
   UI_CLONE_VMC_SELF_CALIBRATE_ARC_MARGIN="${UI_CLONE_VMC_SELF_CALIBRATE_ARC_MARGIN:-10}"
@@ -4183,6 +4184,7 @@ else
     echo "  looping video on both sides — arc bounded symmetrically per side (budget ${ARC_BUDGET} frames from each first-change)"
   fi
   ARC_VERDICT_FAIL=0
+  ARC_CAL_RESCUED=0
   ARC_VERDICT_OUTPUT=""
   if ARC_VERDICT_OUTPUT=$(arc_timing_verdict \
       "$REF_FC" "$REF_LC" "$IMPL_FC" "$IMPL_LC" \
@@ -4209,6 +4211,7 @@ else
         printf '%s\n' "$CAL_ARC_OUTPUT"
         echo "  ✓ arc within the live ref-vs-ref noise floor — arc pass-by-calibration"
         ARC_VERDICT_FAIL=0
+        ARC_CAL_RESCUED=1
       else
         printf '%s\n' "$CAL_ARC_OUTPUT"
         FAIL=$((FAIL + 1))
@@ -4272,6 +4275,10 @@ else
       SELF_SSIM=$(_best_frame_ssim "$REF_FRAME" "$COMPARE_REFCAL_FRAMES" $((k + REFCAL_OFF)) "$JITTER_FRAMES" "$SSIM_THRESHOLD")
       [[ -n "$SELF_SSIM" ]] && printf '%s\n' "$SELF_SSIM" >> "$SELF_SSIM_SERIES"
       read -r IS_PASS EFFECTIVE_THRESHOLD < <(self_calibrated_pass "$SSIM" "$SSIM_THRESHOLD" "$SELF_SSIM" "$UI_CLONE_VMC_SELF_CALIBRATE_MARGIN")
+      if [[ "$IS_PASS" -eq 1 ]] \
+          && awk -v s="$SSIM" -v t="$SSIM_THRESHOLD" 'BEGIN{exit !(s+0 < t+0)}'; then
+        SELF_CAL_RESCUED_COUNT=$((SELF_CAL_RESCUED_COUNT + 1))
+      fi
       awk -v e="$EFFECTIVE_THRESHOLD" -v t="$SSIM_THRESHOLD" 'BEGIN{exit !(e+0 < t+0)}' \
         && SELF_CAL_WIDENED_COUNT=$((SELF_CAL_WIDENED_COUNT + 1))
     else
@@ -4597,7 +4604,7 @@ with open(out, "w", encoding="utf-8") as handle:
       REFCAL_FC=$(cat "$OUT_DIR/refcal-frames/.first-change" 2>/dev/null || echo 1)
       REFCAL_LC=$(cat "$OUT_DIR/refcal-frames/.last-change" 2>/dev/null || echo 1)
       REFCAL_OFF=$((REFCAL_FC - 1))
-      REFCAL_TOTAL=$(ls "$OUT_DIR/refcal-frames/"*.png 2>/dev/null | wc -l | tr -d ' ')
+      REFCAL_TOTAL=$(find "$OUT_DIR/refcal-frames" -maxdepth 1 -type f -name '*.png' -print | wc -l | tr -d ' ')
 
       # (1) ARC calibration: re-verdict the deferred arc fail against the live
       # ref-vs-refcal noise floor.
@@ -4934,13 +4941,13 @@ if [[ "${SELF_CAL_ACTIVE:-0}" -eq 1 && "$ACTION" != "splash" ]]; then
   [[ "$SELF_CAL_UNUSABLE" -eq 1 ]] && SELF_CAL_USABLE=no || SELF_CAL_USABLE=yes
 fi
 # Failures are noise-bound when each one sits within the margin of the
-# reference's own second capture, or when that second capture is itself
-# unusable (the reference fails to reproduce itself on most rows): an
-# implementation "divergence" measured against an irreproducible reference is
-# the checker's limit, never an attribution to the implementation.
-if [[ "${SELF_CAL_ACTIVE:-0}" -eq 1 && "$ACTION" != "splash" && "$FAIL" -gt 0 \
+# reference's own second capture, or when that capture is unusable. An
+# unusable series also cannot grant a pass through a rescued frame or arc.
+if [[ "${SELF_CAL_ACTIVE:-0}" -eq 1 && "$ACTION" != "splash" \
       && "$FAIL" -eq "$LOOP_FAIL" \
-      && ( "$LOOP_FAIL" -eq "$NOISE_BOUND_FRAMES" || "$SELF_CAL_UNUSABLE" -eq 1 ) ]]; then
+      && (( "$FAIL" -gt 0 && ( "$LOOP_FAIL" -eq "$NOISE_BOUND_FRAMES" || "$SELF_CAL_UNUSABLE" -eq 1 ) ) \
+          || ( "$SELF_CAL_UNUSABLE" -eq 1 \
+               && ( "${SELF_CAL_RESCUED_COUNT:-0}" -gt 0 || "${ARC_CAL_RESCUED:-0}" -eq 1 ) ) ) ]]; then
   NOISE_BOUND_ONLY=1
 fi
 if [[ "$ACTION" == "splash" && -n "$SPLASH_MASK_SELECTORS" ]] \
@@ -4999,7 +5006,7 @@ elif [[ "${SPLASH_STRUCTURAL_ONLY:-0}" -eq 1 && "$FAIL" -eq 0 ]]; then
   exit 2
 elif [[ "$NOISE_BOUND_ONLY" -eq 1 ]]; then
   if [[ "$SELF_CAL_UNUSABLE" -eq 1 ]]; then
-    echo -e "${YELLOW}UNMEASURABLE${NC} — noise-bound: the reference does not reproduce itself in this ROI (more than half of ref-vs-refcal rows are below ${SSIM_THRESHOLD}), so ${FAIL} failing frame(s) cannot be attributed to the implementation; the checker, not the implementation, is the limit (never a pass)"
+    echo -e "${YELLOW}UNMEASURABLE${NC} — noise-bound: the reference does not reproduce itself in this ROI (more than half of ref-vs-refcal rows are below ${SSIM_THRESHOLD}); ${FAIL} failing and ${SELF_CAL_RESCUED_COUNT:-0} rescued frame(s) cannot establish implementation parity; the checker is the limit (never a pass)"
   else
     echo -e "${YELLOW}UNMEASURABLE${NC} — noise-bound: the reference fails against its own second recording in this ROI and all ${FAIL} failing frame(s) are within ${UI_CLONE_VMC_NOISE_BOUND_MARGIN} SSIM of that self score; the checker, not the implementation, is the limit (never a pass)"
   fi

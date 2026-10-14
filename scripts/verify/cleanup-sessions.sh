@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Close every agent-browser session whose name starts with the given prefix.
+# Close every agent-browser session whose name matches the given run prefix.
 #
 # Usage:
-#   bash scripts/verify/cleanup-sessions.sh <prefix>          # close sessions matching ^<prefix>
+#   bash scripts/verify/cleanup-sessions.sh <prefix>          # close sessions matching ^<prefix>(-|$)
 #   bash scripts/verify/cleanup-sessions.sh <prefix> --dry    # list only, don't close
 #
 # Why this exists: prior projects accumulated 250+ unique --session names
@@ -10,7 +10,7 @@
 # Chrome instance + helper processes alive until explicitly closed. This
 # script closes them all in one call at end of run.
 #
-# Safety: only closes sessions whose names START with <prefix>. Never use a
+# Safety: only closes the exact prefix or its hyphen-delimited children. Never use a
 # 1-char prefix or empty string — that would close every active session
 # including ones owned by other Claude tabs.
 set -euo pipefail
@@ -52,7 +52,7 @@ _matching_sessions() {
   # `agent-browser session list` prints "Active sessions:" then "  <name>"
   # lines. Bash 3.2 on macOS lacks `mapfile`, so return newline-delimited text.
   python3 "$RUN_WITH_TIMEOUT" "$LIST_TIMEOUT" agent-browser session list \
-    | awk -v p="${PREFIX}" '/^  / { sub(/^  +/, ""); if (index($0, p) == 1) print }'
+    | awk -v p="${PREFIX}" '/^  / { sub(/^  +/, ""); if ($0 == p || index($0, p "-") == 1) print }'
 }
 
 if ! MATCHES=$(_matching_sessions); then

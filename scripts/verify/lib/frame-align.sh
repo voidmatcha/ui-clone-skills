@@ -314,6 +314,10 @@ arc_calibrated_verdict() {
     echo "  ❌ arc(cal): one side has no detected motion (missing transition) — not calibratable"
     return 1
   fi
+  if [[ "$ca" -eq 0 && "$require_stable_reference" -eq 0 ]]; then
+    echo "  ❌ arc(cal): second reference has no detected motion — cannot widen the arc tolerance"
+    return 1
+  fi
   local noise=$((ra - ca)); [[ "$noise" -lt 0 ]] && noise=$((-noise))
   local d_ref=$((ia - ra)); [[ "$d_ref" -lt 0 ]] && d_ref=$((-d_ref))
   local d_cal=$((ia - ca)); [[ "$d_cal" -lt 0 ]] && d_cal=$((-d_cal))
@@ -355,7 +359,8 @@ arc_calibrated_verdict() {
 #   measured noise floor at that frame. This can only WIDEN the effective
 #   threshold, never narrow it past the static one: when the reference is
 #   perfectly reproducible (self_ssim ~= 1.0) the static threshold applies
-#   unchanged, and a floor below zero is not possible (SSIM is bounded).
+#   unchanged. The computed floor can be negative when margin exceeds the
+#   self score; series usability, not this per-frame helper, limits attribution.
 #   Prints "<is_pass:0|1>\t<effective_threshold>". A missing/empty self_ssim
 #   (refcal frame absent) falls back to the static threshold — calibration
 #   can only help, never silently substitute for a missing measurement.

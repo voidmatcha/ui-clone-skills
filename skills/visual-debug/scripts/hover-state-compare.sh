@@ -237,6 +237,9 @@ cleanup_hover_state_on_exit() {
   local status=$?
   local prefix
   trap - EXIT INT TERM
+  if [ "${HOVER_RESULT_STARTED:-0}" -eq 1 ] && [ "${HOVER_RESULT_CLOSED:-0}" -ne 1 ]; then
+    printf 'INCOMPLETE: run did not finish (exit %s) — UNMEASURABLE\n' "$status" >> "$RESULT"
+  fi
   if [ "${#ACTIVE_HOVER_SESSION_PREFIXES[@]}" -gt 0 ]; then
     for prefix in "${ACTIVE_HOVER_SESSION_PREFIXES[@]}"; do
       cleanup_hover_sessions "$prefix" >/dev/null 2>&1 || true
@@ -1695,6 +1698,7 @@ NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
   echo "# exit capture: $HOVER_EXIT_CAPTURE (mode: $HOVER_MODE_PREFIX:<sel>)"
   echo
 } > "$RESULT"
+HOVER_RESULT_STARTED=1
 
 # Fast recon ref dirs do not produce regions.json; it is a legacy capture
 # artifact that may still exist in older evidence directories.
@@ -2006,6 +2010,7 @@ PY
   fi
   echo "✅ no hover regions found and no hasHover signal — nothing to compare" >> "$RESULT"
   echo "Wrote $RESULT"
+  HOVER_RESULT_CLOSED=1
   exit 0
 fi
 
@@ -2099,6 +2104,7 @@ PY
       fi
       echo "✅ fallback probe verified $_known_skip_verified hoverable entry(s) (hover-fallback.json)" >> "$RESULT"
       echo "Wrote $RESULT"
+      HOVER_RESULT_CLOSED=1
       exit 0
     elif [ "$_known_skip_fallback_status" -eq 1 ]; then
       echo "❌ fallback probe FAILED for at least one hoverable entry (hover-fallback.json)" >> "$RESULT"
@@ -2570,6 +2576,7 @@ fi
     echo "✅ all $RUN_COUNT measured hover target-run(s) within SSIM threshold; fallback probe covered the rest"
   fi
 } >> "$RESULT"
+HOVER_RESULT_CLOSED=1
 
 echo "Wrote $RESULT"
 # Exit-code contract (mirror video-motion-compare / click-state-compare): a

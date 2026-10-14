@@ -21,6 +21,7 @@ Usage:
 Exit codes (matching GNU timeout):
   - <child exit code>  — normal completion under the deadline
   - 124                — timed out, group killed
+  - 143                — wrapper received SIGTERM, group killed
   - 125                — wrapper / argument error
 """
 
@@ -31,6 +32,29 @@ import os
 import signal
 import subprocess
 import sys
+
+
+class _Terminated(Exception):
+    """Raised by the wrapper's SIGTERM handler to enter group cleanup."""
+
+
+def _on_sigterm(_signum: int, _frame: object) -> None:
+    raise _Terminated
+
+
+def _stop_group(proc: subprocess.Popen[bytes], sig: signal.Signals) -> None:
+    try:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
 
 
 def _parse_seconds(arg: str) -> float:
@@ -72,40 +96,26 @@ def main(argv: list[str]) -> int:
         print(f"run_with_timeout: cannot exec {cmd[0]!r}: {exc}", file=sys.stderr)
         return 125
 
+    previous_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
     try:
-        return proc.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
         try:
-            pgid = os.getpgid(proc.pid)
-        except ProcessLookupError:
-            # Child already gone between wait() and getpgid() — race-safe
-            return proc.wait()
-        try:
-            os.killpg(pgid, signal.SIGTERM)
-        except ProcessLookupError:
-            return proc.wait()
-        try:
-            proc.wait(timeout=5)
+            return proc.wait(timeout=seconds)
+        except _Terminated:
+            _stop_group(proc, signal.SIGTERM)
+            return 143
+        except KeyboardInterrupt:
+            _stop_group(proc, signal.SIGINT)
+            return 130
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait()
-        print(
-            f"run_with_timeout: command exceeded {seconds}s and was "
-            f"process-group-killed",
-            file=sys.stderr,
-        )
-        return 124
-    except KeyboardInterrupt:
-        try:
-            pgid = os.getpgid(proc.pid)
-            os.killpg(pgid, signal.SIGINT)
-        except ProcessLookupError:
-            pass
-        proc.wait()
-        return 130
+            _stop_group(proc, signal.SIGTERM)
+            print(
+                f"run_with_timeout: command exceeded {seconds}s and was "
+                f"process-group-killed",
+                file=sys.stderr,
+            )
+            return 124
+    finally:
+        signal.signal(signal.SIGTERM, previous_sigterm)
 
 
 if __name__ == "__main__":
