@@ -175,6 +175,14 @@ def _run_agent_browser(args: list[str]) -> subprocess.CompletedProcess[str]:
 # Navigation timeouts and how each was recovered, for the report (never hidden).
 NAVIGATION_EVENTS: list[dict[str, Any]] = []
 
+# Sessions whose page carries the QA canvas-hide style, mapped to the selectors
+# it was built from. A reload discards the injected <style>, so `_reload`
+# reinstalls it; otherwise a later reload (reveal-trigger confirmation, text
+# variance probe) leaves one side's DOM layer showing live canvases.
+_GPU_TOGGLE_SELECTORS: dict[str, list[str]] = {}
+# Reloads after which the hide style could not be reinstalled.
+GPU_TOGGLE_LOSSES: list[dict[str, Any]] = []
+
 
 def _navigate(session: str, command: str, args: list[str], url: str | None) -> None:
     """open/reload that survives agent-browser's fixed ~25s navigation wait.
@@ -205,11 +213,19 @@ def _navigate(session: str, command: str, args: list[str], url: str | None) -> N
 
 
 def _open(session: str, url: str) -> None:
+    # A fresh document has no hide style; callers install it again explicitly.
+    _GPU_TOGGLE_SELECTORS.pop(session, None)
     _navigate(session, "open", ["agent-browser", "--session", session, "open", url], url)
 
 
 def _reload(session: str) -> None:
     _navigate(session, "reload", ["agent-browser", "--session", session, "reload"], None)
+    selectors = _GPU_TOGGLE_SELECTORS.get(session)
+    if selectors is not None and not install_gpu_toggle(session, selectors):
+        # Without the style `set_gpu_hidden` is a silent no-op and the DOM layer
+        # would show live canvases; surface it as a failing health check.
+        _GPU_TOGGLE_SELECTORS.pop(session, None)
+        GPU_TOGGLE_LOSSES.append({"session": session, "command": "reload"})
 
 
 def _open_at_width(session: str, url: str, width: int) -> None:
@@ -1300,9 +1316,14 @@ def install_gpu_toggle(session: str, selectors: list[str]) -> bool:
         " s.disabled = true; return hidden; })()"
     )
     try:
-        return bool(_unwrap_eval_json(_eval_text(session, script)))
+        installed = bool(_unwrap_eval_json(_eval_text(session, script)))
     except Exception:  # noqa: BLE001 - fall back to painted masks
-        return False
+        installed = False
+    if installed:
+        _GPU_TOGGLE_SELECTORS[session] = list(selectors)
+    else:
+        _GPU_TOGGLE_SELECTORS.pop(session, None)
+    return installed
 
 
 def set_gpu_hidden(session: str, hidden: bool) -> None:
@@ -3591,6 +3612,8 @@ def run_qa(
 ) -> int:
     validate_component(component)
     NAVIGATION_EVENTS.clear()
+    GPU_TOGGLE_LOSSES.clear()
+    _GPU_TOGGLE_SELECTORS.clear()
     out_root = ref_root / component
     out_root.mkdir(parents=True, exist_ok=True)
     # Canonical report filenames are the latest-run entrypoints, but their
@@ -3650,6 +3673,13 @@ def run_qa(
                 "name": "page-navigation", "pass": False, "unmeasurable": True,
                 "detail": "; ".join(f"{e['session']} {e['command']} {e.get('url') or ''}: timed out, no document"
                                     for e in unrecovered) + " (the page never committed; re-run QA)",
+            }]
+            health["pass"] = False
+        if GPU_TOGGLE_LOSSES and isinstance(health, dict):
+            health["checks"] = [*health.get("checks", []), {
+                "name": "gpu-layer-hide", "pass": False, "unmeasurable": True,
+                "detail": "; ".join(f"{e['session']} {e['command']}" for e in GPU_TOGGLE_LOSSES)
+                + ": canvas-hide style could not be reinstalled after reload; DOM-layer frames are not comparable (re-run QA)",
             }]
             health["pass"] = False
         report = build_report(component, ref_url, impl_url, width_reports, gpu_results, health, recon, out_root)

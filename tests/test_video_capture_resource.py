@@ -1,11 +1,13 @@
 """Resource-stop and inner splash retry evidence contracts."""
 
+import importlib.util
 import json
 import os
 import shlex
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -288,7 +290,7 @@ def test_motion_wrapper_preserves_resource_exit_two_only(tmp_path: Path) -> None
 
 @pytest.mark.parametrize("stale_receipt", [False, True])
 def test_archive_low_capacity_replaces_stale_receipt_and_preserves_it(
-    tmp_path: Path, stale_receipt: bool
+    tmp_path: Path, stale_receipt: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     stale = {
         "status": "INCOMPLETE_RESOURCE_BLOCKED",
@@ -300,21 +302,13 @@ def test_archive_low_capacity_replaces_stale_receipt_and_preserves_it(
     raw = tmp_path / "ref-video" / "raw.webm"
     raw.parent.mkdir()
     raw.write_bytes(b"keep raw")
-    body = (
-        SCRIPT.read_text()
-        .split("archive_previous_transition_attempt() {", 1)[1]
-        .split("<<'PY'\n", 1)[1]
-        .split("\nPY\n", 1)[0]
-    )
-    mock = "import shutil\nfrom types import SimpleNamespace\nshutil.disk_usage = lambda _: SimpleNamespace(free=0)\n"
-    result = subprocess.run(
-        [sys.executable, "-c", mock + body, str(tmp_path)],
-        capture_output=True,
-        text=True,
-        env=dict(os.environ, UI_CLONE_VMC_INVOCATION_ID="current"),
-        timeout=20,
-    )
-    assert result.returncode != 0
+    spec = importlib.util.spec_from_file_location("attempt_archive", SCRIPT.parent / "lib/attempt_archive.py")
+    assert spec and spec.loader
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    monkeypatch.setattr(helper.shutil, "disk_usage", lambda _: SimpleNamespace(free=0))
+    monkeypatch.setenv("UI_CLONE_VMC_INVOCATION_ID", "current")
+    assert helper.main(["attempt_archive.py", str(tmp_path)]) != 0
     receipt = json.loads((tmp_path / "resource-status.json").read_text())
     assert receipt["phase"] == "archive"
     assert receipt["invocationId"] == "current"

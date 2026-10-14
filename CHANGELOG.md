@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+- Fast QA keeps the reference's canvas-hide style across reloads. `install_gpu_toggle` injects a `<style>` that the
+  strict DOM layer relies on, and a reload discards it. The reveal-trigger variance probe
+  (`qa_motion._annotate_reveal_text_variance`) and its confirmation pass reload the reference after the style was
+  installed, so the slice loop that followed hid canvases on the clone but not on the reference. oumahi.art 1440
+  slice offset 0 compared a reference DOM frame full of live cover particles (stddev 51.0) with a flat clone frame,
+  SSIM 0.318, and the 15 unresolved sphere-node reveal rows came from the same reload. `_reload` now reinstalls the
+  style with the selectors it was built from; a failed reinstall is a failing `gpu-layer-hide` health row, never a
+  silent no-op. No threshold or verdict rule changed.
+- A transition retry no longer copies the whole prior attempt. `video-transition-compare.sh` archived the previous
+  invocation by copying every file under `attempts/prior-*` (oumahi.art: ~2.3 GB per hover retry, ~2.9 GB for
+  splash, then the recorders stopped on their disk guard). The snapshot now copies verdict-bearing files whole
+  (result text, receipts, JSON, logs, recordings) and keeps at most 5 evenly spaced frames, first and last included,
+  per frame directory (8+ images). `attempt-retention.json` in each snapshot records mode, bytes copied, and for
+  every frame directory the retained names, dropped count, bytes and ranges, plus the size and sha256 of every
+  frame present at archive time. Live paths are untouched. `UI_CLONE_VMC_ATTEMPT_FRAME_SAMPLES=<n>|all` tunes it;
+  the free-space guard and reserve are unchanged and now price the bytes actually copied. Logic moved to
+  `scripts/verify/lib/attempt_archive.py`.
 - Shell recording wrappers recover from the same slow-load `open` timeout. `video-transition-compare.sh` (click,
   hover, video-motion, splash and refcal recordings), the hover presence probe and `ab_open_at_viewport` open
   through `ui_clone.fast.navigation_recovery open` (`scripts/lib/nav-recovery.sh`): a committed document

@@ -56,6 +56,7 @@ source "$VMC_SCRIPT_DIR/lib/result-excerpt.sh"
 ROI_HELPER="$VMC_SCRIPT_DIR/lib/video_compare_roi.py"
 CAPTURE_RETRY_HELPER="$VMC_SCRIPT_DIR/lib/selector_capture_retry.py"
 HOVER_ACTION_RECEIPT_HELPER="$VMC_SCRIPT_DIR/lib/hover_action_receipt.py"
+ATTEMPT_ARCHIVE_HELPER="$VMC_SCRIPT_DIR/lib/attempt_archive.py"
 LOCK_HELPER="$VMC_SCRIPT_DIR/../lib/exclusive-lock.sh"
 if [ ! -f "$LOCK_HELPER" ]; then
   echo "video-transition-compare: exclusive lock helper missing: $LOCK_HELPER" >&2
@@ -171,59 +172,11 @@ TRANSITION_LOCK_HELD=1
 # write. A copy keeps the current paths available to chunk resumes and seeded
 # recording comparisons; historical bytes must not share writable hard links.
 # Snapshots include interrupted invocations and are evidence, not verdicts.
+# Verdict-bearing files are copied whole; frame directories keep a bounded
+# sample, recorded with per-frame digests in attempt-retention.json
+# (UI_CLONE_VMC_ATTEMPT_FRAME_SAMPLES=all copies every frame).
 archive_previous_transition_attempt() {
-  python3 - "$OUT_DIR" <<'PY'
-import shutil
-import json
-import os
-import sys
-import tempfile
-from pathlib import Path
-
-root = Path(sys.argv[1])
-invocation = os.environ["UI_CLONE_VMC_INVOCATION_ID"]
-resource_path = root / "resource-status.json"
-if resource_path.exists():
-    # Rename rather than overwrite prior evidence, even when no copy fits.
-    resource_path.rename(root / f"resource-status-prior-{invocation}.json")
-entries = [
-    entry for entry in root.iterdir()
-    if entry.name not in {"attempts", ".transition-compare.lock", ".compare.lock"}
-]
-if entries:
-    estimated_bytes = sum(
-        path.stat().st_size
-        for entry in entries
-        for path in ([entry] if entry.is_file() else entry.rglob("*"))
-        if path.is_file() and not path.is_symlink()
-    )
-    free_bytes = shutil.disk_usage(root).free
-    reserve_bytes = max(256 * 1024 * 1024, estimated_bytes // 2)
-    if free_bytes < estimated_bytes + reserve_bytes:
-        resource_path.write_text(json.dumps({
-            "schemaVersion": 1, "status": "INCOMPLETE_RESOURCE_BLOCKED",
-            "invocationId": invocation, "phase": "archive",
-            "availableBytes": free_bytes,
-            "requiredFreeBytes": estimated_bytes + reserve_bytes,
-            "reserveBytes": reserve_bytes,
-            "projectedAdditionalBytes": estimated_bytes,
-            "recordingStarted": False,
-        }, indent=2) + "\n")
-        raise SystemExit(
-            f"INCOMPLETE: insufficient free disk to retain prior transition evidence "
-            f"(need {estimated_bytes + reserve_bytes} bytes, free {free_bytes} bytes)"
-        )
-    history = root / "attempts"
-    history.mkdir(exist_ok=True)
-    snapshot = Path(tempfile.mkdtemp(prefix="prior-", dir=history))
-    for entry in entries:
-        target = snapshot / entry.name
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.copytree(entry, target, symlinks=True)
-        else:
-            shutil.copy2(entry, target, follow_symlinks=False)
-    print(f"Previous invocation evidence: {snapshot}")
-PY
+  python3 "$ATTEMPT_ARCHIVE_HELPER" "$OUT_DIR"
 }
 archive_previous_transition_attempt || exit 2
 rm -f "$UI_CLONE_NAV_EVENTS"
