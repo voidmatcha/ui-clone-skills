@@ -1,6 +1,6 @@
 # Click-Toggle / Click-Cycle Capture — Step 2C-click
 
-Sub-doc of [capture-transitions.md](../capture-transitions.md). Read for `click-toggle` / `click-cycle` regions and the `regions.json` schema.
+Sub-doc of [capture-transitions.md](capture-transitions.md). Read for `click-toggle` / `click-cycle` regions and the `regions.json` schema.
 
 For each region with `triggerType: "click-toggle"` or `"click-cycle"`.
 

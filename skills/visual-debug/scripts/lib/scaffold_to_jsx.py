@@ -816,8 +816,29 @@ VOID_TAGS = {
     "track",
     "wbr",
 }
-# Tags that don't render content — skip in JSX entirely.
+# Never emit these captured tags or their payloads; proven hidden siblings may
+# receive empty inert structural slots instead.
 SKIP_TAGS = {"script", "style", "link", "meta", "noscript", "template"}
+
+
+def _nonvisual_structural_slot(node):
+    """Replace a proven nonvisual skipped sibling with an empty inert element.
+
+    Removing script/style nodes changes child-index selectors even though they
+    never paint. A template preserves that element position without executing
+    or copying original source. Type-specific selectors are not reconstructed.
+    Unknown display evidence keeps the existing skip behavior.
+    """
+    if not isinstance(node, dict):
+        return False
+    tag = str(node.get("tag") or "").strip().lower()
+    if tag not in SKIP_TAGS:
+        return False
+    proof = node.get("structuralSlot")
+    if isinstance(proof, dict) and tag == "template":
+        return proof.get("sourceTag") in SKIP_TAGS and proof.get("display") == "none"
+    display = node.get("display") or (node.get("styles") or {}).get("display")
+    return isinstance(display, str) and display.strip().lower() == "none"
 
 
 # Some captured DOMs contain parser or framework artifacts such as <a3> for
@@ -966,6 +987,7 @@ _NODE_STRUCTURAL_KEYS = {
     "after_hover_styles",
     "hover_styles",
     "textSeq",
+    "textSeqExact",
     "inlineProps",
     "authoredMediaStyles",
     "authoredMediaPriorities",
@@ -1070,6 +1092,36 @@ def _frag_jsx(f):
     lead = "{' '}" if f[:1].isspace() else ""
     trail = "{' '}" if f[-1:].isspace() else ""
     return f"{lead}{_text_jsx(core)}{trail}"
+
+
+def _exact_text_seq(node, children):
+    """Use raw boundaries only while the complete captured run still matches."""
+    evidence = node.get("textSeqExact")
+    if not isinstance(evidence, dict) or evidence.get("text") != (node.get("text") or ""):
+        return None
+    parts = evidence.get("parts")
+    if not isinstance(parts, list) or not 1 <= len(parts) <= 256:
+        return None
+    if any(type(p) not in (str, int) or (isinstance(p, str) and not p) for p in parts):
+        return None
+    indices = [p for p in parts if type(p) is int]
+    strings = [p for p in parts if isinstance(p, str)]
+    if indices != list(range(len(children))) or not strings or sum(map(len, strings)) > 8192:
+        return None
+    normalized = re.sub(r"\s+", " ", "".join(strings)).strip()[:2000]
+    if normalized != evidence["text"]:
+        return None
+    descriptors = [
+        {"tag": child.get("tag"), "class": child.get("class") or "", "text": child.get("text") or ""}
+        for child in children if isinstance(child, dict)
+    ]
+    if (
+        len(descriptors) != len(children)
+        or evidence.get("children") != descriptors
+        or any(child["tag"] in ("br", "script", "style", "noscript", "template") for child in descriptors)
+    ):
+        return None
+    return parts
 
 
 # Subset of SVG attrs that need kebab→camelCase remap for JSX. Tags
@@ -1435,6 +1487,7 @@ def _breakpoint_media_css(bp_rules):
 # every viewport. Capture-proven author-inline values remain guarded.
 _FORENSIC_STRATEGY = ""
 _REF_CSS_TEXT = ""
+_REF_CSS_COMPLETE = False
 _FORENSIC_BOXMODEL_PROPS = (
     "width",
     "height",
@@ -1462,17 +1515,29 @@ _MARGIN_PROPS = frozenset(("margin", *(f"margin-{side}" for side in _PADDING_SID
 
 
 def _load_ref_css():
-    global _REF_CSS_TEXT
+    global _REF_CSS_TEXT, _REF_CSS_COMPLETE
+    _REF_CSS_COMPLETE = False
     css_dir = Path(sys.argv[1]).parent / "css"
     if not css_dir.is_dir():
         return
     parts = []
+    readable = True
     for f in sorted(css_dir.glob("*.css")):
         try:
             parts.append(f.read_text(encoding="utf-8", errors="ignore"))
         except OSError:
+            readable = False
             continue
     _REF_CSS_TEXT = "\n".join(parts)
+    try:
+        head = json.loads((css_dir.parent / "head.json").read_text(encoding="utf-8"))
+        _REF_CSS_COMPLETE = bool(parts) and readable and head.get("cssCoverage", {}).get("complete") is True
+        # A retained coverage receipt cannot stand in for a missing local sheet.
+        if any(not (css_dir.parent / source["path"]).is_file()
+               for source in head.get("cssSources", []) if source.get("path")):
+            _REF_CSS_COMPLETE = False
+    except (OSError, ValueError, AttributeError, TypeError):
+        _REF_CSS_COMPLETE = False
 
 
 def _ref_css_sets_root_prop(prop):
@@ -1666,6 +1731,13 @@ _ABSOLUTE_INSET_COMPLEMENTS = {
     "right": "left",
 }
 _ABSOLUTE_INSET_RULES: list[tuple[str, tuple[str, ...]]] = []
+_FIXED_PERCENT_TRANSLATION_RULES: list[str] = []
+_FIXED_RESPONSIVE_TRANSFORM_RULES: set[str] = set()
+_POSITIONED_AUTO_WIDTH_RULES: list[tuple[str, str]] = []
+_IMPLICIT_WIDTH_RISK_SELECTORS: list[str] = []
+_CSS_FLEX_DISPLAY_RULES: list[tuple[str, str]] = []
+_AUTO_WIDTH_FLEX_DIRECTION_RISKS: list[str] = []
+_AUTO_WIDTH_FLEX_BASIS_RISKS: list[str] = []
 
 _STATEFUL_RELEASE_PROPS = frozenset(
     (
@@ -2305,32 +2377,58 @@ def _build_unbake_index():
     if not _REF_CSS_TEXT:
         return
     _ABSOLUTE_INSET_RULES.clear()
+    _FIXED_PERCENT_TRANSLATION_RULES.clear()
+    _FIXED_RESPONSIVE_TRANSFORM_RULES.clear()
+    _POSITIONED_AUTO_WIDTH_RULES.clear()
+    _IMPLICIT_WIDTH_RISK_SELECTORS.clear()
+    _CSS_FLEX_DISPLAY_RULES.clear()
+    _AUTO_WIDTH_FLEX_DIRECTION_RISKS.clear()
+    _AUTO_WIDTH_FLEX_BASIS_RISKS.clear()
     capture_w = _unbake_capture_width()
     css = re.sub(r"/\*.*?\*/", "", _REF_CSS_TEXT, flags=re.S)
     display_values: dict[tuple[str, tuple[str, ...]], dict[str, set[str]]] = {}
+    transform_contexts: dict[str, set[str]] = {}
     for header, body, media in _iter_css_rules(css):
         display_value = None
         responsive_layout_props = set()
+        declarations = {}
         for decl in body.split(";"):
             if ":" not in decl:
                 continue
             prop, value = decl.split(":", 1)
             prop = prop.strip().lower()
+            declarations[prop] = re.sub(r"\s*!important\s*$", "", value.strip(), flags=re.I).lower()
             if prop == "display":
                 display_value = re.sub(r"\s*!important\s*$", "", value.strip(), flags=re.I).lower()
             elif prop in _RESPONSIVE_LAYOUT_PROPS:
                 responsive_layout_props.add(prop)
+        # Absence is evidence only after considering every media/state rule.
+        if {"width", "inline-size", "all"}.intersection(declarations):
+            _IMPLICIT_WIDTH_RISK_SELECTORS.extend(header.split(","))
+        if ("flex-direction" in declarations and declarations["flex-direction"] not in {"row", "row-reverse"}) or (
+            "flex-flow" in declarations and (declarations["flex-flow"].split() or [""])[0] not in {"row", "row-reverse"}
+        ):
+            _AUTO_WIDTH_FLEX_DIRECTION_RISKS.extend(header.split(","))
+        if ("flex-basis" in declarations and declarations["flex-basis"] != "auto") or (
+            "flex" in declarations and declarations["flex"] not in {"auto", "none"}
+            and not declarations["flex"].endswith(" auto")
+        ):
+            _AUTO_WIDTH_FLEX_BASIS_RISKS.extend(header.split(","))
         width_media = (
             bool(media)
             and all(evaluable for evaluable, _cond in media)
-            and any(
-                re.search(r"\b(?:min-|max-)?width\s*:", cond, flags=re.I)
-                for _evaluable, cond in media
+            and (
+                any(re.search(r"\b(?:min-|max-)?width\s*:", cond, flags=re.I) for _evaluable, cond in media)
+                or all(_width_range_applies(cond.strip().lower(), capture_w) is not None
+                       for _evaluable, cond in media)
             )
             and not any(
                 re.search(r"\b(?:print|speech)\b", cond, flags=re.I) for _evaluable, cond in media
             )
         )
+        if "transform" in declarations and (not media or width_media):
+            for selector in header.split(","):
+                transform_contexts.setdefault(selector.strip(), set()).add("media" if media else "base")
         if display_value and (not media or width_media):
             context = "media" if media else "base"
             for sel_part in header.split(","):
@@ -2358,8 +2456,26 @@ def _build_unbake_index():
         layout_context_applies = not media or (
             width_media and _media_context_applies(media, capture_w)
         )
+        if layout_context_applies and display_value in {"flex", "inline-flex"}:
+            _CSS_FLEX_DISPLAY_RULES.extend((selector, display_value) for selector in header.split(","))
         absolute_inset_context_applies = layout_context_applies
         if absolute_inset_context_applies:
+            horizontal = {side: declarations.get(side, "auto") for side in ("left", "right")}
+            if "inset" in declarations and not {"left", "right"}.intersection(declarations):
+                parts = _split_css_value_components(declarations["inset"])
+                if 1 <= len(parts) <= 4:
+                    horizontal = {"left": parts[3] if len(parts) == 4 else parts[min(1, len(parts) - 1)],
+                                  "right": parts[min(1, len(parts) - 1)]}
+            nonauto_sides = {side for side, value in horizontal.items()
+                             if value not in {"auto", "initial", "unset", "inherit", "revert", "revert-layer"}}
+            if declarations.get("position") == "absolute" and nonauto_sides == {"left", "right"}:
+                _POSITIONED_AUTO_WIDTH_RULES.extend((selector, "absolute") for selector in header.split(","))
+            if declarations.get("position") == "fixed" and re.fullmatch(
+                r"translate(?:x|y)?\(\s*-?(?:\d*\.)?\d+%\s*\)", declarations.get("transform", "")
+            ):
+                _FIXED_PERCENT_TRANSLATION_RULES.extend(header.split(","))
+                if nonauto_sides:
+                    _POSITIONED_AUTO_WIDTH_RULES.extend((selector, "fixed") for selector in header.split(","))
             absolute_insets = _declared_absolute_insets(body)
             if absolute_insets:
                 absolute_inset_tuple = tuple(sorted(absolute_insets))
@@ -2500,8 +2616,13 @@ def _build_unbake_index():
         if releasable:
             _IO_CLASS_REVEAL_RELEASE.setdefault(subject, []).append((ancestors, releasable))
     for subject, contexts in display_values.items():
-        if contexts["base"] and contexts["media"] and contexts["base"] != contexts["media"]:
+        if contexts["media"] and (_REF_CSS_COMPLETE or (
+            contexts["base"] and contexts["base"] != contexts["media"]
+        )):
             _RESPONSIVE_DISPLAY_SUBJECTS.add(subject)
+    _FIXED_RESPONSIVE_TRANSFORM_RULES.update(
+        selector for selector, contexts in transform_contexts.items() if contexts == {"base", "media"}
+    )
 
 
 def _unbake_active():
@@ -2565,6 +2686,158 @@ def _emitted_class_tokens(raw_class):
     return frozenset(t for t in str(cls or "").split() if t)
 
 
+def _width_selector_may_target(node, selector):
+    """Conservative veto, not selector credit: unsupported subjects may match."""
+    if re.search(r"::?(?:before|after)\s*$", selector, flags=re.I):
+        return False
+    original_parts = selector.strip().split()
+    plain_descendant = len(original_parts) > 1 and all(
+        re.fullmatch(r"(?:\.[\w-]+)+", part) for part in original_parts[:-1]
+    )
+    # Discard pseudo-function/attribute arguments before finding the subject;
+    # whitespace inside :has(...) must not become a false subject class.
+    selector = re.sub(r"\[[^\]]*\]", "", selector)
+    while re.search(r"\([^()]*\)", selector):
+        selector = re.sub(r"\([^()]*\)", "", selector)
+    if "(" in selector or "\\" in selector:
+        return True
+    # A rule for buttons under an absent, simple class ancestor cannot own
+    # this button's width. Reuse captured ancestry only for plain descendant
+    # compounds; sibling/attribute/pseudo predicates remain conservative.
+    parts = selector.strip().split()
+    if len(parts) > 1 and plain_descendant:
+        ancestors = []
+        for part in parts[:-1]:
+            if not re.fullmatch(r"(?:\.[\w-]+)+", part):
+                break
+            ancestors.append(frozenset(re.findall(r"\.([\w-]+)", part)))
+        else:
+            chain = _NODE_ANCESTOR_CLASS_CHAIN.get(id(node))
+            if chain is not None and not _ancestor_chain_matches(ancestors, chain):
+                return False
+    subject = re.split(r"\s+|[>+~]", selector.strip())[-1]
+    prefix = subject.split(":", 1)[0]
+    if not prefix or not re.fullmatch(r"(?:[a-zA-Z][\w-]*)?(?:[.#][\w-]+)*", prefix):
+        return True
+    tag = re.match(r"^[a-zA-Z][\w-]*", prefix)
+    if tag and tag.group().lower() != str(node.get("tag", "")).lower():
+        return False
+    if any(value != node.get("id") for value in re.findall(r"#([\w-]+)", prefix)):
+        return False
+    return set(re.findall(r"\.([\w-]+)", prefix)).issubset(str(node.get("class", "")).split())
+
+
+def _implicit_width_has_css_proof(node, styles):
+    if not _unbake_active() or not _REF_CSS_COMPLETE:
+        return False
+    if {"width", "inline-size", "all"}.intersection(node.get("inlineProps") or []) or node.get("width"):
+        return False
+    width = _px_or_none(styles.get("width"))
+    return width is not None and width > 0 and not any(
+        _width_selector_may_target(node, selector) for selector in _IMPLICIT_WIDTH_RISK_SELECTORS
+    )
+
+
+def _release_implicit_positioned_width(node, styles):
+    """Let authored opposing insets or a fixed percentage anchor size auto boxes.
+
+    Runs before P5, including on retained App ancestors, so a derived width
+    cannot become a synthesized width:100%/max-width pair on a shrink-to-fit dock.
+    """
+    if not _implicit_width_has_css_proof(node, styles):
+        return styles
+    if styles.get("display") != "block" or node.get("tag") not in {"div", "main", "section", "article", "aside", "nav", "header", "footer"}:
+        return styles
+    if not any(position == styles.get("position") and _absolute_inset_selector_matches(node, selector)
+               for selector, position in _POSITIONED_AUTO_WIDTH_RULES):
+        return styles
+    out = dict(styles)
+    out.pop("width", None)
+    _UNBAKE_STATS[0] += 1
+    _UNBAKE_STATS[1].add(("complete CSS implicit positioned width", "width"))
+    return out
+
+
+def _release_implicit_block_width(node, styles):
+    """Restore auto width only for proven ordinary, full-width block wrappers.
+
+    Complete mirrored CSS plus no possible width declaration establishes the
+    initial auto value. Equal parent geometry only narrows this rule; it does
+    not by itself prove auto sizing. Flex/grid items and shrink-to-fit boxes
+    retain their captured dimensions.
+    """
+    if not node.get("children") or not _implicit_width_has_css_proof(node, styles):
+        return styles
+    if node.get("tag") not in {"div", "main", "section", "article", "aside", "nav", "header", "footer"}:
+        return styles
+    parent = _NODE_PARENT.get(id(node))
+    parent_styles = (parent or {}).get("styles") or {}
+    block_display = styles.get("display") in {"block", "flow-root"} or (
+        styles.get("display") == "flex" and _css_flex_display_matches(node, {"flex"})
+    )
+    if not block_display or parent_styles.get("display") not in {"block", "flow-root"}:
+        return styles
+    if styles.get("position", "static") not in {"static", "relative"}:
+        return styles
+    if styles.get("float", "none") != "none" or styles.get("writing-mode", "horizontal-tb") != "horizontal-tb":
+        return styles
+    width = _px_or_none(styles.get("width"))
+    if width is None or width <= 0 or width != _px_or_none(parent_styles.get("width")):
+        return styles
+    out = dict(styles)
+    out.pop("width", None)
+    _UNBAKE_STATS[0] += 1
+    _UNBAKE_STATS[1].add(("complete CSS implicit block width", "width"))
+    return out
+
+
+def _css_flex_display_matches(node, values):
+    return any(value in values and _absolute_inset_selector_matches(node, selector)
+               for selector, value in _CSS_FLEX_DISPLAY_RULES)
+
+
+def _release_implicit_flex_item_width(node, styles):
+    """Restore content width for CSS-confirmed row flex items with auto basis.
+
+    Computed flex alone cannot establish author intent: inline-flex is
+    blockified for a flex item. Require matching authored display rules for
+    both boxes, and veto column/non-auto-basis rules at every breakpoint.
+    """
+    if not _implicit_width_has_css_proof(node, styles):
+        return styles
+    if styles.get("display") != "flex" or node.get("tag") not in {"div", "a", "button", "span", "li"}:
+        return styles
+    if styles.get("position", "static") not in {"static", "relative"}:
+        return styles
+    if styles.get("writing-mode", "horizontal-tb") != "horizontal-tb":
+        return styles
+    if {"flex", "flex-basis"}.intersection(node.get("inlineProps") or []):
+        return styles
+    basis = styles.get("flex-basis")
+    if basis is None:
+        flex_parts = str(styles.get("flex", "")).split()
+        basis = flex_parts[-1] if len(flex_parts) == 3 else None
+    if basis != "auto":
+        return styles
+    parent = _NODE_PARENT.get(id(node))
+    parent_styles = (parent or {}).get("styles") or {}
+    if parent_styles.get("display") not in {"flex", "inline-flex"}:
+        return styles
+    if parent_styles.get("flex-direction", "row") not in {"row", "row-reverse"}:
+        return styles
+    if not _css_flex_display_matches(node, {"flex", "inline-flex"}) or not _css_flex_display_matches(parent, {"flex", "inline-flex"}):
+        return styles
+    if any(_width_selector_may_target(parent, selector) for selector in _AUTO_WIDTH_FLEX_DIRECTION_RISKS):
+        return styles
+    if any(_width_selector_may_target(node, selector) for selector in _AUTO_WIDTH_FLEX_BASIS_RISKS):
+        return styles
+    out = dict(styles)
+    out.pop("width", None)
+    _UNBAKE_STATS[0] += 1
+    _UNBAKE_STATS[1].add(("complete CSS implicit flex item width", "width"))
+    return out
+
+
 def _unbake_ref_covered(
     node,
     styles,
@@ -2590,7 +2863,9 @@ def _unbake_ref_covered(
     )
     inline_guard = set(node.get("inlineProps") or [])
     token_set = set(toks)
-    out = _unbake_mirrored_line_height(node, styles)
+    out = _release_implicit_positioned_width(node, _unbake_mirrored_line_height(node, styles))
+    out = _release_implicit_block_width(node, out)
+    out = _release_implicit_flex_item_width(node, out)
     responsive_display_subject = _responsive_display_subject(node)
     if responsive_display_subject is not None:
         if "display" in out:
@@ -2943,7 +3218,7 @@ def _forensic_prop_is_inline_guarded(prop, inline_guard):
 def _responsive_display_subject(node):
     if not _unbake_active():
         return None
-    if "display" in set(node.get("inlineProps") or []):
+    if {"display", "all"}.intersection(node.get("inlineProps") or []):
         return None
     tag = str(node.get("tag") or "").lower()
     tokens = set(str(node.get("class") or "").split())
@@ -4166,12 +4441,25 @@ def _ref_css_owned_absolute_insets(node: dict[str, object]):
 
 
 def _release_css_owned_absolute_insets(node: dict[str, object], styles):
-    if not styles or (styles.get("position") or "").strip().lower() != "absolute":
+    if not styles:
+        return styles
+    position = (styles.get("position") or "").strip().lower()
+    if position not in {"absolute", "fixed"}:
+        return styles
+    if position == "fixed" and (not _unbake_active() or not _REF_CSS_COMPLETE):
         return styles
     owned = _ref_css_owned_absolute_insets(node)
     if not owned:
         return styles
     inline_guard = set(node.get("inlineProps") or [])
+    if position == "fixed":
+        if "all" in inline_guard:
+            return styles
+        for shorthand, sides in (("inset", _ABSOLUTE_INSET_PROPS),
+                                 ("inset-inline", ("left", "right")),
+                                 ("inset-block", ("top", "bottom"))):
+            if shorthand in inline_guard:
+                inline_guard.update(sides)
     release = set()
     for prop in owned:
         if prop not in inline_guard:
@@ -4184,6 +4472,11 @@ def _release_css_owned_absolute_insets(node: dict[str, object], styles):
     out = dict(styles)
     for prop in release:
         out.pop(prop, None)
+    if position == "fixed" and "transform" not in inline_guard and any(
+        _absolute_inset_selector_matches(node, selector)
+        for selector in (*_FIXED_PERCENT_TRANSLATION_RULES, *_FIXED_RESPONSIVE_TRANSFORM_RULES)
+    ):
+        out.pop("transform", None)
     return out
 
 
@@ -4842,7 +5135,11 @@ def render(
             # A fixed width >= a phone viewport is a layout container's desktop
             # capture width — make it reflow. Smaller fixed widths (buttons/
             # icons/pills) stay put.
-            if _wpx >= REFLOW_CHILD_MIN_PX:
+            source_inline_layout_width = (
+                (styles.get("position") in {"absolute", "fixed"} or styles.get("display") in {"flex", "inline-flex"})
+                and {"width", "inline-size", "all"}.intersection(node.get("inlineProps") or [])
+            )
+            if _wpx >= REFLOW_CHILD_MIN_PX and not source_inline_layout_width:
                 styles = {k: v for k, v in styles.items() if k != "width"}
                 styles["max-width"] = _w
                 styles["width"] = "100%"
@@ -5464,10 +5761,12 @@ def render(
         # extract-dom); captures that predate it fall back to textFull
         # alignment. Any doubt -> seq stays None -> legacy hoist (never
         # silent text loss).
-        seq = None
+        exact_seq = _exact_text_seq(node, children)
+        seq = exact_seq
         raw_seq = node.get("textSeq")
         if (
-            text
+            seq is None
+            and text
             and isinstance(raw_seq, list)
             and raw_seq
             and all(
@@ -5482,6 +5781,17 @@ def render(
         rendered_children = []
         rendered_by_idx = {}
         for ci, c in enumerate(children):
+            if _nonvisual_structural_slot(c):
+                # Keep the original child index for exact textSeq as well as
+                # CSS child-position selectors. No captured attributes survive.
+                r = (
+                    f"{'  ' * (indent + 1)}"
+                    '<template data-ui-clone-structural-slot="" '
+                    'style={{ display: "none" }}></template>'
+                )
+                rendered_children.append(r)
+                rendered_by_idx[ci] = r
+                continue
             # Swiper: drop loop-clone slides captured off the live instance. A
             # fresh Swiper regenerates its own clones under loop; keeping the
             # baked ones would double the track (and even under loop:false they
@@ -5541,7 +5851,11 @@ def render(
                         rendered_chunks.append(r)
                         emitted.add(it)
                 else:
-                    rendered_chunks.append(f"{'  ' * (indent + 1)}{_frag_jsx(it)}")
+                    fragment = (
+                        "{" + json.dumps(it, ensure_ascii=True) + "}"
+                        if exact_seq is not None else _frag_jsx(it)
+                    )
+                    rendered_chunks.append(f"{'  ' * (indent + 1)}{fragment}")
             # Defensive: a rendered child the seq somehow missed still emits
             # (dropping a child is worse than imperfect ordering). This only
             # fires on corrupt artifacts — surface it (never-silent norm).
@@ -7602,6 +7916,9 @@ def _wrapper_ancestor_meta(anc):
         # Static page wrappers can own scrolling, CSS inheritance, semantics or
         # descendant selectors without a backdrop or a child-combinator rule.
         style = _unbake_ref_covered(anc, dict(anc.get("styles") or {}))
+        # Retained App ancestors bypass render(), but own the same captured
+        # positioned geometry (for example a fixed responsive award ribbon).
+        style = _release_css_owned_absolute_insets(anc, style)
         if _forensic_classname_only():
             style = _forensic_strip_boxmodel(anc, style)
         elif not any(style.get(prop) in {"auto", "scroll"} for prop in ("overflow", "overflow-y", "overflow-x")):

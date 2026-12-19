@@ -48,7 +48,11 @@ _SAMPLE_SCORE: dict[str, Any] = {
         "768": {"mean_diff_fraction": 0.03, "worst_slice_diff_fraction": 0.06},
         "390": {"mean_diff_fraction": 0.04, "worst_slice_diff_fraction": 0.07},
     },
-    "motion_ssim": {"mean_ssim": 0.95, "min_ssim": 0.90},
+    "motion_ssim": {
+        "mean_ssim": 0.95, "min_ssim": 0.90, "status": "complete", "comparable": True,
+        "matched_frame_count": 2, "ref_frame_count": 2, "impl_frame_count": 2,
+        "missing_frame_count": 0, "extra_frame_count": 0, "coverage": 1.0,
+    },
     "source_purity": {
         "source_purity": 0.8,
         "css_rule_overlap": {"overlap_fraction": 0.8},
@@ -350,3 +354,51 @@ def test_cli_main_end_to_end(tmp_path: Path) -> None:
     assert exit_code == 0
     assert out_csv.is_file()
     assert out_md.is_file()
+
+
+@pytest.mark.parametrize("mutation", ["truncated", "legacy", "forged", "invalid", "coverage"])
+def test_aggregate_excludes_unproven_motion_scores(tmp_path: Path, mutation: str) -> None:
+    score = json.loads(json.dumps(_SAMPLE_SCORE))
+    motion = score["motion_ssim"]
+    if mutation == "truncated":
+        motion.update(status="incomplete", comparable=False, impl_frame_count=1,
+                      matched_frame_count=1, missing_frame_count=1, coverage=0.5)
+    elif mutation == "legacy":
+        score["motion_ssim"] = {"mean_ssim": 1.0, "min_ssim": 1.0}
+    elif mutation == "invalid":
+        motion["invalid_pair_count"] = 1
+    elif mutation == "coverage":
+        motion["coverage"] = 0.5
+    else:
+        motion["impl_frame_count"] = 1
+    run = _write_run(tmp_path / "run", scorer_result=score)
+    row = aggregator.load_run(run)
+    assert row is not None
+    assert row["completion"] == "DONE"
+    assert row["ssim_mean"] is None
+    assert row["motion_status"] == "incomplete"
+    summary = aggregator.summarize([row])[0]
+    assert summary["motion_complete_runs"] == 0
+    assert summary["motion_incomplete_runs"] == 1
+    assert summary["ssim_mean"] is None
+    aggregator.write_csv([row], tmp_path / "out.csv")
+    aggregator.write_markdown([summary], tmp_path / "out.md")
+    assert "motion_reference_frames" in (tmp_path / "out.csv").read_text()
+    assert "0/1/0" in (tmp_path / "out.md").read_text()
+
+
+def test_aggregate_preserves_cost_and_missing_measurement_denominators(tmp_path: Path) -> None:
+    run = _write_run(tmp_path / "run", scorer_result=_SAMPLE_SCORE)
+    path = run / "run-log.json"
+    log = json.loads(path.read_text())
+    log["cost_usd"] = 0.25
+    path.write_text(json.dumps(log))
+    row = aggregator.load_run(run)
+    missing = aggregator.load_run(_write_run(tmp_path / "missing", scorer_result=None))
+    assert row is not None and missing is not None
+    summary = aggregator.summarize([row, missing])[0]
+    assert summary["run_count"] == 2
+    assert summary["motion_complete_runs"] == 1
+    assert summary["motion_not_measured_runs"] == 1
+    assert summary["cost_usd_mean"] == 0.25
+    assert summary["cost_measured_runs"] == 1

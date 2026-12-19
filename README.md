@@ -1,7 +1,7 @@
 <h1 align="center">UI Clone Skills</h1>
 
 <p align="center">
-  <strong>Clone how a website moves, not only how it looks.</strong>
+  <strong>Rebuild a live website in React + Tailwind and compare how it moves.</strong>
 </p>
 
 <p align="center">
@@ -17,168 +17,154 @@
   <strong>🇺🇸 English</strong> | <a href="README.ko.md">🇰🇷 한국어</a> | <a href="README.ja.md">🇯🇵 日本語</a> | <a href="README.zh-cn.md">🇨🇳 简体中文</a>
 </p>
 
-`ui-clone-skills` turns a live website into an evidence-backed React + Tailwind implementation. It captures the rendered page, downloads the real CSS and assets, reads responsive and computed styles, recovers animation parameters from JavaScript bundles, and verifies the result across viewports and interaction states.
+**UI Clone Skills** (`ui-clone-skills`) gives Claude Code and Codex three Agent Skills for website cloning and visual regression testing. Start with a live URL. Capture the rendered page, rebuild it in React + Tailwind, or compare an existing implementation with the original.
 
-This is motion forensics for the animated web. It is built for pages where a screenshot-to-code model misses what matters: GSAP timelines, Framer Motion springs, Webflow IX2 interactions, Lenis smooth scrolling, Lottie playback, hover states, scroll reveals, sticky sections, and responsive transitions.
-
-| One live URL in | What the pipeline does | What comes out |
-| --- | --- | --- |
-| **Capture** | Records desktop, tablet, mobile, scroll, hover, click, and transition evidence | Reference frames, videos, DOM and section maps |
-| **Decode** | Extracts stylesheets, computed values, assets, fonts, bundles, and motion parameters | `transition-spec.json`, runtime evidence, measured layout data |
-| **Recreate** | Builds from observed structure and values instead of inventing a look | React/TSX, Tailwind, preserved CSS, local assets |
-| **Verify** | Compares reference and implementation with layout gates, absolute error (AE), structural similarity (SSIM), and motion checks | Reproducible pass/fail evidence and scoped fixes |
-
-## Try it
-
-Install the plugin, then give your coding agent a live URL, a target, and an output directory:
-
-```text
-Clone the full page at https://example.com into React + Tailwind.
-Preserve its responsive layout, scroll reveals, and hover motion. Output to ./out/.
-```
-
-Start with `ui-reverse-engineering`. It runs measured recon, routes each section to the DOM or GPU track, builds from the resulting specs, and verifies once at the end without throwing away usable evidence.
-
-## Why it is different
-
-Screenshot-to-code tools infer an implementation from pixels in one or more frames. `ui-clone-skills` can inspect the live source of truth behind those pixels, then test whether the recreated page behaves the same way.
-
-| Typical visual generator | `ui-clone-skills` |
-| --- | --- |
-| Approximates layout from screenshots | Downloads CSS and measures the rendered DOM |
-| Guesses easing, duration, and trigger timing | Extracts values from CSS and JavaScript bundles |
-| Recreates the visible desktop frame | Captures desktop, tablet, mobile, and scroll positions |
-| Treats motion as polish added later | Produces a shared motion specification before implementation |
-| Stops when the page builds or looks plausible | Requires fresh rendered, structural, asset, and motion evidence |
-
-The goal is not a plausible imitation. The goal is a clone whose visible assets, DOM structure, responsive behavior, and motion can be compared against the reference.
-
-## How it compares with open-source alternatives
-
-Open-source website recreation tools start from different evidence and stop at different outputs. Choose by the result you need:
-
-| Project | Best fit | Boundary compared with `ui-clone-skills` |
-| --- | --- | --- |
-| [Screenshot to Code](https://github.com/abi/screenshot-to-code) | Turn screenshots, mockups, Figma designs, or screen recordings into HTML, React, or Vue | Generates from visual input; `ui-clone-skills` starts from a live URL and inspects CSS, bundles, runtime state, and interaction evidence |
-| [AI Website Cloner Template](https://github.com/JCodesMore/ai-website-cloner-template) | Build a Next.js clone with computed-style research, interaction sweeps, real assets, and parallel builder agents | The closest overlap in this set; `ui-clone-skills` adds reusable capture, diagnosis, and audit workflows, bundle-derived motion specs, and deterministic final visual and motion checks |
-| [Open Lovable](https://github.com/firecrawl/open-lovable) | Use a chat application and Firecrawl to recreate a website as a React app | Focuses on the app-generation experience; `ui-clone-skills` focuses on forensic artifacts and measured parity across an agent pipeline |
-| [GoClone](https://github.com/goclone-dev/goclone) | Download HTML, CSS, JavaScript, images, and links as a browsable static mirror | Preserves site files for offline browsing; `ui-clone-skills` produces a React + Tailwind implementation and tests responsive and interactive behavior |
-
-Choose `ui-clone-skills` when animation parameters hidden in JavaScript bundles matter, when you need to audit an existing implementation, or when completion must be demonstrated by reproducible measurements instead of a build and visual spot check.
-
-<a id="what-it-recovers"></a>
-
-## What it recovers
-
-- **Real visual values:** typography, spacing, colors, borders, transforms, breakpoints, CSS custom properties, and original class names
-- **Responsive structure:** viewport-dependent layout, fluid `vw`/`rem` behavior, sticky positioning, grid placement, and mobile reflow
-- **Motion parameters:** GSAP and ScrollTrigger timelines, Framer Motion springs, anime.js timing, Webflow IX2 interactions, Lenis and Locomotive scroll settings, CSS keyframes, and Web Animations API state
-- **Interactive states:** scroll reveals and scrubs, hover and click transitions, preloaders, page transitions, sliders, tabs, menus, and timed sequences
-- **Media and scenes:** images, fonts, video, Lottie, Rive, Spline, canvas, and WebGL references with playback or interaction evidence where available
-- **Obfuscated output:** computed-style extraction when Tailwind, CSS Modules, CSS-in-JS, or minified bundles hide authored values
-
-The extraction engine writes shared artifacts, especially `transition-spec.json`, so implementation and verification use the same observed contract instead of independently guessing.
-
-## Verification that can fail
-
-A successful build, HTTP 200, matching page title, or convincing screenshot is not completion. The pipeline checks the rendered result with the evidence appropriate to the page:
-
-- Layout health and DOM/section structure
-- Text, font, visible asset, and responsive parity
-- Absolute error (AE), SSIM, and section-level visual comparison
-- Scroll-end, reveal-trigger, hover, click, and transition-state comparison
-- Paired motion comparisons for captured scroll, hover, click, and transition states
-- Runtime checks for used keyframes, scroll reveals, hover states, and live GPU surfaces
-
-Routine comparison uses deterministic scripts instead of asking a model to judge every screenshot. Image inspection is reserved for scoped diagnosis when metrics and computed styles cannot explain a mismatch.
+[Install](#install) · [Try the CLI](#try-it) · [Compare scroll animations](docs/motion.md) · [Measured results](#measured-results) · [FAQ](README_detail/faq.md)
 
 <a id="skills"></a>
 
-## Skills
-
-| You need to | Use | Owned result |
+| What do you want to do? | Start with | What you get |
 | --- | --- | --- |
-| Recreate a live site or resume a run | **`ui-reverse-engineering`** | An evidence-routed website-to-React pipeline through capture, extraction, generation, and verification |
-| Capture reference behavior | **`ui-capture`** | Screenshots and scroll, hover, click, transition, and optional implementation evidence |
-| Diagnose why a clone differs | **`visual-debug`** | AE/SSIM, computed-style, structure, and motion findings with concrete fixes |
+| Clone or analyze a live website | [`ui-reverse-engineering`](skills/ui-reverse-engineering/SKILL.md) | A React clone with QA results or the requested CSS, assets and animation timing |
+| Record a hero animation, hover or scroll reveal | [`ui-capture`](skills/ui-capture/SKILL.md) | Reference screenshots, video and interaction evidence for the requested states |
+| Find out why a clone looks or moves differently | [`visual-debug`](skills/visual-debug/SKILL.md) | Differences in pixels, layout, computed styles and motion, with steps to verify a fix |
 
-Use `ui-reverse-engineering` as the default entry point. Call `ui-capture` directly when you only need fresh reference evidence. Call `visual-debug` when reference and implementation artifacts already exist and the task is to explain a mismatch.
+<a id="why-it-is-different"></a>
 
-Claude Code and Codex expose the same three public skills. The host adapters share the same scripts, artifacts, and default recon/build/QA flow.
+## Why can two animations look different with the same duration?
 
-## When to use it
+In a [local test](docs/motion-pilot.md), two labels each move vertically by **80 px in 500 ms**. Halfway through, the reference has moved **25.23 px** and the candidate **40 px**. The **14.77 px** gap comes from different easing curves. Comparing only the first and last frames misses it.
 
-| Your source | Best fit |
-| --- | --- |
-| A **live URL** with real CSS, assets, responsive behavior, and motion | **`ui-clone-skills`** |
-| A **Figma file** | Builder.io, Anima, Plasmic, or another Figma implementation tool |
-| A **screenshot only** | A screenshot-to-code tool such as screenshot-to-code or v0 |
-| A **text description only** | A design generator such as v0, Lovable, or Bolt |
-| A live URL that only needs a **static mirror** | `wget --mirror` or HTTrack |
+[![Vertical displacement at 250 ms is 25.23 px for the reference and 40 px for the candidate. Both reach 80 px at 500 ms.](docs/motion-example.svg)](docs/motion-demo.html)
 
-Do not use it to invent a new design, bypass access controls, or publish a third party's protected design without permission. It works best when the page is reachable in a real browser and the goal is learning, prototyping, internal tooling, or rebuilding a site you are authorized to reproduce.
+[Download the interactive report](docs/motion-demo.html) and open it locally to inspect the 21 samples. [Reproduce the experiment](docs/motion-checks.md#reproduce-the-local-checks) with the bundled fixtures. This example measures one CSS transition.
 
-## Install
+<a id="measured-results"></a>
 
-Run the installer once. It registers the plugin for every supported host CLI found on your `PATH`:
+## What has been verified?
+
+The [14 December 2026 local pilot](docs/motion-pilot.md) records the inputs, browser versions, failures and reproduction steps for these controls.
+
+| Measurement | Healthy controls | Seeded changes detected |
+| --- | --- | --- |
+| One CSS scroll action | 3/3 matched | 4/4, easing, duration, distance and stopped motion |
+| Native interactions | 3/3 passed | 3/3, hover exit, scroll threshold and frozen playback |
+
+These synthetic controls test the measurement helpers. Whole-site clone accuracy and gains over earlier releases require separate, paired studies. Inspect the [recorded counts and input hashes](docs/motion-pilot.json) before reusing a result.
+
+<a id="install"></a>
+
+## Install for Claude Code or Codex
+
+Run the installer for the host CLIs on your `PATH`, then start a fresh session. No MCP server or WebMCP integration is required.
 
 ```bash
 tmp=$(mktemp) && curl -LsSf -o "$tmp" https://raw.githubusercontent.com/voidmatcha/ui-clone-skills/main/install.sh && bash "$tmp" && rm -f "$tmp"
 ```
 
-Use `--claude-only` or `--codex-only` to target one host. Claude Code receives the plugin and lifecycle hooks. Codex receives the three public skills; the default workflow needs no project-local hooks.
+For a local checkout, run `./install.sh` from the repository root. Use `--claude-only` or `--codex-only` to target one host.
 
-Restart Claude Code after installation or an update, then start a normal `claude` session. Adding `--plugin-dir` would load a second development copy. The installer checks delivered cache contents against the shipped source and reports stale same-version files instead of claiming the update succeeded.
+The [skills.sh installation](README_detail/install.md#skillmd-only-copy-no-hooks) copies the selected skills. Named-state capture and diagnosis of supplied measurements can use an available browser or the saved evidence. Full-site rebuilding, recon and CLI motion measurements also need the complete runtime from a checkout or plugin installation. See [runtime setup and checks](README_detail/install.md#motion-runtime-in-installed-plugins).
 
-See the [installation guide](./README_detail/install.md) for checkout installs, manual dependency setup, host-specific flags, and the skill-only path.
+**Example prompt** · Replace the URL with a page you have permission to reproduce.
+
+```text
+Use ui-reverse-engineering to rebuild https://example.com in React + Tailwind.
+Write the implementation to ./out/. Compare the first paint, hero animation,
+scroll reveals and hover states at 1440 px. Report unmeasured interactions.
+```
+
+<a id="try-it"></a>
+
+## Try the CLI from a checkout
+
+With Node 20+, npm, uv and Chrome installed, run `npm ci --ignore-scripts` in the repository. Use the checkout while npm publishing is paused. The [full toolchain](#requirements) is needed for page capture and QA.
+
+| Task | Command | First file to open |
+| --- | --- | --- |
+| Inspect a live website | `node bin/ui-clone inspect "$REFERENCE"` | `result.json` links to the page inventory |
+| Compare an element in motion | `node bin/ui-clone motion "$REFERENCE" --selector '.site-header' --against "$CANDIDATE"` | `motion.html` shows the curves, `motion.json` holds the observations |
+| Compare two rendered pages | `node bin/ui-clone compare "$REFERENCE" "$CANDIDATE"` | `result.json` links to the visual checks |
+| Prepare a page for the coding agent | `node bin/ui-clone clone "$REFERENCE"` | `result.json` describes the page handoff |
+
+Set `REFERENCE` and `CANDIDATE` to the two page URLs and choose a selector present on both. For a reproducible first run without your own website, use the local [motion benchmark](scripts/verify/motion-benchmark.py).
+
+```bash
+uv run python scripts/verify/motion-benchmark.py --out tmp/motion-controls
+```
+
+Open `tmp/motion-controls/benchmark.html`. Use a new output directory for each run. The benchmark includes intentional easing, duration and distance changes, plus a stationary target.
+
+**Does the CLI generate the entire website?** The `clone` command prepares evidence for the coding agent. Use the [agent workflow](#install) to write the implementation. A URL-only `compare` run provides a diagnostic report. [Read the CLI contract](docs/agent-cli.md) for source-bound verification.
+
+<a id="what-it-recovers"></a>
+<a id="how-the-pipeline-works"></a>
+
+## What can the agent recover from a live URL?
+
+- **Layout and assets.** Inspect the rendered DOM, CSS, typography, breakpoints, sticky elements, images, fonts and media references.
+- **Animation.** Look for CSS keyframes, Web Animations, GSAP and ScrollTrigger timelines, Framer Motion springs, Webflow IX2 triggers and Lenis scrolling. Record which parameters are measured and which remain unknown.
+- **Interactive surfaces.** Trace menus, preloaders and scroll-linked sections. Video, Lottie, Rive, canvas and WebGL can require separate playback or rendering checks.
+
+The agent uses `python -m ui_clone.fast recon` to choose a DOM or GPU approach for each section. It can reuse measured CSS and sanitized markup with rebuilt behavior. Document that choice separately from a component rebuild. A static mirror or the original JavaScript runtime cannot establish an independent implementation.
+
+<a id="verification-that-can-fail"></a>
+
+## Does SSIM 1 mean the clone is identical?
+
+**No.** A structural similarity score (SSIM) describes one image comparison under its recorded settings. Check absolute error (AE) for changed pixels, then inspect timing and response to input separately.
+
+| Question | Evidence to compare |
+| --- | --- |
+| Did the hero appear at the right time? | First paint, font readiness, loader exit and intermediate frames on repeated visits |
+| Does smooth scrolling feel the same? | Wheel delivery, the element that actually scrolls, position over time and response after reversing |
+| Does a menu behave the same way? | Open the menu on both pages, confirm the pointer reaches the control, then compare hover entry and exit |
+
+Run `python -m ui_clone.fast qa` against the implementation source and inspect `fast-qa.json`. Desktop scope checks 1440 px by default. Use `--scope responsive` for additional widths. Run the applicable motion and interaction checks and use `python -m ui_clone.fast completion` for the final verdict. Missing evidence can leave the result `INCOMPLETE` even when every settled screenshot passes.
+
+[Diagnose an animation mismatch](docs/compare-website-animations.md) · [Guard against regressions](docs/motion-repair.md#guard-a-repair-against-regressions) · [Final QA](skills/ui-reverse-engineering/references/final-qa.md)
+
+<a id="when-to-use-it"></a>
+<a id="how-it-compares-with-open-source-alternatives"></a>
+
+## Which website cloning tool should I use?
+
+Choose by the input you have and the output you need.
+
+| Starting point | Project to explore |
+| --- | --- |
+| Live URL and an implementation to rebuild or verify | [UI Clone Skills](#install) |
+| Screenshot, mockup or screen recording | [Screenshot to Code](https://github.com/abi/screenshot-to-code) |
+| A Next.js cloning template | [AI Website Cloner Template](https://github.com/JCodesMore/ai-website-cloner-template) |
+| Reusable design tokens | [designlang](https://github.com/Manavarya09/design-extract) |
+| A chat interface for generating a React app | [Open Lovable](https://github.com/firecrawl/open-lovable) |
+| An offline copy of website files | [GoClone](https://github.com/goclone-dev/goclone) |
+
+<a id="requirements"></a>
 
 ## Requirements
 
-**Tested on:** macOS 14+ (primary) and Ubuntu 22.04+ natively or through WSL2. Windows native is not supported.
+The supported development environments are macOS 14+ and Ubuntu 22.04+ (including WSL2). Native Windows is unsupported.
 
-| Dependency | Purpose |
+| Tool | Purpose |
 | --- | --- |
-| `agent-browser` | Browser capture, extraction, and interaction comparison |
-| ImageMagick | AE pixel comparison |
-| `dssim` | Structural visual similarity |
+| Node 20+, npm and Chrome | CLI and browser-based element recording |
+| `uv` and Python 3.11+ | Recon, QA and metrics |
+| `agent-browser` | Page capture and interactions |
+| ImageMagick and `dssim` | Pixel and structural comparisons |
 | `ffmpeg` | Video capture and frame extraction |
-| `uv` + Python 3.11+ | Recon, QA, hooks, and metrics |
 
-## How the pipeline works
-
-The default mode builds in one pass and verifies once at the end:
-
-1. **Recon** (`python -m ui_clone.fast recon`) preloads probes, waits out intro overlays, and records every surface (DOM, WebGL, WebGPU, canvas, video), the live GSAP, ScrollTrigger, Lenis, and Web Animations parameters, design tokens at 1440, 768, and 390 pixels, and a computed-style spec for each section.
-2. **Route** each surface to the track that can see it and write `ROUTING.md` and `TEARDOWN.md`; motion the probes cannot explain goes to bundle forensics.
-3. **Build** one component per section from its measured spec, preserving the site's own CSS when it ships scoped or authored stylesheets; GPU effects are captured and replayed as local modules.
-4. **Composite** the GPU modules into their mounts with the original stacking, pointer events, and pixel density.
-5. **Verify once** (`python -m ui_clone.fast qa`): section heights, then AE and SSIM per viewport slice at three primary widths (1440, 768, 390) plus three desktop bands (1024, 1280, 1600), with GPU regions masked. The primary widths also check GPU motion and palette and the motion comparisons that apply.
-6. **Fix at the source** — a wrong measurement or a builder that ignored its spec — and stop only when QA passes or a real blocker is reported.
-
-From a checkout, use `python -m ui_clone.fast recon` and
-`python -m ui_clone.fast qa`. npm publishing is paused, so prefer the in-checkout
-commands unless `ui-clone-cli` is npm-linked to this repository. See the
-[CLI contract](./docs/agent-cli.md) for arguments, artifacts, and reporting.
+<a id="scope"></a>
 
 ## Documentation
 
-The three routing skills stay compact and load focused sub-docs only when the active track needs them. Start with the task-level skill, then open only the linked recon, build, capture, or diagnosis document.
+- [Evaluate the three skills with Tessl](docs/skill-evaluations.md) · [Local tasks and scoring criteria](evals/)
+- [Installation and troubleshooting](README_detail/install.md) · [FAQ and framework support](README_detail/faq.md)
+- [CLI commands and output files](docs/agent-cli.md) · [Motion measurements](docs/motion.md) · [Local results and limits](docs/motion-pilot.md)
+- [Security model](README_detail/security.md) · [Responsible use](README_detail/responsible-use.md) · [Changelog](CHANGELOG.md)
 
-- [Installation and host setup](./README_detail/install.md)
-- [Reverse-engineering skill](./skills/ui-reverse-engineering/SKILL.md)
-- [Reference and transition capture](./skills/ui-capture/SKILL.md)
-- [Visual and motion debugging](./skills/visual-debug/SKILL.md)
-- [Agent-readable CLI contract](./docs/agent-cli.md)
-- [Security model](./README_detail/security.md)
-- [Responsible use](./README_detail/responsible-use.md)
-- [FAQ and framework support](./README_detail/faq.md)
-
-## Scope
-
-The generated result is production-oriented React + Tailwind code, not an automatic guarantee that a cloned third-party site is licensed or ready for public deployment. Dynamic or protected assets, authentication, anti-bot systems, randomized scenes, and inaccessible source bundles can limit extraction. The pipeline records these gaps rather than silently treating them as matched.
-
-All three skills include eval fixtures following the [Agent Skills](https://agentskills.io/) format. See [CHANGELOG.md](./CHANGELOG.md) for release history.
+Only use pages and assets you are authorized to reproduce. Access restrictions, unavailable fonts, randomized scenes and protected media can limit what you can verify. Review the code, evidence and rights before deployment.
 
 ## License
 
-Apache-2.0. See [LICENSE.txt](./LICENSE.txt).
+[Apache-2.0](LICENSE.txt)

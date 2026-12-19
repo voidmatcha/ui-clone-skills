@@ -382,10 +382,11 @@ def test_refcal_navigation_failure_falls_back_to_strict_comparison(tmp_path: Pat
         "set -euo pipefail\n"
         f"OUT_DIR={shlex.quote(str(tmp_path))}\n"
         f"CALLS={shlex.quote(str(calls))}\n"
-        "SESSION=test ORIG_URL=https://example.test SELF_CAL_ELIGIBLE=1\n"
+        "SESSION=test ORIG_URL=https://example.test SELF_CAL_ELIGIBLE=1 SELECTOR_SETUP_ENABLED=0\n"
         "BOLD='' YELLOW='' NC='' PRE_ACTION_WAIT=0 VIEW_W=1440 VIEW_H=900\n"
         "RECORD_FPS_ARGS=()\n"
         "preflight_capture_space() { return 0; }\n"
+        'ab_open_recover() { agent-browser --session "$1" open "$2"; }\n'
         'agent-browser() { echo "$*" >> "$CALLS"; '
         "if [[ \" $* \" == *' open '* ]]; then echo 'network unavailable'; return 1; fi; }\n"
         f"{block}\n"

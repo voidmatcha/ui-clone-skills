@@ -1,9 +1,19 @@
 # Agent-readable CLI
 
-The supported workflow has two primary commands: capture measured evidence
-(`recon`), then run one final QA (`qa`) after the implementation is assembled.
-The focused `gpu` preflight and `repair-plan` helpers do not introduce a
-resumable gate driver, goal card, or strict mode.
+## Pick the smallest useful measurement
+
+| Task | Checkout command | Evidence |
+| --- | --- | --- |
+| Inspect a live page | `node bin/ui-clone inspect URL [--widths 1440,768,390]` | Fresh decode recon. |
+| Diagnose an element | `node bin/ui-clone motion URL --selector CSS [--against URL]` | [Interactive motion report](motion.md), JSON and simple timing tokens when available. |
+| Compare two URLs | `node bin/ui-clone compare REF IMPL [--impl-root DIR] [--scope responsive]` | Desktop by default. Without source binding this writes an iteration report and leaves completion incomplete, even when the measured slices match. |
+| Prepare a build | `node bin/ui-clone clone URL [--section 0]` | Clone-intent recon and a handoff to `ui-reverse-engineering`. Select an exact measured selector, slug or zero-based index. An ambiguous or missing match stops the handoff. |
+
+Each shortcut takes `--out NEW_DIR` or allocates a fresh directory in
+`tmp/ui-clone/`. Inspect, compare and clone write `result.json` with artifact
+paths. Source-bound Fast QA still needs separate applicable checks and final
+completion. A handoff never generates code or certifies a section. For a complete
+build use `recon`, implement the measured sections, then run `qa` and `completion`.
 
 ## Run from a checkout
 
@@ -13,10 +23,36 @@ Use the in-checkout Python module while npm publishing is paused:
 python -m ui_clone.fast --help
 ```
 
-The wrapper exposes the same subcommands (`recon`, `gpu`, `qa`,
-`repair-plan`, `routes`, `completion`, `stamp`) as `node bin/ui-clone <subcommand> ...`. Do not use an unlinked
+The wrapper exposes the same subcommands (`inspect`, `motion`, `compare`, `clone`, `recon`, `gpu`, `qa`,
+`slice`, `repair-plan`, `repair-cycle`, `candidate-qa`, `routes`, `completion`, `stamp`) as `node bin/ui-clone <subcommand> ...`. Do not use an unlinked
 registry copy (`npx ui-clone-cli`) to validate checkout changes. Completion
 hooks recognize the module, `node bin/ui-clone`, and `npx ui-clone-cli` forms.
+
+Compare up to three independently measured proposals with a [frozen repair plan](motion.md#run-a-bounded-repair-cycle). The command preserves failed attempts and leaves source files untouched.
+
+### Nominate a candidate for fresh QA
+
+Start with a new component directory containing recon for the same URL.
+Keep each observation beside its own `build.json`, a map from relative file
+names to SHA-256 digests covering the authored source and `dist/index.html`
+with its local dependencies. Pin the protocol before testing any candidates.
+
+```bash
+python -m ui_clone.fast candidate-qa protocol.json A/observation.json B/observation.json C/observation.json \
+  --protocol-sha256 "$PROTOCOL_SHA256" --component trial --session trial-qa \
+  --scope responsive --out trial-decision.json
+```
+
+A candidate must retain the measured baseline pairs and action results.
+Known paired losses or candidate errors prevent nomination even when the
+average improves. A provisional gain without known losses can receive
+diagnostic QA. If no candidate qualifies, `nomination` is null. Inspect
+`nominationReason`, `losses`, `qaPassed`, `adopted` and `adoptionReason`.
+The command serves verified files on loopback and checks both builds again
+after QA. Adoption requires a clean paired improvement and fresh canonical
+QA within the selected scope. A provisional nomination stays on hold.
+No working tree is replaced. Use a
+stable preview and a fresh component for subsequent video comparisons.
 
 ## Recon
 
@@ -32,7 +68,10 @@ markup and lifecycle in `load-lifecycle.json`, waits out intro overlays, and wri
 tokens, viewport sweeps, and per-section specs that the index names. Read the
 index, `motion-summary.json`, and `load-lifecycle-summary.json` before opening
 larger artifacts. The lifecycle summary names its raw artifact and reports
-missing, invalid, or truncated fields; it is capture metadata, not acceptance.
+missing, invalid, or truncated fields. Each geometry change retains the
+previous and current observation times and sequence numbers. When the clock
+returns the same timestamp twice, `timingResolved: false` means only sample
+order is known. Do not infer an elapsed time or a causal relationship.
 When the lifecycle probe stops at its observation limit,
 `loadLifecycle.status` is `partial` with `selfStopped: true`. Splash is then
 applicable but unmeasured until its comparison runs, even if no transient exit
@@ -41,13 +80,34 @@ was recorded.
 when a section gains substantial markup during the sweep; inspect them before
 scaffolding a settled state. `scanLimited`, an invalid dynamic spec, or a probe
 error leaves recon partial instead of silently omitting the state.
+Per-width `dynamicSectionStates.budgets` records attempts, charged elements,
+skipped growth events and the first omitted target. The sweep shares 18,000
+elements across up to 18 attempts per width, with at most 3,000 per tree.
 Viewport sweeps use the active native, element-backed Lenis, or Locomotive
 scroll driver. A sweep that cannot reach its requested offset fails as
 unmeasurable rather than saving repeated first-viewport images.
+QA observes current intro readiness; a recon delay alone cannot certify that
+the loader exited. Unresolved readiness remains unmeasurable. For a reference
+with measured slow asset loading, set `UI_CLONE_INTRO_READY_TIMEOUT_MS=90000`
+to allow bounded observation (default 15000, maximum 120000 ms). The check exits
+when readiness is observed; this does not replace splash timing verification.
+Retain the attempt's `intro-readiness.json` evidence when diagnosing failures.
+
+An overlay's `exitMs` records its first disappearance. Check `postExit`
+in `load-lifecycle-summary.json` for subsequent observations of the same
+node. The first 12 changes include hidden-reason changes. Counts and the
+last sampled state continue after truncation. Visibility here describes
+the element's own style and viewport intersection. It does not establish
+paint order, ancestor opacity or whether page controls are usable.
+An intro observation's `reconHistory` describes the earlier visit.
+Repeated selectors, a remount or missing evidence can prevent linking
+the two visits. A returned video can be a background or a loader.
+Verify the foreground separately and keep unresolved readiness open.
+
 A reference slice that is one flat colour (grayscale stddev <= 0.5; the loader or a blank overlay still
 covers the page) is an invalid measurement, not a diff: SSIM against content is meaningless. When the
-clone slice has content, or intro settle was incomplete, QA waits once for the intro to settle (the larger
-of `introSettleMs` and the last overlay exit in `load-lifecycle-summary.json`, capped at 15 s), recaptures
+clone slice has content, or intro settle was incomplete, QA observes readiness again (the initial delay is
+the larger of `introSettleMs` and the last overlay exit in `load-lifecycle-summary.json`, capped at 15 s), recaptures
 the reference and its calibration frame, and records both attempts in the row's `frameUniformity` receipt
 (`width`, `offset`, `stddev`, `dominantValue`, `path`). Content after the settle makes a real comparison;
 a frame still flat is `UNMEASURABLE` with `reference-frame-uniform` and no pixel metric. It is neither FAIL
@@ -94,9 +154,16 @@ blocks.
 results. The stored tier can predate later motion checks, so run
 `python -m ui_clone.fast completion <component>` last: it rewrites the stored `completion`
 block, `verdict`, `scope.completionTier` and `fast-qa.md`, keeps the files' modification
-times, prints the single final tier, and exits 0 only for `PASS`. A motion result written
-before the newest implementation input is `stale` (family status `stale`, unresolved) and
-cannot keep a limit tier; `repair-plan` routes it as `<family>-stale`.
+times, and prints the single final tier. It also validates final scope and source
+fingerprints through the shared acceptance checker; exit 0 requires an accepted
+`PASS`. Use `--impl-root` to bind an explicit implementation directory. Required
+motion results written before the newest implementation input are `stale` and
+unresolved; `repair-plan` routes them as `<family>-stale`. Old optional results
+are excluded from current coverage without adding new verification obligations.
+Their historical outcome remains in `completion.revalidationNeeded` and the
+coverage summary. A scoped `PASS` does not resolve these exclusions or certify
+whole-clone behavior; rerun the relevant check against current source to replace
+the old evidence.
 
 The tier covers Fast QA plus the motion checks that apply. `completion.fastQaTier`
 is the Fast QA verdict alone; `completion.tier` also reads
@@ -269,6 +336,30 @@ open <session> <url>` via `scripts/lib/nav-recovery.sh`. The CLI's own timeout t
 appended to `navigation-recovery.json` in the recording directory. A page that never commits stays
 `UNMEASURABLE`.
 
+## Focused slice diagnostics
+
+```bash
+python -m ui_clone.fast slice <ref-url> <impl-url> <component> <session> \
+  --impl-root <implementation-root> --width 1440 --offset 4500 [--offset 9000] \
+  [--ref-root tmp/ref]
+```
+
+Offsets are distinct nonnegative integer CSS pixels, visited in the supplied order.
+Repeated visits to the same offset require separate attempts to preserve each image.
+The command reuses QA health, viewport/reload, intro settling, media phase
+synchronization, normalized pixel metrics, and reference calibration. It omits
+page checks and the whole-page repeated-slice detector; it retains height and
+scroll-driver checks. Requested offsets and actual clamped positions are recorded
+separately. A successful exit means only that these diagnostic samples matched.
+
+Each attempt writes `slice-attempts/<id>/slice.json` under the component directory,
+including implementation fingerprints before/after capture, checker stamps,
+capture settings, and scope. It never replaces `fast-qa.json`, iteration QA,
+motion reports, or earlier attempts, and cannot certify a whole clone. Source
+fingerprints do not prove that a running server loaded those sources. Existing
+samples remain evidence of their recorded build and settings after later edits;
+rerun final QA and applicable motion checks to establish current completion.
+
 ## Final QA
 
 ```bash
@@ -279,10 +370,289 @@ python -m ui_clone.fast qa <ref-url> <impl-url> <component> <session> \
   [--slice-threshold 0.03] [--ssim-threshold 0.90]
 ```
 
+For a cover that requires a click, add `--entry-selector '.enter button'`
+to QA or candidate QA. Use a reviewed local button. QA compares both covers
+before native activation, checks that the URL stays fixed and waits for the
+button to disappear. A layout may omit it on both sides. At least one width
+must activate it. Missing or asymmetric evidence blocks acceptance. Cover
+images establish a settled state only. Check the exit with a click recording.
+
+Repeat the reviewed selector when checking scroll positions on new visits.
+Keep the original QA URLs and choose a width with a recorded entry check.
+
+```bash
+UI_CLONE_ENTRY_SELECTOR='.enter button' VIEW_W=1440 VIEW_H=900 \
+  bash skills/visual-debug/scripts/video-motion-compare.sh "$REF_URL" "$IMPL_URL" "$SESSION" "$REF_DIR"
+```
+
+The trajectory probe and dense sweep check each fresh page before masking
+content. A saved QA report alone cannot trigger a click. The button must be
+unique, visible, enabled, unobstructed and outside any form. A width with no
+button on either side stays unclicked. A mismatch blocks measurement.
+Changing the entry or QA attempt invalidates resumed scroll chunks.
+Settled samples do not establish wheel timing or the cover exit transition.
+
 QA checks runtime health and height first, then compares viewport slices at the
 requested widths with two isolated width workers by default. It separates the DOM layer from canvas/GPU regions, checks
 live GPU contexts, and writes `fast-qa.json` plus the compact `fast-qa.md`
 report under the run directory for an unscoped final sweep.
+Slice `ssim` retains full precision. The score combines three grayscale
+resolutions and can reach 1 even when RGB values differ. For exact equality,
+read `rgbComparison.identical`, `changedPixels`, and `maxChannelDelta`.
+These describe the supplied screenshot pair before masks and resizing.
+Different sizes have no comparable pixel count. Check `selfCalibration` for
+reference variability and prefer the `rendered` pair when a separate DOM
+capture hides GPU surfaces. Capture normalization and media timing still
+apply. Pixel equality at a single instant cannot establish transition parity.
+
+The `fidelity` block tracks two independent sets of measurements.
+
+- `settled.widths` reports per-width RGB identity counts, comparable and
+  missing pairs, mean and worst SSIM, and reference self-comparison. The exact
+  rate uses all requested samples and stays null when none were comparable.
+  `rgb.pixels.matchRate` divides matching pixels by all compared pixels
+  across valid pairs. Missing pairs contribute no pixels. The rate stays
+  null without measured pixels. One differing pixel makes a whole screenshot
+  inexact even if the pixel match rate is very high.
+- `motion.families` reports refreshed motion outcomes. `motion.widths`
+  keeps reveal and hover target counts, including skipped, stale and unknown
+  observations. A measured sample rate and a motion family verdict have
+  different denominators. There is no blended score. Run `completion` after
+  motion checks to refresh this informational breakdown and the canonical tier.
+
+### Reading the success criteria
+
+Run `python -m ui_clone.fast completion component --criteria` after the
+applicable motion checks. Supply the same `--ref-root` and `--impl-root` as QA.
+The refreshed `fidelity.criteria` contains independent results.
+
+| Field | What it measures |
+| --- | --- |
+| `screen` | Per-width slice checks, exact RGB pairs and the scroll-position verdict |
+| `interaction` | Observed hover and reveal outcomes for the selected targets |
+| `timing` | Intro video, CSS hover metadata and saved input audits |
+| `coverage` | Required and missing rendered widths, unmeasurable scrolling and declared target count |
+
+For each count breakdown, `agreementAmongMeasured` divides passing samples by
+measured samples. `measuredFraction` divides measured samples by requested
+samples. An empty denominator yields null. One match and nine missing targets
+have agreement 1, measured fraction 0.1 and partial status. A declared plan
+describes its selected targets only. Whole-site coverage stays unknown.
+Inspect `gpuTrack` separately for per-surface diagnostics and follow the
+[motion measurement guide](motion.md#separating-timing-scroll-and-gpu-evidence)
+to investigate a mismatch. Only the refreshed completion tier determines
+the scoped QA result.
+
+### Require a declared page experience
+
+For a page with an intro, real wheel input, clicks and hover, pin a reviewed
+`transition-spec.json` before measurement. Add a top-level `experience` object
+containing `refUrl` and `viewports` such as `["1440x900","390x900"]`.
+In `transitions`, give each row a unique alphanumeric, underscore or hyphen
+`id`. Include all three trigger types. Each `click` or `hover` row needs one
+`selector`. Each `scroll-input` row needs a reviewed
+[forward and reverse action](../skills/ui-reverse-engineering/references/stateful-experience.md#native-virtual-scroll-recordings).
+Only execute scripts you authored or reviewed.
+
+Run responsive QA first. Keep the same URLs, implementation, component and
+plan for all three motion wrappers. Export `VIEWPORTS=1440x900,390x900`
+for click and hover and `VIEW_W=1440 VIEW_H=900` for video in this example.
+The first declared viewport covers intro and wheel motion. Every listed
+viewport requires every declared click and hover.
+
+```bash
+python -m ui_clone.fast completion trial --impl-root impl --criteria \
+  --require-experience "$SPEC_SHA256"
+```
+
+The additional `experience.tier` needs canonical PASS, all six responsive
+widths, calibrated slices, the pinned spec, bound video results and measured
+target rows. A changed attempt, missing row, truncated hover pool or stale
+result leaves this command nonzero. Read `experience.checks`, `missing` and
+`screen.referenceMinSsim` separately from RGB identity and the canonical tier.
+This result covers one page and the declared actions. Other routes and
+undiscovered behaviors remain outside the claim.
+
+### Reaching a hover target
+
+Fast QA tests the center of a target first. If another element covers the
+center, it looks for a reachable point on the target and uses the same relative
+point on the implementation. The pointer must reach the input, leave it and
+restore the baseline styles.
+
+For pointer-transparent subjects QA can pair a unique reachable ancestor
+with the original observed subject. A hidden target behind a closed
+`aria-controls` disclosure is recorded even when actions are disabled.
+Set `UI_CLONE_DISCOVER_DISCLOSURES=1` only for an authorized interaction
+with safe local controls on both sides. QA checks opening and restoration
+with native input. A group of hidden matches must share one controlled
+panel. For offscreen controls, QA verifies the same labels and hit targets
+after scrolling into view. Missing, ambiguous or obstructed targets remain unresolved.
+
+For each measured subject, `transition-fires` also records native CSS
+`transitionrun` events on entry and exit. A different property, duration,
+delay, easing, or missing effect on one side fails the comparison even when
+the settled values agree. `timing.status` is `matched` only when both
+directions were observed and matched. A single observed direction is
+`partial`. No observed CSS events on either side means `not-measured`.
+Skipped targets add no measured samples. Matching CSS metadata leaves
+intermediate pixels, JavaScript motion and input latency unverified.
+
+For motion claims, start a fresh navigation before the first input. Capture
+the first reveal, its active frames and the return path before any sweep can
+consume a one-shot effect. Include a fast jump past the target and an
+interrupted transition. Record input times, actual sample times, target
+geometry and two independent reference runs. Compare the worst intermediate
+frame as well as the settled states. Report duplicate frames, missing
+observations and reference disagreement separately. A paused local animation
+time is an appearance diagnostic. Keep native playback evidence alongside it.
+
+Some targets only appear after a control is activated. For a separate run,
+set `UI_CLONE_HOVER_PLAN` to the path of a local JSON file you reviewed. Keep
+the original run. Use the final document URLs after redirects, in reference
+and implementation order. Each route key must match an exact selector in the
+selected `transition-fires` entries. For example, a navigation link may need
+the menu open, while an image becomes visible when its enclosing link is hovered.
+
+```json
+{
+  "urls": ["https://example.org/", "http://127.0.0.1:4173/"],
+  "routes": {
+    ".menu-link": {
+      "before": {"action":"open", "selector":"button.menu", "name":"Menu", "panel":"nav"},
+      "after": {"action":"close", "selector":"button.menu", "name":"Close", "panel":"nav"}
+    },
+    "img.photo": {"owner":"a.card"}
+  }
+}
+```
+
+- Use only harmless local toggles. The probe checks the specified name,
+  hit point and panel state on both pages before clicking. It accepts enabled
+  `button[type=button]` controls and `a[href="#"]`. A button without a `type`
+  must be enabled and have no associated form or `form`, `formaction` or
+  `formmethod` attribute. A step such as `{"action":"tab","selector":".skip-link"}` presses
+  Tab once and requires focus on that element. Never load a plan from a page.
+- Choose at most one input. `owner` is an enclosing link or button. `control`
+  selects one link or button in the same navigation landmark. A navigation
+  control must cause an observed change on the reference.
+- A `phase` such as `{"selector":".slide.active[data-index='2']","settleMs":1200}`
+  waits up to 75 seconds for the subject or its ancestor to enter that state
+  naturally. Both browsers must observe an inactive state first. Only one
+  candidate may be active. Use 1 to 5000 milliseconds for settling. Phase
+  observation works with a direct target or a decorative background.
+- `foreground` requires a phase and identifies the unique text element over
+  the center of a decorative, pointer-transparent image in the same section.
+  The probe checks nine points and watches the image during foreground hover.
+  Unchanged paired observations remain skips. Check playback separately.
+
+Missing controls, phase drift and failed actions remain unresolved. The plan
+cannot set grades, force styles or navigate to arbitrary links.
+
+### Reference motion targets
+
+Recon saves `motion-inventory.json` in the reference directory. Inspect
+`declarationsAndLeads`, actual CSS start events and repeated inline changes
+separately. IDs are local to each load or width sweep. A repeated selector
+can describe several cards. A missing window is unavailable and a capped
+window is partial. The probe can miss canvas, embedded content, custom
+properties and changes between callbacks. Use the load lifecycle timeline
+for insertion order, late siblings, asset readiness and geometry changes.
+
+For text reveals, identify the stationary clipping ancestor, moving line
+and paragraph separately. Record overflow, clip path, transforms and
+fractional bounds during motion. Preserve the clipping hierarchy and
+line reflow. Applying a changing inset to a moving paragraph can expose
+a different edge even when its text follows the same trajectory. Inspect
+siblings at the reported bounds when the viewport differs outside a
+matching crop.
+
+Before building, identify interactions on the reference. Save a local
+`motion-targets.json` beside the inventory. Keep a copy with the run inputs.
+Each id is unique. Include the exact options and, for a custom wheel trace,
+the ordered `inputs` array. Plan every relevant trigger even when there is no
+automated check for it.
+
+```json
+{
+  "reference": "https://reference.test/",
+  "targets": [
+    {
+      "id": "card", "trigger": "scroll-input",
+      "options": {
+        "selector": "#card", "width": 1440, "height": 900,
+        "startPx": 0, "endPx": 720, "readyWaitMs": 0, "durationMs": 1200,
+        "setupMs": 1200, "stepMs": 16, "controlCss": false
+      }
+    },
+    {"id": "gallery", "trigger": "autoplay"}
+  ]
+}
+```
+
+For a scroll target, use an unused output directory under that reference.
+Keep separate runs for alternate paths, versions and input schedules.
+
+```bash
+node bin/ui-clone motion https://reference.test/ --against https://candidate.test/ \
+  --selector '#card' --driver input-audit --end-px 720 --duration-ms 1200 \
+  --out tmp/ref/demo/motion-audits/card
+```
+
+QA and completion display `motionReview` separately. The denominator is the
+declared list. An absent or invalid plan leaves coverage unknown. The reviewer
+checks URL, options and recorded files, then replays the saved comparisons
+from input receipts and full PNGs. Larger plans require more processing time.
+For stable reference pairs, `viewportDifferences` gives the first, last
+and peak differing samples, peak bounds (right and bottom exclusive) and
+the number of differing frames with an exact subject crop. Inspect the
+clipping hierarchy and nearby moving elements at those coordinates.
+`observed` requires complete, exact fixed-clock samples with repeatable
+references plus an observed native wheel response. Wheel observations describe
+input and target behavior only. A measured mismatch is `different`. Missing or
+invalid evidence and other triggers remain `unresolved` here. Review those
+triggers separately with applicable motion checks. This diagnostic cannot
+certify current build identity, the completeness of a plan, all native
+intermediate pixels or the whole clone. Refresh the recordings after edits.
+
+### Observing an automatic sequence
+
+For independently advancing galleries, preserve an ordinary capture first.
+When a verified repeating sequence causes different visible states, set
+`UI_CLONE_AUTOPLAY_PLAN` to the absolute path of a JSON file for a separate
+settled-state run. Use the same file for Fast QA, trajectory and dense scroll.
+The region selector must uniquely identify the animated subtree. The label
+selector is relative to that region and identifies the incoming item.
+
+```json
+{
+  "region": "[aria-roledescription='carousel']",
+  "label": "[aria-current='true'] .title",
+  "sequence": ["First", "Second", "Third"],
+  "periodMs": 3000,
+  "settleMs": 1200
+}
+```
+
+For an image gallery with no text labels and a fixed DOM order, add
+`"items": "img.slide"`, set `label` to the single active image selector and
+use `"sequence": ["1","2","3"]` for three images. Each item must be an image.
+The observer checks the item count, active position and load status. Use text
+labels when the gallery recycles or reorders nodes.
+
+Supply the full observed label order with no duplicates. The whole cycle
+must fit within 120 seconds. The first natural reference advance sets the
+target. The other side must advance in order to that label within one cycle.
+The probe reads visibility and running animations before and after each
+capture group. A missing element, changed label, unsettled state or timeout
+is unmeasurable. Both sides offscreen need no wait. Neither page's playback
+is changed by the observer. Visible states and input coordinates are saved
+under the slice's `autoplay` and in adjacent JSON receipts. A reflow can
+cause one position correction. The initial and settled coordinates are
+retained. This option can add a full rotation per layer and visible position.
+Compare elapsed time, drift and moving frames separately. A matching resting
+image cannot certify those properties.
+
 QA reads the same scroll driver as recon and marks unreachable offsets
 unmeasurable; a changed driver coordinate alone does not prove visual parity.
 When the document cannot scroll and no lenis/Locomotive/`.lenis` root applies, the
@@ -302,6 +672,18 @@ frame timeout, differing durations, a reel on only one side), the slice is
 a real clone defect. Pixel thresholds and video masking are unchanged, and
 pages without a looping video follow the unchanged path.
 
+If a loaded reel returns to time zero after a seek, check the actual
+`video.seekable` intervals on both pages. Each attempted seek records
+`seekableBefore` and `seekableAfter`. Coverage stays unknown for missing,
+invalid or truncated intervals (more than 16). A ten-second duration and
+`readyState === 4` can coexist with a seekable range of only 0–0 seconds.
+For a static local MP4, request a small byte range from the preview server.
+Verify a `206 Partial Content` response, a correct `Content-Range` and the
+requested bytes. Also check loading, decoding and script-driven seeks.
+Keep the failed capture. Recheck the same build with a range-capable
+server in a new output directory. A seek is useful only if the browser
+can present the requested frame.
+
 With `--impl-root`, QA fingerprints the implementation inputs (source, public
 assets, config) before and after the sweep and records them under
 `implementationInputs`; the `implementation-inputs` health check fails when
@@ -311,11 +693,20 @@ and mtime instead of SHA-256, which is deterministic and does not block QA.
 Only a wall-time overrun or an unreadable tree makes the snapshot unmeasurable.
 
 QA always writes its report, including after a crash; read `fast-qa.md` before
-rerunning. A final sweep with no width options includes 1440, 768, 390, 1024,
-1280, and 1600. Final-sweep eligibility is judged on the effective width set, so
-passing the default `--widths 1440,768,390` explicitly stays eligible. A repair retry with `--widths 390` runs only 390 and writes
-`fast-qa-iteration.json`/`.md` without replacing final evidence; pass
-`--band-widths ...` explicitly if a targeted retry also needs desktop bands.
+rerunning. Final QA defaults to `--scope desktop` (1440px only). Use
+`--scope responsive` for 1440/768/390 fully plus 1024/1280/1600 DOM/height bands,
+or `--scope custom --required-widths 390,768` for explicit fully rendered targets.
+Declare scope from the user request/task before measuring. Recon's captured
+widths do not create acceptance obligations. Preserve responsive source CSS
+regardless of verification scope and label other layouts as unverified.
+
+Reports retain `acceptanceScope`, `requiredWidths`, `requiredRenderedWidths`, and
+`requiredBandWidths` in `scope`. A repair `--widths 390` must retain the original
+scope flags; missing required coverage writes `fast-qa-iteration.json`/`.md`
+without replacing final evidence. Passing a desktop-scoped run certifies only
+that scope. Never narrow a responsive request after a failure. Explicit additional
+widths in a run are measured and cannot have their failures silently ignored;
+keep optional diagnostic runs separate from the acceptance report.
 Each attempt keeps its own screenshots, health evidence, and report copy under
 `qa-attempts/<id>/`. The top-level report files remain the latest-run entrypoints;
 use their `scope.artifactRoot` or per-row paths to inspect retained evidence.
@@ -329,7 +720,7 @@ python -m ui_clone.fast gpu <impl-url> <component> <session> --ref-root tmp/ref
 
 Start diagnosis from `fast-qa.md`. A run is complete only when every in-scope
 width and every applicable motion check named by
-`skills/ui-reverse-engineering/final-qa.md` passes, and any opaque-frame
+`skills/ui-reverse-engineering/references/final-qa.md` passes, and any opaque-frame
 inspection obligations are reconciled. A build, HTTP 200 response,
 or source-string match is not completion evidence.
 

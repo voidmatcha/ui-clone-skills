@@ -1,0 +1,521 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-12-14",
+  "diagnosticOnly": true,
+  "wholeCloneCertified": false,
+  "description": "Local synthetic pilot. See motion-pilot.md for conditions, limitations and versions.",
+  "pilot": {
+    "inputs": {
+      "cases": {
+        "ref": "reference",
+        "a": "duration",
+        "b": "frozen",
+        "c": "reference",
+        "d": "distance",
+        "e": "easing"
+      },
+      "sha256": {
+        "ref": "3c7e31269cc8ab79f14e5298a886e235420150ac6fce45365b5f985225672e1c",
+        "a": "b56fa882b72d8cdd5298d835e3bc96cda1f9c4e6e3b824cca0c15fc8ed28942d",
+        "b": "e54f9632cd2704c3b132558d49f544cd1056bb283e2eac31e1de662440f49262",
+        "c": "3c7e31269cc8ab79f14e5298a886e235420150ac6fce45365b5f985225672e1c",
+        "d": "2ee2f66ee8b918e82e94ffa77ab8de4ec8d5d0ffb2c6f204cb9a14e4d281faca",
+        "e": "91342f6ce6adb73ce50864c06dbb574b4224dcf61f39b6d65bdf7d82ad07a813"
+      },
+      "target": "Detect scroll transition differences in five candidate pages at selector .action-label, 0px to 200px, 1440x900. Limit 360s per agent. No retry after answer.",
+      "notes": "Native blind review pilot, one agent per condition. Not a full website regeneration benchmark. Cost/token info not available."
+    },
+    "timeBudgetSecondsPerArm": 360,
+    "cost": null,
+    "tokens": null,
+    "reviewerDecisions": {
+      "plain": {
+        "a": "different",
+        "b": "different",
+        "c": "match",
+        "d": "different",
+        "e": "different"
+      },
+      "jcodes": {
+        "a": "different",
+        "b": "different",
+        "c": "match",
+        "d": "different",
+        "e": "different"
+      },
+      "designlang": {
+        "a": "different",
+        "b": "different",
+        "c": "match",
+        "d": "different",
+        "e": "different"
+      },
+      "ucs": {
+        "a": "different",
+        "b": "different",
+        "c": "match",
+        "d": "different",
+        "e": "different"
+      }
+    },
+    "designlangOverallPercent": {
+      "a": 96,
+      "b": 100,
+      "c": 100,
+      "d": 100,
+      "e": 100
+    },
+    "motionCliBeforeStationaryObservation": {
+      "a": "different",
+      "b": "unmeasurable",
+      "c": "match",
+      "d": "different",
+      "e": "different"
+    }
+  },
+  "motionControls": {
+    "recorder": {
+      "schemaVersion": 1,
+      "algorithm": "sha256",
+      "browserVersion": "159.0.8154.58",
+      "toolVersion": "playwright-core/1.66.0",
+      "files": [
+        {
+          "path": "scripts/extract/capture-replay-track.mjs",
+          "sha256": "a2ae57d929400352f3384a3b4c0b93e122650f381abd3a180c64f2a488fb7ea0"
+        },
+        {
+          "path": "ui_clone/fast/motion.py",
+          "sha256": "7208cad4764e5ec02b3c42debc1caf768fc8d1fc443bba972a23c285fb3aff9d"
+        },
+        {
+          "path": "ui_clone/replay_track.py",
+          "sha256": "8c834edea2f19a60c29287fb80fe8915a8d7a6713aaf8e69f9e4ff9875bc5123"
+        }
+      ],
+      "rootSha256": "6fa1129277cda2e9b866bc02ebc9c036a34da1cd918f64fbf67cad4fcb462834"
+    },
+    "cases": [
+      {
+        "variant": "reference",
+        "status": "match",
+        "wallSeconds": 32.716,
+        "exitCode": 0
+      },
+      {
+        "variant": "reference",
+        "status": "match",
+        "wallSeconds": 12.958,
+        "exitCode": 0
+      },
+      {
+        "variant": "reference",
+        "status": "match",
+        "wallSeconds": 32.557,
+        "exitCode": 0
+      },
+      {
+        "variant": "easing",
+        "status": "different",
+        "wallSeconds": 32.636,
+        "exitCode": 1
+      },
+      {
+        "variant": "duration",
+        "status": "different",
+        "wallSeconds": 32.762,
+        "exitCode": 1
+      },
+      {
+        "variant": "distance",
+        "status": "different",
+        "wallSeconds": 32.467,
+        "exitCode": 1
+      },
+      {
+        "variant": "frozen",
+        "status": "different",
+        "wallSeconds": 32.782,
+        "exitCode": 1
+      }
+    ],
+    "summary": {
+      "healthyRuns": 3,
+      "healthyMismatches": 0,
+      "healthyInconclusive": 0,
+      "healthyFalseAlarmRate": 0.0,
+      "faultCases": 4,
+      "detectedFaults": 4,
+      "faultInconclusive": 0,
+      "faultDetectionRate": 1.0,
+      "missedFaults": 0,
+      "allMeasured": true
+    }
+  },
+  "nativeControls": {
+    "sourceSha256": "7a919aa7388190a009de5a9874ce562d367fe01a03ab1332853ddaa18eab5f58",
+    "cases": [
+      {
+        "id": "hover-exit",
+        "variant": "control",
+        "status": "PASS",
+        "issues": []
+      },
+      {
+        "id": "hover-exit",
+        "variant": "hover-exit",
+        "status": "MISMATCH",
+        "issues": [
+          "attributes.data-active differs at step 2"
+        ]
+      },
+      {
+        "id": "trigger",
+        "variant": "control",
+        "status": "PASS",
+        "issues": []
+      },
+      {
+        "id": "trigger",
+        "variant": "trigger",
+        "status": "MISMATCH",
+        "issues": [
+          "attributes.data-active differs at step 1"
+        ]
+      },
+      {
+        "id": "frozen-video",
+        "variant": "control",
+        "status": "PASS",
+        "issues": []
+      },
+      {
+        "id": "frozen-video",
+        "variant": "frozen-video",
+        "status": "MISMATCH",
+        "issues": [
+          "video progress differs at step 1"
+        ]
+      }
+    ],
+    "summary": {
+      "healthyRuns": 3,
+      "falseAlarms": 0,
+      "healthyInconclusive": 0,
+      "faultRuns": 3,
+      "detectedFaults": 3,
+      "faultInconclusive": 0,
+      "detectionRate": 1.0
+    }
+  },
+  "headlessShellControls": {
+    "recorder": {
+      "schemaVersion": 1,
+      "algorithm": "sha256",
+      "browserVersion": "160.0.8195.19",
+      "toolVersion": "playwright-core/1.66.0",
+      "files": [
+        {
+          "path": "scripts/extract/capture-replay-track.mjs",
+          "sha256": "a2ae57d929400352f3384a3b4c0b93e122650f381abd3a180c64f2a488fb7ea0"
+        },
+        {
+          "path": "ui_clone/fast/motion.py",
+          "sha256": "7208cad4764e5ec02b3c42debc1caf768fc8d1fc443bba972a23c285fb3aff9d"
+        },
+        {
+          "path": "ui_clone/replay_track.py",
+          "sha256": "8c834edea2f19a60c29287fb80fe8915a8d7a6713aaf8e69f9e4ff9875bc5123"
+        }
+      ],
+      "rootSha256": "6fa1129277cda2e9b866bc02ebc9c036a34da1cd918f64fbf67cad4fcb462834"
+    },
+    "cases": [
+      {
+        "variant": "reference",
+        "status": "match",
+        "wallSeconds": 7.111,
+        "exitCode": 0
+      },
+      {
+        "variant": "reference",
+        "status": "match",
+        "wallSeconds": 1.983,
+        "exitCode": 0
+      },
+      {
+        "variant": "reference",
+        "status": "match",
+        "wallSeconds": 1.862,
+        "exitCode": 0
+      },
+      {
+        "variant": "easing",
+        "status": "different",
+        "wallSeconds": 1.831,
+        "exitCode": 1
+      },
+      {
+        "variant": "duration",
+        "status": "different",
+        "wallSeconds": 1.86,
+        "exitCode": 1
+      },
+      {
+        "variant": "distance",
+        "status": "different",
+        "wallSeconds": 1.875,
+        "exitCode": 1
+      },
+      {
+        "variant": "frozen",
+        "status": "different",
+        "wallSeconds": 2.089,
+        "exitCode": 1
+      }
+    ],
+    "summary": {
+      "healthyRuns": 3,
+      "healthyMismatches": 0,
+      "healthyInconclusive": 0,
+      "healthyFalseAlarmRate": 0.0,
+      "faultCases": 4,
+      "detectedFaults": 4,
+      "faultInconclusive": 0,
+      "faultDetectionRate": 1.0,
+      "missedFaults": 0,
+      "allMeasured": true
+    }
+  },
+  "systemChromeProbe": {
+    "content": "blank data URL",
+    "contextClosedMs": 592,
+    "browserClosedMs": 30615,
+    "teardownWatchdogExpired": true
+  },
+  "frameDeliveryCheck": {
+    "type": "Additional partial series with shell in project dependency cache, before the sampling timeout.",
+    "shellBinarySha256": "83a1c817c918894af63c481d9a43ea62a762eed6e9236aa872b6d768dc8428b2",
+    "healthyTimeoutsSeconds": [
+      180.313,
+      180.296
+    ],
+    "healthyStoppedByOperator": 1,
+    "faultsNotRun": 4,
+    "healthyFalseAlarmRate": null,
+    "visibleBlankPageProbe": {
+      "windowMs": 1200,
+      "projectCacheFrames": 0,
+      "temporaryInstallFrames": 73
+    },
+    "postChangeHealthyCheck": {
+      "status": "unmeasurable",
+      "reason": "capture-replay-track: scroll-action: frame sampling did not finish within 9000ms",
+      "commandWallSeconds": 9.698
+    }
+  },
+  "afterSamplingChanges": {
+    "recorder": {
+      "schemaVersion": 1,
+      "algorithm": "sha256",
+      "browserVersion": "160.0.8195.19",
+      "toolVersion": "playwright-core/1.66.0",
+      "files": [
+        {
+          "path": "scripts/extract/capture-replay-track.mjs",
+          "sha256": "bb98a77de7f6390fc874cf013b27b0d009de73747ec4c62ddf8fbb99176ce48c"
+        },
+        {
+          "path": "ui_clone/fast/motion.py",
+          "sha256": "c7a471d982652d60b04e94b7ad6ad96602ce00603dcf24f722d9646eb2efa59e"
+        },
+        {
+          "path": "ui_clone/replay_track.py",
+          "sha256": "8c834edea2f19a60c29287fb80fe8915a8d7a6713aaf8e69f9e4ff9875bc5123"
+        }
+      ],
+      "rootSha256": "44cabb1a37ffce13cc5e380ba3f1ce90285759bf3fc547472c105410d90530aa"
+    },
+    "cases": [
+      {
+        "variant": "reference",
+        "status": "match",
+        "wallSeconds": 1.913,
+        "exitCode": 0
+      },
+      {
+        "variant": "reference",
+        "status": "match",
+        "wallSeconds": 1.844,
+        "exitCode": 0
+      },
+      {
+        "variant": "reference",
+        "status": "match",
+        "wallSeconds": 1.832,
+        "exitCode": 0
+      },
+      {
+        "variant": "easing",
+        "status": "different",
+        "wallSeconds": 2.2,
+        "exitCode": 1
+      },
+      {
+        "variant": "duration",
+        "status": "different",
+        "wallSeconds": 2.126,
+        "exitCode": 1
+      },
+      {
+        "variant": "distance",
+        "status": "different",
+        "wallSeconds": 2.2,
+        "exitCode": 1
+      },
+      {
+        "variant": "frozen",
+        "status": "different",
+        "wallSeconds": 3.061,
+        "exitCode": 1
+      }
+    ],
+    "summary": {
+      "healthyRuns": 3,
+      "healthyMismatches": 0,
+      "healthyInconclusive": 0,
+      "healthyFalseAlarmRate": 0.0,
+      "faultCases": 4,
+      "detectedFaults": 4,
+      "faultInconclusive": 0,
+      "faultDetectionRate": 1.0,
+      "missedFaults": 0,
+      "allMeasured": true
+    }
+  },
+  "secondPilot": {
+    "selector": "#status-note",
+    "viewport": [
+      1440,
+      900
+    ],
+    "scrollY": [
+      0,
+      200
+    ],
+    "recorderRootSha256": "44cabb1a37ffce13cc5e380ba3f1ce90285759bf3fc547472c105410d90530aa",
+    "inputsSha256": {
+      "a.html": "d9b59a4ef07dd4995213553be9824f525e73b254213f4adf13ebb23d9d07c0ad",
+      "b.html": "38fc85a86adac5fbdb004d929ffe568dc237c8d6912c69e2d465f14aa08b4583",
+      "c.html": "0094d53aebb8aae85bc04a0e0f2dd967b5c5fa108aa496ce788dfe007ef1dc67",
+      "d.html": "fc715e310bcf751373e29c5fcd4c9a8dadc306c86852fb1bf6462b6c64fe762b",
+      "e.html": "d4d2706205bd9b9685cc51244b733995a586846f796fceeaa68c60a4c9cd852d",
+      "reference.html": "fc715e310bcf751373e29c5fcd4c9a8dadc306c86852fb1bf6462b6c64fe762b"
+    },
+    "answerKeySha256": "ee0ccee5f19435a7fae3f4f162f5c56890bcca2a2d4c60785906504311bd23a0",
+    "answerKey": {
+      "a.html": {
+        "status": "different",
+        "reason": "The reference cubic-bezier(.35,.1,.65,.9) becomes linear with the same 640ms duration and 96px displacement.",
+        "sha256": "d9b59a4ef07dd4995213553be9824f525e73b254213f4adf13ebb23d9d07c0ad"
+      },
+      "b.html": {
+        "status": "match",
+        "reason": "Equivalent longhand declaration and seconds unit preserve the same 640ms transition, easing and displacement.",
+        "sha256": "38fc85a86adac5fbdb004d929ffe568dc237c8d6912c69e2d465f14aa08b4583"
+      },
+      "c.html": {
+        "status": "different",
+        "reason": "The scroll handler runs, but the selected target remains at translateX(0px) throughout the reference action window.",
+        "sha256": "0094d53aebb8aae85bc04a0e0f2dd967b5c5fa108aa496ce788dfe007ef1dc67"
+      },
+      "d.html": {
+        "status": "match",
+        "reason": "The selected target preserves the complete reference action.",
+        "sha256": "fc715e310bcf751373e29c5fcd4c9a8dadc306c86852fb1bf6462b6c64fe762b"
+      },
+      "e.html": {
+        "status": "different",
+        "reason": "The duration changes from 640ms to 960ms with the same easing and displacement.",
+        "sha256": "d4d2706205bd9b9685cc51244b733995a586846f796fceeaa68c60a4c9cd852d"
+      }
+    },
+    "cases": [
+      {
+        "run": 1,
+        "candidate": "a.html",
+        "status": "different",
+        "wallSeconds": 2.359,
+        "exitCode": 1
+      },
+      {
+        "run": 1,
+        "candidate": "b.html",
+        "status": "match",
+        "wallSeconds": 2.3,
+        "exitCode": 0
+      },
+      {
+        "run": 1,
+        "candidate": "c.html",
+        "status": "different",
+        "wallSeconds": 3.771,
+        "exitCode": 1
+      },
+      {
+        "run": 1,
+        "candidate": "d.html",
+        "status": "match",
+        "wallSeconds": 2.369,
+        "exitCode": 0
+      },
+      {
+        "run": 1,
+        "candidate": "e.html",
+        "status": "different",
+        "wallSeconds": 2.333,
+        "exitCode": 1
+      },
+      {
+        "run": 2,
+        "candidate": "e.html",
+        "status": "different",
+        "wallSeconds": 2.05,
+        "exitCode": 1
+      },
+      {
+        "run": 2,
+        "candidate": "d.html",
+        "status": "match",
+        "wallSeconds": 2.068,
+        "exitCode": 0
+      },
+      {
+        "run": 2,
+        "candidate": "c.html",
+        "status": "different",
+        "wallSeconds": 3.261,
+        "exitCode": 1
+      },
+      {
+        "run": 2,
+        "candidate": "b.html",
+        "status": "match",
+        "wallSeconds": 1.895,
+        "exitCode": 0
+      },
+      {
+        "run": 2,
+        "candidate": "a.html",
+        "status": "different",
+        "wallSeconds": 1.849,
+        "exitCode": 1
+      }
+    ],
+    "distinctCandidates": 5,
+    "runsPerCandidate": 2,
+    "healthyMatches": 4,
+    "detectedChanges": 6,
+    "inconclusive": 0
+  }
+}

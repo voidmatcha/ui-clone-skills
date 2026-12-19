@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Wheel inside a fixed viewport</title>
+<style>
+  html, body { margin: 0; overflow: hidden }
+  main { height: 100vh; overflow-y: auto }
+  article { height: 500px; background: linear-gradient(#014, #efa) }
+  article::before { content: 'An inner scroller'; display: block; color: white }
+</style>
+<main><article></article></main>
+<script>
+(() => {
+  const query = new URLSearchParams(location.search)
+  if (query.has('horizontal')) {
+    document.querySelector('main').style.overflow = 'auto hidden'
+    document.querySelector('article').style.cssText = 'width: 700px; height: 100%'
+  }
+  if (query.has('stuck')) {
+    document.querySelector('main').addEventListener('wheel', e => e.preventDefault(), { passive: false })
+  }
+})()
+</script>
+</html>

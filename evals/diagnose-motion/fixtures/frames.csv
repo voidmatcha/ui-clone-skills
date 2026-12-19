@@ -1,0 +1,8 @@
+elapsed_since_activation_ms,reference_opacity,reference_repeat_opacity,candidate_opacity
+0,0,0,0
+100,0.25,0.25,0
+200,0.50,0.50,
+300,0.75,0.75,0.45
+400,1,1,0.70
+500,1,1,0.95
+600,1,1,1

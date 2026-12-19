@@ -6,7 +6,7 @@
 # only surfaced on GitHub. This is the single source of truth — if you change CI,
 # change this; if you change this, change CI.
 #
-# Usage: bash scripts/ci/ci-local.sh [--quiet]
+# Usage: bash scripts/ci/ci-local.sh [--quiet|--motion]
 # Exit:  0 = all pass, non-zero = first failing step
 # Bypass (emergency only): UI_RE_SKIP_CI_LOCAL=1
 
@@ -84,6 +84,33 @@ if [ -z "${BASH_COMPAT:-}" ] \
   PYTEST_ENV=(env "BASH_COMPAT=${UI_CLONE_TEST_BASH_COMPAT:-5.0}")
 fi
 
+# Run timing-sensitive Chromium fixtures without xdist peers. The Actions
+# integration job installs npm dependencies and requires this lane explicitly.
+MOTION_TESTS=(tests/test_timed_viewport.py tests/test_input_wheel.py tests/test_interaction_probe.py
+  tests/test_scroll_settle_browser.py)
+MOTION_IGNORE=()
+for file in "${MOTION_TESTS[@]}"; do MOTION_IGNORE+=("--ignore=$file"); done
+motion_browser="${UI_CLONE_CHROMIUM_PATH:-${AGENT_BROWSER_EXECUTABLE_PATH:-}}"
+if [ -z "$motion_browser" ]; then
+  motion_browser="$(command -v google-chrome || command -v chromium || true)"
+  if [ -z "$motion_browser" ] && [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
+    motion_browser="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  fi
+fi
+motion_ready() {
+  [ -f "$motion_browser" ] && [ -x "$motion_browser" ] &&
+    node -e 'require("playwright-core")' >/dev/null 2>&1
+}
+run_motion_tests() {
+  motion_ready || fail "motion requires Chrome or Chromium and npm ci"
+  UI_CLONE_CHROMIUM_PATH="$motion_browser" "${PYTEST_ENV[@]}" uv run python -m pytest \
+    "${MOTION_TESTS[@]}" -n 0 -q -rs || fail "motion"
+}
+if [ "${1:-}" = "--motion" ]; then
+  run_motion_tests
+  exit 0
+fi
+
 # 1. Tests
 # Parallelised with xdist. `--dist loadfile` keeps every test in a file on ONE
 # worker, which removes intra-file ordering and shared-fixture races without
@@ -101,10 +128,16 @@ step "Tests"
 if [ "$QUIET" = "1" ]; then
   # tests/ mirrors pyproject testpaths (GHA runs bare pytest).
   run_quiet "tests" "${PYTEST_ENV[@]}" uv run python -m pytest tests/ -q \
-    -n "$PYTEST_WORKERS" --dist loadfile
+    -n "$PYTEST_WORKERS" --dist loadfile "${MOTION_IGNORE[@]}"
 else
   "${PYTEST_ENV[@]}" uv run python -m pytest tests/ -q \
-    -n "$PYTEST_WORKERS" --dist loadfile || fail "tests"
+    -n "$PYTEST_WORKERS" --dist loadfile "${MOTION_IGNORE[@]}" || fail "tests"
+fi
+if motion_ready; then
+  step "Serial Chromium motion"
+  run_motion_tests
+else
+  echo "Serial Chromium motion unavailable here. CI requires the separate --motion job."
 fi
 
 # 2. Type check (mypy)

@@ -1,6 +1,6 @@
 # Mousemove and Auto-Timer Capture — Steps 2D and 2E
 
-Sub-doc of [capture-transitions.md](../capture-transitions.md). Read for cursor-reactive and auto-timer regions.
+Sub-doc of [capture-transitions.md](capture-transitions.md). Read for cursor-reactive and auto-timer regions.
 
 ## Step 2D: Mousemove / cursor-reactive
 

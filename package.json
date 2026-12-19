@@ -1,7 +1,7 @@
 {
   "name": "ui-clone-cli",
   "version": "0.9.0",
-  "description": "Clone live websites into verified React and Tailwind implementations with CSS, asset, responsive, and motion extraction.",
+  "description": "Inspect live websites, compare CSS animations and scroll behavior, and prepare React and Tailwind rebuilds for Claude Code and Codex.",
   "keywords": [
     "website-to-react",
     "url-to-react",
@@ -11,6 +11,8 @@
     "framer-motion",
     "webflow",
     "visual-regression",
+    "animation-testing",
+    "scroll-animation",
     "claude-code",
     "codex"
   ],
@@ -58,6 +60,9 @@
   "dependencies": {
     "framer-motion": "^13.1.1",
     "lenis": "^1.3.26",
-    "playwright-core": "1.62.1"
+    "playwright-core": "1.66.0"
+  },
+  "devDependencies": {
+    "agent-browser": "0.45.0"
   }
 }

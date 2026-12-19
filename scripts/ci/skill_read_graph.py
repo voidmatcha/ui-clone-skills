@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static read-graph of the public skill docs.
+"""Static read-graph of public skills and linked project documentation.
 
 Parses each public ``SKILL.md`` and the sub-docs it links, classifies every
 link by the sentence that carries it, and reports for each scenario how many
@@ -30,9 +30,12 @@ Link classes:
   Reachable, not mandatory.
 
 Links are markdown links, backticked ``x.md`` names, and bare ``x.md`` /
-``../skill/x.md`` tokens that resolve to an existing skill doc. Execution verbs
+``../skill/x.md`` tokens that resolve to an existing skills/ or docs/ document. Execution verbs
 ("run", "execute") count as read orders; rows of signal/symptom decision tables
 are conditional; a doc cited in parentheses or after "see"/"per" is a pointer.
+Each reachable file is counted once, including links through ``docs/``.
+Anchors do not reduce file word counts. Per-root totals distinguish skill
+instructions from project guides, and optional links remain reachable only.
 """
 
 from __future__ import annotations
@@ -136,9 +139,9 @@ SCENARIOS: tuple[Scenario, ...] = (
         description="Default-mode full-page clone: recon, DOM track, composite, final QA.",
         mandatory_classes=frozenset({"always", "step"}),
         force_mandatory=(
-            "skills/ui-reverse-engineering/dom-track.md",
-            "skills/ui-reverse-engineering/compositing.md",
-            "skills/ui-reverse-engineering/final-qa.md",
+            "skills/ui-reverse-engineering/references/dom-track.md",
+            "skills/ui-reverse-engineering/references/compositing.md",
+            "skills/ui-reverse-engineering/references/final-qa.md",
         ),
     ),
     Scenario(
@@ -288,14 +291,19 @@ def _resolve(source: pathlib.Path, target: str) -> str | None:
         return None
     cwd = pathlib.Path.cwd().resolve()
     resolved = (source.parent / target).resolve()
-    if not resolved.is_file() and target.startswith("skills/"):
-        # Repo-root relative spelling (``skills/visual-debug/x.md``).
+    if not resolved.is_file() and target.startswith(("skills/", "docs/")):
+        # Repo-root relative spelling (``skills/visual-debug/x.md`` or ``docs/x.md``).
         resolved = (cwd / target).resolve()
     try:
         rel = resolved.relative_to(cwd)
     except ValueError:
         return None
-    if not rel.is_file() or "evals" in rel.parts or not rel.parts or rel.parts[0] != "skills":
+    if (
+        not resolved.is_file()
+        or "evals" in rel.parts
+        or not rel.parts
+        or rel.parts[0] not in {"skills", "docs"}
+    ):
         return None
     return rel.as_posix()
 
@@ -381,6 +389,20 @@ def measure(scenario: Scenario, graph: dict[str, list[Link]], top: int) -> dict[
     reachable = _closure(graph, [scenario.entry], frozenset(CLASS_ORDER))
     words = {doc: word_count(pathlib.Path(doc)) for doc in reachable + mandatory}
     mandatory_set = set(mandatory)
+    all_docs = set(reachable) | mandatory_set
+    by_root = {
+        root: {
+            "mandatory_docs": sum(pathlib.PurePosixPath(doc).parts[0] == root for doc in mandatory),
+            "mandatory_words": sum(
+                words[doc] for doc in mandatory if pathlib.PurePosixPath(doc).parts[0] == root
+            ),
+            "reachable_docs": sum(pathlib.PurePosixPath(doc).parts[0] == root for doc in all_docs),
+            "reachable_words": sum(
+                words[doc] for doc in all_docs if pathlib.PurePosixPath(doc).parts[0] == root
+            ),
+        }
+        for root in ("skills", "docs")
+    }
     heavy = sorted(mandatory, key=lambda doc: -words[doc])[:top]
     heavy_reachable = sorted(
         (doc for doc in reachable if doc not in mandatory_set), key=lambda doc: -words[doc]
@@ -393,11 +415,16 @@ def measure(scenario: Scenario, graph: dict[str, list[Link]], top: int) -> dict[
         "mandatory_words": sum(words[doc] for doc in mandatory),
         "reachable_docs": len(set(reachable) | mandatory_set),
         "reachable_words": sum(words[doc] for doc in set(reachable) | mandatory_set),
+        "by_root": by_root,
         "top_mandatory": [
             {"doc": doc, "words": words[doc], "via": _strongest_class(graph, doc, mandatory_set)}
             for doc in heavy
         ],
         "top_conditional": [{"doc": doc, "words": words[doc]} for doc in heavy_reachable],
+        "reachable": [
+            {"doc": doc, "words": words[doc], "mandatory": doc in mandatory_set}
+            for doc in sorted(all_docs)
+        ],
         "mandatory": [
             {"doc": doc, "words": words[doc], "via": _strongest_class(graph, doc, mandatory_set)}
             for doc in mandatory
@@ -459,6 +486,11 @@ def _print_report(results: list[dict[str, Any]], transcripts: dict[str, Any] | N
             f"   mandatory: {result['mandatory_words']} words / {result['mandatory_docs']} docs"
             f"   reachable: {result['reachable_words']} words / {result['reachable_docs']} docs"
         )
+        for root, group in result["by_root"].items():
+            print(
+                f"   {root}/: mandatory {group['mandatory_words']} words / {group['mandatory_docs']} docs"
+                f"; reachable {group['reachable_words']} words / {group['reachable_docs']} docs"
+            )
         print("   heaviest mandatory docs:")
         for row in result["top_mandatory"]:
             print(f"     {row['words']:>6}  {row['doc']}  [{row['via']}]")

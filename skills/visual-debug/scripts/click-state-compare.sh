@@ -127,10 +127,16 @@ if [ -n "$CLICK_TARGET_IDS" ] || [ -n "$VIEWPORTS" ]; then
   fi
 fi
 
+EXPERIENCE_BINDING=""
+if [ -f "$REF_DIR/fast-qa.json" ] && [ -f "$REF_DIR/transition-spec.json" ]; then
+  EXPERIENCE_BINDING="$(PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.experience \
+    "$REF_DIR" click "$ORIG_URL" "$IMPL_URL")"
+fi
 NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 {
   echo "# click-state-compare"
   echo "# generated: $NOW"
+  if [ -n "$EXPERIENCE_BINDING" ]; then echo "$EXPERIENCE_BINDING"; fi
   echo "# max targets: $MAX_CLICK_TARGETS"
   echo "# target ids: ${CLICK_TARGET_IDS:-<sample>}"
   echo
@@ -316,9 +322,13 @@ if [ "$DECLARED_ONLY" -ne 1 ]; then
   fi
 fi
 
-# Declared targets run first and bypass MAX_CLICK_TARGETS. Deduplicate by
-# selector so the same observed control is not rechecked via discovery.
-awk -F '\t' 'NF >= 4 && $4 != "" && !seen[$4]++' \
+# Declared states may share a selector but use different setup sequences.
+# Keep every uniquely named obligation; only discovery deduplicates selectors.
+if ! awk -F '\t' 'NF >= 4 && seen[$1]++ { bad = 1 } END { exit bad }' "$DECLARED_TARGETS_FILE"; then
+  echo "UNMEASURABLE: declared click states require unique ids" >> "$RESULT"
+  exit 2
+fi
+awk -F '\t' 'NF >= 4 && $4 != "" { if (FILENAME == ARGV[1] || !seen[$4]) print; seen[$4] = 1 }' \
   "$DECLARED_TARGETS_FILE" "$DISCOVERED_TARGETS_FILE" > "$TARGETS_FILE"
 
 if [ ! -s "$TARGETS_FILE" ]; then
@@ -386,12 +396,21 @@ for VP in "${VP_LIST[@]}"; do
     {
       echo "## $NAME ($TTYPE) [$VP_LABEL] — id: $TARGET_ID"
       echo "selector: $SELECTOR"
+      if [ -n "$EXPERIENCE_BINDING" ]; then echo "# row ${EXPERIENCE_BINDING#\# }"; fi
       echo "# row generated: $(date -u +"%Y-%m-%dT%H:%M:%SZ")"
       echo
     } >> "$RESULT"
 
     COMPARE_LOG="$(mktemp "${TMPDIR:-/tmp}/click-state-compare.XXXXXX")"
-    bash "$COMPARE" "$SESSION-cs${VP_SESSION_SUFFIX}-$RUN_COUNT" "$ORIG_URL" "$IMPL_URL" \
+    VIDEO_COMPARE_TRANSITION_SPEC=""
+    [ ! -f "$TRANSITION_SPEC" ] || VIDEO_COMPARE_TRANSITION_SPEC="$TRANSITION_SPEC"
+    export VIDEO_COMPARE_TRANSITION_SPEC
+    SETUP_TARGET_ID=""
+    if awk -F '\t' -v id="$TARGET_ID" -v selector="$SELECTOR" \
+        '$1 == id && $4 == selector { found = 1 } END { exit !found }' "$DECLARED_TARGETS_FILE"; then
+      SETUP_TARGET_ID="$TARGET_ID"
+    fi
+    VIDEO_COMPARE_TARGET_ID="$SETUP_TARGET_ID" bash "$COMPARE" "$SESSION-cs${VP_SESSION_SUFFIX}-$RUN_COUNT" "$ORIG_URL" "$IMPL_URL" \
          "$TARGET_DIR" "click:$SELECTOR" </dev/null > "$COMPARE_LOG" 2>&1
     COMPARE_STATUS=$?
     cat "$COMPARE_LOG" >> "$RESULT"
@@ -426,7 +445,19 @@ for VP in "${VP_LIST[@]}"; do
       python3 -m ui_clone.interaction_frame_retention "$TARGET_DIR" \
       --jitter "${UI_CLONE_VMC_JITTER_FRAMES:-1}" >> "$RESULT" 2>&1
     rm -f "$TARGET_DIR/checker-limit.json" "$TARGET_DIR/network-probe.json"
-    if [ "$COMPARE_STATUS" -eq 1 ]; then
+    if [ "$COMPARE_STATUS" -eq 1 ] && python3 - "$TARGET_DIR/selector-setup.json" <<'PY_SETUP'
+import json, sys
+try:
+    plan = json.load(open(sys.argv[1]))
+except FileNotFoundError:
+    plan = {"enabled": False}  # Legacy comparator output.
+except (OSError, ValueError):
+    raise SystemExit(1)
+raise SystemExit(0 if plan.get("enabled") is False else 1)
+PY_SETUP
+    then
+      # Setup-dependent targets cannot be diagnosed from an idle-page click.
+      # Skipping this optional probe leaves the original divergence unresolved.
       # A diverging click may be a lazily fetched asset arriving over the network on one side only.
       # Record both sides' first-fetch timing, bytes and settled open state; the receipt is written only
       # when all hold, and is never a pass.
@@ -435,6 +466,8 @@ for VP in "${VP_LIST[@]}"; do
         "$TARGET_DIR/network-probe.json" >> "$RESULT" 2>&1 \
         && PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.motion_receipts click \
           "$TARGET_DIR" "$TARGET_DIR/network-probe.json" "$RESULT" "$TARGET_ID" "$VP_LABEL" >> "$RESULT" 2>&1 || true
+    elif [ "$COMPARE_STATUS" -eq 1 ]; then
+      echo "# Idle-page network diagnostic skipped: selector setup required or unavailable; measured divergence remains unresolved." >> "$RESULT"
     fi
     echo >> "$RESULT"
   done 3< "$TARGETS_FILE"

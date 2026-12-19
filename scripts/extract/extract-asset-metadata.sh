@@ -7,7 +7,7 @@
 #   <ref-dir>/head.json
 #   <ref-dir>/fonts.json
 #   <ref-dir>/visible-images.json
-#   <ref-dir>/css/*.css                 (linked and captured inline styles)
+#   <ref-dir>/css/*.css                 (linked, inline and document-adopted styles)
 #   <ref-dir>/css/variables.txt
 #
 # This script is intentionally metadata-focused. Asset file transfer to an
@@ -55,14 +55,66 @@ IFS= read -r -d '' JS <<'JS' || true
     .filter((name) => typeof name === 'string' && name);
   const stylesheetUrls = new Set();
   const cssSources = [];
-  document.head.querySelectorAll('link[rel~="stylesheet"], link[as="style"], style').forEach((node) => {
+  let capturedCssBytes = 0;
+  const readRules = (sheet, baseUrl) => {
+    try {
+      const rules = [];
+      let bytes = 0;
+      let hasImports = false;
+      for (const rule of sheet.cssRules) {
+        const text = rule.cssText + '\n';
+        bytes += new TextEncoder().encode(text).length;
+        if (bytes > 2 * 1024 * 1024 || capturedCssBytes + bytes > 8 * 1024 * 1024) {
+          return { error: 'cssom-size-limit' };
+        }
+        hasImports ||= rule.type === CSSRule.IMPORT_RULE;
+        rules.push(text);
+      }
+      capturedCssBytes += bytes;
+      return { text: rules.join(''), baseUrl, hasImports };
+    } catch (_) {
+      return { error: 'cssom-unreadable' };
+    }
+  };
+  const captureCssom = (node, href) => {
+    // Read only rules the current page can already access; never fetch with cookies.
+    try {
+      const sheet = node.sheet;
+      if (new URL(href).origin !== location.origin || !sheet
+          || new URL(sheet.href).origin !== location.origin) return null;
+      return readRules(sheet, sheet.href);
+    } catch (_) {
+      return { error: 'cssom-unreadable' };
+    }
+  };
+  // Late component styles can be siblings of scripts in the body. Preserve
+  // their position in the document cascade, leaving embedded SVG styles in place.
+  document.querySelectorAll('link[rel~="stylesheet"], link[as="style"], style').forEach((node) => {
+    if (node.namespaceURI && node.namespaceURI !== 'http://www.w3.org/1999/xhtml') return;
+    const location = document.body?.contains(node) ? 'body' : 'head';
     if (node.tagName === 'STYLE') {
-      cssSources.push({ type: 'inline', text: node.textContent || '' });
+      cssSources.push({ type: 'inline', text: node.textContent || '', baseUrl: document.baseURI,
+        location, media: node.media || '', disabled: Boolean(node.sheet?.disabled) });
     } else {
       const href = absUrl(node.href || node.getAttribute('href'));
-      if (href) cssSources.push({ type: 'link', url: href });
+      if (href) cssSources.push({
+        type: 'link', url: href, media: node.media || '', disabled: Boolean(node.disabled),
+        location, rel: node.rel || '',
+        browserCapture: captureCssom(node, href)
+      });
     }
   });
+  // Constructed sheets follow the document's tree-ordered sheets. Shadow
+  // roots own separate cascades and must never leak into this list.
+  const adopted = Array.from(document.adoptedStyleSheets || []);
+  for (const sheet of adopted) {
+    cssSources.push({
+      type: 'inline', location: 'adopted', media: sheet.media?.mediaText || '',
+      disabled: Boolean(sheet.disabled), baseUrl: document.baseURI,
+      provenance: 'browser-cssom', exactSourceBytes: false,
+      ...readRules(sheet, document.baseURI)
+    });
+  }
   document.querySelectorAll('link[rel~="stylesheet"], link[as="style"]').forEach((link) => {
     const href = absUrl(link.href || link.getAttribute('href'));
     if (href) stylesheetUrls.add(href);
@@ -87,6 +139,7 @@ IFS= read -r -d '' JS <<'JS' || true
     lang: document.documentElement ? (document.documentElement.lang || '') : '',
     favicon,
     viewport,
+    shadowCoverage: {scope: 'open-hosts-in-light-dom', count: 0, hosts: [], truncated: false},
     stylesheets: [...stylesheetUrls],
     cssSources
   };
@@ -211,8 +264,62 @@ IFS= read -r -d '' JS <<'JS' || true
       ...rectPayload(rect)
     });
   });
-  document.querySelectorAll('*').forEach((el) => {
+  // A fixed child may be the only painted part of a zero-size host. Record
+  // layout hints, without copying text, form values, markup or script content.
+  const shadowHints = head.shadowCoverage.layout = {
+    scope: 'first-open-root-per-light-host', scanned: 0, truncated: false,
+    unavailable: 0, boxes: [], nestedHosts: 0
+  };
+  const inspectShadow = (root, hostIndex) => {
+    try {
+      if (typeof root.querySelectorAll !== 'function') {
+        shadowHints.unavailable++;
+        return;
+      }
+      if (shadowHints.scanned >= 2048) { shadowHints.truncated = true; return; }
+      const nodes = root.querySelectorAll('*');
+      for (const [index, el] of nodes.entries()) {
+        if (shadowHints.scanned >= 2048 || shadowHints.boxes.length >= 64) {
+          shadowHints.truncated = true;
+          break;
+        }
+        shadowHints.scanned++;
+        if (el.shadowRoot) shadowHints.nestedHosts++;
+        const rect = el.getBoundingClientRect();
+        if (!hasLayoutBox(rect)) continue;
+        const style = getComputedStyle(el);
+        const control = el.matches('button, [role="button"], [role="dialog"], dialog, [aria-modal="true"]');
+        if (!control && !['fixed', 'sticky'].includes(style.position)) continue;
+        shadowHints.boxes.push({
+          hostIndex, index, tag: el.tagName.toLowerCase(), control, position: style.position,
+          visibility: style.visibility, opacity: style.opacity,
+          viewportRect: {x: rect.left, y: rect.top, width: rect.width, height: rect.height}
+        });
+      }
+    } catch (_) {
+      shadowHints.unavailable++;
+    }
+  };
+  document.querySelectorAll('*').forEach((el, index) => {
     const rect = el.getBoundingClientRect();
+    // A display:contents host can have a zero rect around a full viewport.
+    // Record the gap without flattening the shadow cascade or serializing its content.
+    const root = el.shadowRoot;
+    if (root) {
+      const coverage = head.shadowCoverage;
+      coverage.count++;
+      if (coverage.hosts.length < 64) {
+        inspectShadow(root, index);
+        coverage.hosts.push({
+          index, host: firstClassSelector(el), ...rectPayload(rect),
+          childElements: root.childElementCount, sheets: root.styleSheets.length,
+          adopted: root.adoptedStyleSheets?.length || 0
+        });
+      } else {
+        coverage.truncated = true;
+        shadowHints.truncated = true;
+      }
+    }
     if (!hasLayoutBox(rect)) return;
     const style = getComputedStyle(el);
     addComputedImages(el, style, rect);
@@ -244,7 +351,7 @@ IFS= read -r -d '' JS <<'JS' || true
   });
 
   const fontFaces = [];
-  for (const sheet of document.styleSheets) {
+  for (const sheet of [...document.styleSheets, ...adopted]) {
     try {
       for (const rule of sheet.cssRules || []) {
         if (rule.type !== CSSRule.FONT_FACE_RULE) continue;
@@ -371,6 +478,12 @@ def _safe_css_name(url: str, index: int, used: set[str]) -> str:
     return candidate
 
 
+def _has_css_import(text: str) -> bool:
+    # An imported sheet is not mirrored by downloading its parent stylesheet.
+    without_comments = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
+    return re.search(r"@import\b", without_comments, re.IGNORECASE) is not None
+
+
 def _download_css(urls: list[str]) -> list[dict[str, object]]:
     records: list[dict[str, object]] = []
     used = {p.name for p in css_dir.glob("*.css")}
@@ -405,7 +518,10 @@ def _download_css(urls: list[str]) -> list[dict[str, object]]:
             records.append({"url": url, "path": f"css/{filename}", "status": "failed", "error": str(exc)})
             continue
         if dest.is_file() and dest.stat().st_size > 0:
-            records.append({"url": url, "path": f"css/{filename}", "status": "downloaded", "bytes": bytes_written})
+            records.append({
+                "url": url, "path": f"css/{filename}", "status": "downloaded", "bytes": bytes_written,
+                "hasImports": _has_css_import(dest.read_text(encoding="utf-8", errors="replace")),
+            })
         else:
             dest.unlink(missing_ok=True)
             records.append({"url": url, "path": f"css/{filename}", "status": "failed", "error": "empty body"})
@@ -435,22 +551,70 @@ head = payload.get("head") if isinstance(payload.get("head"), dict) else {}
 if source_url and not head.get("sourceUrl"):
     head["sourceUrl"] = source_url
 stylesheets = [url for url in head.get("stylesheets", []) if isinstance(url, str)]
+css_sources = head.pop("cssSources", [])
 css_downloads = _download_css(stylesheets)
+captures = {
+    source.get("url"): source.get("browserCapture")
+    for source in css_sources if isinstance(source, dict) and source.get("type") == "link"
+}
+page_origin = urlparse(str(head.get("url", "")))
+for record in css_downloads:
+    capture = captures.get(record["url"])
+    # Successful HTTP retrieval does not resolve imports observed in the browser.
+    if isinstance(capture, dict) and capture.get("hasImports") is True:
+        record["hasImports"] = True
+    # Never use a browser observation to override the downloader's SSRF rejection.
+    if record["status"] != "failed" or not isinstance(capture, dict):
+        continue
+    text = capture.get("text")
+    origin = urlparse(str(record["url"]))
+    if (
+        not isinstance(text, str) or not text.strip()
+        or len(text.encode("utf-8")) > 2 * 1024 * 1024
+        or capture.get("baseUrl") != record["url"]
+        or (origin.scheme, origin.netloc) != (page_origin.scheme, page_origin.netloc)
+    ):
+        continue
+    (ref_dir / str(record["path"])).write_text(text, encoding="utf-8")
+    record.update({
+        "status": "captured", "downloadStatus": "failed", "provenance": "browser-cssom",
+        "exactSourceBytes": False, "baseUrl": record["url"],
+        "bytes": len(text.encode("utf-8")),
+        "hasImports": capture.get("hasImports") is True or _has_css_import(text),
+    })
 head["cssDownloads"] = css_downloads
 download_by_url = {
-    row["url"]: row for row in css_downloads if row.get("status") == "downloaded"
+    row["url"]: row for row in css_downloads if row.get("status") in {"downloaded", "captured"}
 }
 ordered_css = []
-for index, source in enumerate(head.pop("cssSources", []), start=1):
+unavailable_adopted = []
+adopted_bytes = 0
+for index, source in enumerate(css_sources, start=1):
     if not isinstance(source, dict):
         continue
     if source.get("type") == "inline":
         css_text = source.get("text")
-        if not isinstance(css_text, str) or not css_text.strip():
+        adopted = source.get("location") == "adopted"
+        if adopted:
+            size = len(css_text.encode("utf-8")) if isinstance(css_text, str) else 0
+            error = source.get("error")
+            if size > 2 * 1024 * 1024 or adopted_bytes + size > 8 * 1024 * 1024:
+                error = "cssom-size-limit"
+            if error or not isinstance(css_text, str):
+                unavailable_adopted.append({"index": index, "error": error or "cssom-unreadable"})
+                continue
+            adopted_bytes += size
+        elif not isinstance(css_text, str) or not css_text.strip():
             continue
         path = css_dir / f"inline-{index:04d}.css"
         path.write_text(css_text, encoding="utf-8")
-        ordered_css.append({"type": "inline", "path": f"css/{path.name}"})
+        ordered_css.append({
+            "type": "inline", "path": f"css/{path.name}",
+            "baseUrl": source.get("baseUrl", head.get("url", "")),
+            "location": source.get("location", "head"),
+            "media": source.get("media", ""), "disabled": source.get("disabled", False),
+            **({"provenance": "browser-cssom", "exactSourceBytes": False} if adopted else {}),
+        })
     elif source.get("type") == "link":
         url = source.get("url")
         if isinstance(url, str):
@@ -459,9 +623,24 @@ for index, source in enumerate(head.pop("cssSources", []), start=1):
                 "type": "link",
                 "url": url,
                 "path": record.get("path") if record else None,
-                "status": "downloaded" if record else "unavailable",
+                "status": record["status"] if record else "unavailable",
+                "baseUrl": url, "media": source.get("media", ""),
+                "location": source.get("location", "head"), "rel": source.get("rel", "stylesheet"),
+                "disabled": source.get("disabled", False),
+                **({"provenance": "browser-cssom", "exactSourceBytes": False}
+                   if record and record.get("status") == "captured" else {}),
             })
 head["cssSources"] = ordered_css
+missing_css = [row["url"] for row in css_downloads if row["status"] not in {"downloaded", "captured"}]
+normalized_css = [row["url"] for row in css_downloads if row["status"] == "captured"]
+import_dependencies = [row["url"] for row in css_downloads if row.get("hasImports")]
+head["cssCoverage"] = {
+    "scope": "observed-stylesheets",
+    "complete": not missing_css and not import_dependencies and not unavailable_adopted,
+    "unavailableAdopted": unavailable_adopted,
+    "unavailable": missing_css, "normalizedCssom": normalized_css,
+    "unresolvedImportDependencies": import_dependencies,
+}
 _write_json(ref_dir / "head.json", head)
 
 fonts = payload.get("fonts") if isinstance(payload.get("fonts"), dict) else {}
@@ -490,9 +669,12 @@ ordered_css_paths = [
     for row in ordered_css
     if isinstance(row.get("path"), str)
 ]
-ordered_css_paths.extend(
-    path for path in sorted(css_dir.glob("*.css")) if path not in ordered_css_paths
-)
+# A retry may reuse the directory after an adopted sheet disappeared.
+# Keep older artifacts on disk but only derive tokens from this visit.
+for record in download_by_url.values():
+    path = ref_dir / record["path"]
+    if path not in ordered_css_paths:
+        ordered_css_paths.append(path)
 variables = _extract_variables(ordered_css_paths)
 variables_txt = css_dir / "variables.txt"
 if variables:
@@ -526,9 +708,15 @@ summary = {
         "visibleImages": len(images),
         "stylesheets": len(stylesheets),
         "cssDownloaded": sum(1 for row in css_downloads if row.get("status") == "downloaded"),
+        "cssCaptured": len(normalized_css),
+        "cssCoverage": head["cssCoverage"],
+        "shadowCoverage": head.get("shadowCoverage"),
         "cssVariables": len(variables),
     },
-    "defects": [],
+    "defects": [] if head["cssCoverage"]["complete"] else [{
+        "code": "incomplete-css-coverage", "urls": missing_css + import_dependencies,
+        **({"unavailableAdopted": unavailable_adopted} if unavailable_adopted else {}),
+    }],
     "errors": [],
 }
 print(json.dumps(summary, indent=2))

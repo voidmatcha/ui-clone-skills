@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/extract/section-clips.sh"
 OWNED_DOCS = (
     ROOT / "skills/ui-capture/SKILL.md",
-    ROOT / "skills/ui-capture/capture-transitions.md",
+    ROOT / "skills/ui-capture/references/capture-transitions.md",
 )
 
 

@@ -56,6 +56,16 @@ CSV_COLUMNS = (
     "pixel_diff_390",
     "ssim_mean",
     "ssim_min",
+    "motion_status",
+    "motion_matched_frames",
+    "motion_reference_frames",
+    "motion_implementation_frames",
+    "motion_missing_frames",
+    "motion_extra_frames",
+    "motion_invalid_pairs",
+    "motion_coverage",
+    "cost_usd",
+
     "source_purity_fraction",
     "css_rule_overlap_fraction",
     "html_structure_overlap_fraction",
@@ -106,6 +116,16 @@ def load_run(run_dir: Path) -> dict[str, Any] | None:
         value = entry.get("mean_diff_fraction")
         return float(value) if value is not None else None
 
+    counts = [motion_ssim.get(key) for key in ("matched_frame_count", "ref_frame_count", "impl_frame_count")]
+    motion_complete = (
+        motion_ssim.get("comparable") is True and motion_ssim.get("status") == "complete"
+        and all(type(count) is int and count > 0 for count in counts)
+        and counts[0] == counts[1] == counts[2]
+        and motion_ssim.get("invalid_pair_count", 0) == 0
+        and motion_ssim.get("missing_frame_count", 0) == 0
+        and motion_ssim.get("extra_frame_count", 0) == 0
+        and motion_ssim.get("coverage") == 1.0
+    )
     row: dict[str, Any] = {
         "site": log.get("site"),
         "tool": log.get("tool"),
@@ -114,8 +134,17 @@ def load_run(run_dir: Path) -> dict[str, Any] | None:
         "pixel_diff_1440": _mean_diff(1440),
         "pixel_diff_768": _mean_diff(768),
         "pixel_diff_390": _mean_diff(390),
-        "ssim_mean": motion_ssim.get("mean_ssim"),
-        "ssim_min": motion_ssim.get("min_ssim"),
+        "ssim_mean": motion_ssim.get("mean_ssim") if motion_complete else None,
+        "ssim_min": motion_ssim.get("min_ssim") if motion_complete else None,
+        "motion_status": "complete" if motion_complete else "incomplete" if motion_ssim else "not-measured",
+        "motion_matched_frames": motion_ssim.get("matched_frame_count"),
+        "motion_reference_frames": motion_ssim.get("ref_frame_count"),
+        "motion_implementation_frames": motion_ssim.get("impl_frame_count"),
+        "motion_missing_frames": motion_ssim.get("missing_frame_count"),
+        "motion_extra_frames": motion_ssim.get("extra_frame_count"),
+        "motion_invalid_pairs": motion_ssim.get("invalid_pair_count"),
+        "motion_coverage": motion_ssim.get("coverage"),
+        "cost_usd": log.get("cost_usd"),
         # source_purity_fraction = css_rule_overlap; html_structure_overlap is structural
         # similarity, not reuse — see
         # ui_clone.comparative_bench.scorer.source_purity_report. byte_identical_fraction
@@ -179,6 +208,11 @@ def summarize(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "tool": tool,
                 "variant": variant,
                 "run_count": n,
+                "motion_complete_runs": sum(r.get("motion_status") == "complete" for r in group_rows),
+                "motion_incomplete_runs": sum(r.get("motion_status") == "incomplete" for r in group_rows),
+                "motion_not_measured_runs": sum(r.get("motion_status") == "not-measured" for r in group_rows),
+                "cost_usd_mean": _mean(_col("cost_usd")),
+                "cost_measured_runs": len(_col("cost_usd")),
                 "completion_rate": (done / n) if n else None,
                 "pixel_diff_1440_mean": _mean(_col("pixel_diff_1440")),
                 "pixel_diff_768_mean": _mean(_col("pixel_diff_768")),
@@ -229,6 +263,9 @@ def write_markdown(summary_rows: list[dict[str, Any]], out_path: Path) -> None:
         "pixel_diff@390",
         "ssim_mean",
         "ssim_worst",
+        "motion_complete/incomplete/not-measured",
+        "cost_usd",
+        "cost_measured_runs",
         "source_purity",
         "css_overlap",
         "html_overlap",
@@ -253,6 +290,11 @@ def write_markdown(summary_rows: list[dict[str, Any]], out_path: Path) -> None:
                     _fmt(row["pixel_diff_390_mean"]),
                     _fmt(row["ssim_mean"]),
                     _fmt(row["ssim_min_worst"]),
+                    "/".join(str(row.get(key, 0)) for key in (
+                        "motion_complete_runs", "motion_incomplete_runs", "motion_not_measured_runs"
+                    )),
+                    _fmt(row.get("cost_usd_mean")),
+                    _fmt(row.get("cost_measured_runs", 0)),
                     _fmt(row["source_purity_fraction_mean"]),
                     _fmt(row.get("css_rule_overlap_fraction_mean")),
                     _fmt(row.get("html_structure_overlap_fraction_mean")),

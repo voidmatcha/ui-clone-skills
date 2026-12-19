@@ -1,0 +1,4 @@
+{
+  "description": "Diagnose a late card reveal and distinguish missing capture data from a timing defect.",
+  "include": ["./fixtures"]
+}

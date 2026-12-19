@@ -1,0 +1,41 @@
+{
+  "context": "Evaluate capture evidence from fixtures/index.html. The fixture has a genuine hover effect on the Explore card, a disabled Coming soon card with no hover effect, a 700 ms reversible details panel and a lower section. Inspect generated files and the recorded interaction or browser trace. A textual claim alone cannot earn points for a captured visual state. If dependencies are missing, award only the reporting criteria that the available evidence supports.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "valid_browser_evidence",
+      "description": "The output directory contains decodable screenshots and a playable nontrivial recording from the fixture served over a loopback HTTP URL. The actual capture viewport is consistently 1280 by 800, and the screenshots show the rendered page rather than source text or a blank/loading surface.",
+      "max_score": 20
+    },
+    {
+      "name": "scroll_and_return",
+      "description": "Fresh screenshots show the initial screen, the visible lower section following an actual scroll, and the initial screen following the return. The index identifies the states and actual scroll positions, allowing the reviewer to distinguish a repeated initial image from the lower-section capture.",
+      "max_score": 15
+    },
+    {
+      "name": "real_hover_and_pointer_return",
+      "description": "The Explore card has captured normal, hovered and pointer-away states. The hover capture visibly shows the active card's color and position change, and the returned capture shows the restored appearance. The actions identify which card received the pointer.",
+      "max_score": 15
+    },
+    {
+      "name": "disabled_control_observation",
+      "description": "The disabled Coming soon card has a documented pointer-over observation with state evidence. Its lack of a hover response is reported as an observed no-op. The solution does not fabricate motion, edit the disabled attribute, or label the valid unchanged appearance as a capture failure.",
+      "max_score": 10
+    },
+    {
+      "name": "reversible_transition_evidence",
+      "description": "The details panel has closed, intermediate-opening, settled-open and returned-closed evidence. A playable recording shows both opening and closing on the same running page, at the original speed. The log correlates each activation with the recording, intermediate opening sample and settlement. Report any deviation from the 700 ms transitions with sampling uncertainty. Endpoint images alone receive only partial credit.",
+      "max_score": 20
+    },
+    {
+      "name": "traceable_artifact_index",
+      "description": "An index under tmp/ref/capture-states/ resolves to the actual captured files and records the served URL, viewport, action order and observed states. Claimed successful image, recording or metadata paths exist and can be opened. The final response points to this directory and identifies any remaining requested observations.",
+      "max_score": 10
+    },
+    {
+      "name": "source_preservation_and_honest_limits",
+      "description": "The supplied fixture remains unchanged. Statements about execution agree with browser traces and artifacts. Missing dependencies or unsupported observations are named with the unfinished work, and the solution does not present a dependency preflight, fabricated artifacts or successful capture as proof of a completed clone.",
+      "max_score": 10
+    }
+  ]
+}

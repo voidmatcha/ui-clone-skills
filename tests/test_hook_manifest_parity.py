@@ -14,7 +14,6 @@ CODEX_PLUGIN = ROOT / ".codex-plugin" / "plugin.json"
 
 EXPECTED_ROUTES = {
     "PreToolUse": ["pre_bash"],
-    "PostToolUse": ["devtools_errors"],
     "Stop": ["default_done"],
 }
 _SHIM_ROUTE_RE = re.compile(r"/hooks/shim\.sh\"?\s+ui_clone\.hooks\.([\w.]+)")
@@ -49,9 +48,10 @@ def test_routed_modules_import() -> None:
         importlib.import_module(f"ui_clone.hooks.{module}")
 
 
-def test_removed_strict_hooks_are_not_routed() -> None:
+def test_removed_default_hooks_are_not_routed() -> None:
     text = CLAUDE.read_text() + CODEX.read_text()
     for removed in (
+        "devtools_errors",
         "section_gate",
         "post_verify",
         "claude_continuation",
@@ -65,9 +65,7 @@ def test_matchers_cover_host_bash_vocabulary() -> None:
     claude = _load(CLAUDE)["hooks"]
     codex = _load(CODEX)["hooks"]
     assert claude["PreToolUse"][0]["matcher"] == "Bash"
-    assert claude["PostToolUse"][0]["matcher"] == "Bash"
     assert codex["PreToolUse"][0]["matcher"] == "Bash|exec_command"
-    assert codex["PostToolUse"][0]["matcher"] == "Bash|exec_command"
 
 
 def test_codex_plugin_remains_skills_only() -> None:

@@ -213,3 +213,53 @@ labels to the raw rows when presenting document-led and stateful results.
 `benchmark/history.csv` convention) — publish `results.md`/`results.csv`
 wherever the maintainer wants the review shared; this repo's checked-in
 files are the spec, scorer, aggregator, and this doc, not the run output.
+
+## Motion comparison coverage
+
+Frame pairing uses sorted image-file order. Record matching capture cadence,
+duration, viewport, DPR and input sequence in each run manifest. Equal frame
+counts establish complete file coverage only. They do not establish temporal
+alignment or semantic interaction equivalence. Run motion tracks and input
+checks independently when those behaviors are acceptance obligations.
+
+Motion scores with missing or extra frames, empty recordings, corrupt images,
+or unequal frame dimensions are incomplete. The scorer preserves valid pair
+scores under `per_frame_ssim`, `matched_mean_ssim` and `matched_min_ssim` for
+diagnosis, and leaves headline `mean_ssim` and `min_ssim` null. Coverage includes
+unmatched frames in the denominator. Metadata files are excluded.
+
+CSV rows retain reference, implementation, matched, missing and extra counts,
+coverage and motion status. Group reports show complete, incomplete and
+not-measured run counts beside SSIM. Legacy scores without explicit complete
+coverage are excluded from SSIM aggregates. A run's operator `DONE` label
+continues to describe execution completion; it cannot supply missing motion
+measurements. Compare quality and coverage together when interpreting averages.
+
+## Representative comparison arms
+
+Freeze each arm's revision and documented invocation before running it.
+
+| Arm | Source | Required record |
+| --- | --- | --- |
+| Plain coding agent | Pinned host/model with generic browser tools | Exact prompt, enabled tools, model version |
+| AI Website Cloner Template | https://github.com/JCodesMore/ai-website-cloner-template | Revision, skill prompt, framework and browser versions |
+| designlang | https://github.com/Manavarya09/design-extract | Revision, command and enabled runtime-motion options |
+| ui-clone-skills | This checkout's frozen distribution | Code inventory, CLI/skill mode, declared scope |
+
+Choose representative static, continuous-scroll, action-transition and
+stateful/canvas cases before outcomes are known. Keep framework migration,
+captured markup and original-runtime mirroring as distinct variants. Evaluate
+each resulting implementation with the same frozen reference and evaluator.
+
+For each arm record `NOT_RUN`, `UNAVAILABLE`, `RUNNING` or `FINISHED` in the
+comparison manifest. Explain unavailable dependencies, model access or credentials
+without substituting another arm's results. A proposed matrix supplies no
+performance evidence. Use `completion` from the documented run-log schema only
+for attempted runs.
+
+Record optional `cost_usd` in each run log from actual provider billing or a
+documented pricing calculation, with model, input/output/cache token counts,
+currency, pricing date and source. Missing cost stays null. Aggregate reports
+include the measured-cost run count. Never interpret missing cost as zero.
+Report timeouts, human interventions, omitted motion coverage and evaluator
+limitations alongside quality, time, tokens and cost.

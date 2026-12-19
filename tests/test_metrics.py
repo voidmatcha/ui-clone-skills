@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from ui_clone.metrics import defect_severity, multiscale_ssim, severity
+from ui_clone.metrics import _load_gray, _ssim_at, defect_severity, multiscale_ssim, severity
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -33,12 +33,26 @@ def _gradient(h: int = 100, w: int = 100) -> np.ndarray:
 
 
 def test_multiscale_ssim_identical(tmp_path: Path) -> None:
-    """Identical images → score > 0.99."""
+    """Identical images keep their exact score."""
     arr = _gradient()
     ref = _make_image(arr, tmp_path)
     impl = _make_image(arr.copy(), tmp_path)
     score = multiscale_ssim(ref, impl)
-    assert score > 0.99
+    assert score == 1.0
+
+
+def test_multiscale_ssim_sparse_change_on_light_surface(tmp_path: Path) -> None:
+    """Float32 covariance used to score this single grey-level step above one."""
+    ref, impl = tmp_path / "ref.png", tmp_path / "impl.png"
+    image = Image.new("L", (48, 48), 254)
+    image.save(ref)
+    image.putpixel((24, 24), 253)
+    image.save(impl)
+    a, b = _load_gray(ref), _load_gray(impl)
+    for scale in (0.25, 0.5, 1.0):
+        score = _ssim_at(a, b, scale)
+        assert score is not None and 0.9999 < score < 1.0
+    assert 0.9999 < multiscale_ssim(ref, impl) < 1.0
 
 
 def test_multiscale_ssim_different(tmp_path: Path) -> None:

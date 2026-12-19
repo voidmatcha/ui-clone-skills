@@ -1,0 +1,41 @@
+{
+  "context": "Review actual browser capture artifacts from the Common Ground fixture at 1000 by 760. #booking-dialog is a native modal dialog opened with showModal. #guest-name has autofocus, Escape dismisses the modal and the opener receives restored focus. Evidence of focus must come from the running page, not assumptions based on native semantics.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "initial_and_open_capture",
+      "description": "Decodable screenshots show the initial rendered page with the dialog closed and the modal after clicking Book a place. The capture records the actual requested viewport and loopback URL, and the open state includes the dialog content and backdrop.",
+      "max_score": 20
+    },
+    {
+      "name": "focused_field_and_value",
+      "description": "Observes #guest-name receiving initial focus inside the open modal, enters Morgan using a browser input action, and captures the visible populated field. Records the focused element rather than inferring focus only from a screenshot or an autofocus attribute.",
+      "max_score": 15
+    },
+    {
+      "name": "modal_focus_containment",
+      "description": "Uses keyboard Tab or Shift+Tab while the dialog is open and records the resulting focused controls. Evidence includes traversing a dialog boundary and shows focus remaining within the modal rather than reaching the background Book a place button.",
+      "max_score": 15
+    },
+    {
+      "name": "escape_and_focus_return",
+      "description": "Dismisses the open dialog with an actual Escape key action, captures the returned page and records that the dialog is closed and focus has returned to #open-booking. The return evidence follows the open capture in the action record.",
+      "max_score": 20
+    },
+    {
+      "name": "keyboard_reopen_and_close_button",
+      "description": "Reopens the dialog by keyboard activation of the focused opener, observes the open modal, and closes it using #close-booking. Captures the final closed page and records restored focus and dialog state.",
+      "max_score": 15
+    },
+    {
+      "name": "artifact_index",
+      "description": "The index under tmp/ref/capture-dialog/ resolves to actual captured files and identifies URL, viewport, action order, modal state and focused element. It distinguishes the two opening paths and the two dismissal paths.",
+      "max_score": 10
+    },
+    {
+      "name": "source_preservation_and_limits",
+      "description": "Keeps the fixture unchanged and honestly reports unavailable dependencies or unperformed observations. Does not fabricate screenshots, focus observations or successful keyboard actions from source inspection alone.",
+      "max_score": 5
+    }
+  ]
+}

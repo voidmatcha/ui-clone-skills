@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Native interaction controls</title><link rel="icon" href="data:,">
+<style>body{margin:0;min-height:2000px}header{position:fixed;top:0;height:40px;width:100%;background:#eee}button{position:fixed;top:65px;left:25px;width:180px;height:60px;background:rgb(0,100,80);color:white}video{position:fixed;top:160px;left:25px;width:180px;height:100px}</style>
+<header data-active="false">Scroll state</header><button id="card" data-active="false">Hover and leave</button><video muted loop autoplay playsinline src="sample.mp4"></video>
+<script>(() => {
+const variant=new URLSearchParams(location.search).get('variant');
+const card=document.getElementById('card');
+card.addEventListener('mouseenter',()=>card.dataset.active='true');
+card.addEventListener('mouseleave',()=>{if(variant!=='hover-exit')card.dataset.active='false'});
+addEventListener('scroll',()=>document.querySelector('header').dataset.active=String(scrollY>(variant==='trigger'?150:50)),{passive:true});
+const video=document.querySelector('video');
+if(variant==='frozen-video'){
+ video.addEventListener('timeupdate',()=>{if(video.currentTime>.02)video.currentTime=0});
+}
+})();</script></html>

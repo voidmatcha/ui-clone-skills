@@ -55,6 +55,32 @@ def test_baseline_outlier_rejects_short_or_unmeasured_samples() -> None:
     assert receipt([sample(), {k: v for k, v in sample().items() if k != "cloneSsim"}], requested=2) is None
 
 
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 10 ** 400])
+@pytest.mark.parametrize("field", ["cloneDiff", "cloneSsim", "baselineDiff", "baselineSsim"])
+def test_baseline_receipt_rejects_nonfinite_calibration(field: str, value: float) -> None:
+    assert receipt([{**sample(), field: value}, sample()], requested=2) is None
+    stored: dict[str, Any] = {"reason": cl.REASON_BASELINE_OUTLIER, "receipt": receipt()}
+    assert stored["receipt"] is not None
+    stored["receipt"]["samples"][0][field] = value
+    assert cl.validate_limit(stored) is False
+
+
+@pytest.mark.parametrize("field,value", [
+    ("cloneDiff", -0.1), ("baselineDiff", 1.1), ("cloneSsim", 1.1), ("baselineSsim", -1.1),
+])
+def test_baseline_receipt_rejects_out_of_range_calibration(field: str, value: float) -> None:
+    assert receipt([{**sample(), field: value}, sample()], requested=2) is None
+
+
+@pytest.mark.parametrize("threshold", [float("nan"), float("inf"), -0.1, 1.1])
+def test_baseline_receipt_rejects_invalid_thresholds(threshold: float) -> None:
+    assert cl.baseline_outlier_receipt([sample(), sample()], requested=2,
+                                     slice_threshold=threshold, ssim_threshold=0.9) is None
+    invalid_ssim = -1.1 if threshold == -0.1 else threshold
+    assert cl.baseline_outlier_receipt([sample(), sample()], requested=2,
+                                     slice_threshold=0.03, ssim_threshold=invalid_ssim) is None
+
+
 def test_limit_revalidates_from_its_receipt() -> None:
     good: dict[str, Any] = {"reason": cl.REASON_BASELINE_OUTLIER, "receipt": receipt()}
     assert cl.validate_limit(good) is True
@@ -146,6 +172,31 @@ def test_final_scope_requires_the_executed_canonical_widths() -> None:
     candidate["scope"]["executedWidths"] += [1024, 1280, 1600]
     assert cl.acceptance_scope_eligible(candidate) is True
     candidate["scope"].pop("executedWidths")
+    assert cl.acceptance_scope_eligible(candidate) is False
+
+
+def desktop_scope() -> dict[str, Any]:
+    return {"scope": {
+        "mode": "final", "acceptanceEligible": True, "acceptanceScope": "desktop",
+        "executedWidths": [1440], "requiredWidths": [1440],
+        "requiredRenderedWidths": [1440], "requiredBandWidths": [], "primaryWidth": 1440,
+    }}
+
+
+def test_explicit_desktop_scope_is_final_without_mobile_widths() -> None:
+    assert cl.acceptance_scope_eligible(desktop_scope()) is True
+
+
+@pytest.mark.parametrize("field,value", [
+    ("acceptanceScope", "unknown"), ("requiredWidths", []), ("requiredWidths", [1440, 390]),
+    ("requiredRenderedWidths", [1280]), ("requiredBandWidths", [1440]),
+    ("primaryWidth", True), ("primaryWidth", 1280), ("executedWidths", [True]),
+    ("executedWidths", [1440, 1440]), ("requiredWidths", [1440, 1440]),
+    ("executedWidths", [1440, -1]), ("bandWidths", [1440]),
+])
+def test_declared_scope_rejects_inconsistent_or_malformed_requirements(field: str, value: Any) -> None:
+    candidate = desktop_scope()
+    candidate["scope"][field] = value
     assert cl.acceptance_scope_eligible(candidate) is False
 
 
@@ -836,7 +887,7 @@ def test_fast_qa_report_and_markdown_carry_the_machine_load(tmp_path: Path, monk
         raise RuntimeError("health crashed")
 
     monkeypatch.setattr(qa, "run_health", crash)  # a crashed sweep still persists its report
-    code = qa.run_qa("https://r.test/", "http://i.test/", "demo", "s", ref_root=tmp_path, widths_override=[1440],
+    code = qa.run_qa("https://r.test/", "http://i.test/", "demo", "s", ref_root=tmp_path, widths_override=[1280],
                      slice_threshold=0.03, ssim_threshold=0.9)
     assert code == 1
     stored = json.loads((tmp_path / "demo" / "fast-qa-iteration.json").read_text())
@@ -1031,7 +1082,10 @@ def test_completion_command_rewrites_the_stored_block_after_the_motion_checks(
     assert stored.stat().st_mtime_ns == before  # the refresh cannot hide a later source edit from the staleness checks
     write_motion(ref_dir, SPLASH_CLEAN)
     assert completion.main(["demo", "--ref-root", str(ref_dir.parent)]) == 1
-    assert "completion: PASS_WITH_CHECKER_LIMITS" in capsys.readouterr().out
+    assert "completion: INCOMPLETE" in capsys.readouterr().out
+    refreshed = json.loads(stored.read_text())
+    assert refreshed["completion"]["motionFamilies"]["splash"]["status"] == "pass"
+    assert refreshed["acceptance"]["accepted"] is False  # Legacy fixture lacks final scope and input measurements.
 
 
 def test_repair_plan_tier_is_derived_from_the_current_motion_files(tmp_path: Path) -> None:
@@ -1062,7 +1116,7 @@ def test_fast_qa_report_records_the_capturing_checker_and_the_grader(
         raise RuntimeError("health crashed")
 
     monkeypatch.setattr(qa, "run_health", crash)
-    assert qa.run_qa("https://r.test/", "http://i.test/", "demo", "s", ref_root=tmp_path, widths_override=[1440],
+    assert qa.run_qa("https://r.test/", "http://i.test/", "demo", "s", ref_root=tmp_path, widths_override=[1280],
                      slice_threshold=0.03, ssim_threshold=0.9) == 1
     stored = json.loads((tmp_path / "demo" / "fast-qa-iteration.json").read_text())
     assert stored["checker"] == stamp_of("a") and stored["completion"]["gradedBy"] == stamp_of("a")
@@ -1132,7 +1186,7 @@ def run_crashed_qa(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str,
         raise RuntimeError("health crashed")
 
     monkeypatch.setattr(qa, "run_health", crash)
-    assert qa.run_qa("https://r.test/", "http://i.test/", "demo", "s", ref_root=tmp_path, widths_override=[1440],
+    assert qa.run_qa("https://r.test/", "http://i.test/", "demo", "s", ref_root=tmp_path, widths_override=[1280],
                      slice_threshold=0.03, ssim_threshold=0.9) == 1
     stored: dict[str, Any] = json.loads((tmp_path / "demo" / "fast-qa-iteration.json").read_text())
     return stored
@@ -1158,3 +1212,15 @@ def test_a_failing_stamp_never_stops_the_qa_report(tmp_path: Path, monkeypatch: 
     assert "treeSha256" not in stored["checker"] and "walk failed" in stored["checker"]["error"]
     assert stored["completion"]["tier"] == cl.TIER_INCOMPLETE
     assert "checker " not in (tmp_path / "demo" / "fast-qa-iteration.md").read_text()
+
+
+@pytest.mark.parametrize("other", [
+    {"slices": [{"pass": True, "selfCalibration": {"pass": False}}]},
+    {"slices": [{"pass": True, "rendered": {"pass": True, "status": "stale"}}]},
+    {"checks": [{"name": "keyframes-diff", "pass": True, "bindingDiffCount": 1}]},
+])
+def test_checker_limit_does_not_excuse_contradictory_passing_width(other: dict[str, Any]) -> None:
+    candidate = report({"1440": width([limited_row()]), "390": {"pass": True, **other}})
+    outcome = cl.completion_tier(candidate)
+    assert outcome["tier"] == cl.TIER_INCOMPLETE
+    assert any("390" in reason for reason in outcome["incompleteReasons"])

@@ -197,20 +197,43 @@ def ssim_trajectory(ref_frames_dir: Path, impl_frames_dir: Path) -> dict[str, An
 
     Frames are paired by sorted filename order (not by name equality) so
     ``frame_0001.png`` in one dir pairs with a differently-named first frame
-    in the other regardless of tool-specific naming conventions. Reuses
+    in the other regardless of tool-specific naming conventions. The operator
+    must bind equal capture cadence and input sequences separately. Incomplete
+    or invalid pairs retain diagnostic scores but cannot produce a headline
+    trajectory score. Reuses
     ``ui_clone.metrics.multiscale_ssim`` — SSIM itself is not reimplemented.
     """
-    ref_frames = sorted(p for p in ref_frames_dir.iterdir() if p.is_file())
-    impl_frames = sorted(p for p in impl_frames_dir.iterdir() if p.is_file())
+    extensions = {".png", ".jpg", ".jpeg", ".webp"}
+    ref_frames = sorted(p for p in ref_frames_dir.iterdir() if p.is_file() and p.suffix.lower() in extensions)
+    impl_frames = sorted(p for p in impl_frames_dir.iterdir() if p.is_file() and p.suffix.lower() in extensions)
     n = min(len(ref_frames), len(impl_frames))
-    scores = [multiscale_ssim(ref_frames[i], impl_frames[i]) for i in range(n)]
+    scores: list[float] = []
+    errors: list[str] = []
+    for ref, impl in zip(ref_frames, impl_frames):
+        try:
+            if _load_rgb_array(ref).shape != _load_rgb_array(impl).shape:
+                raise ValueError("frame dimensions differ")
+            scores.append(multiscale_ssim(ref, impl))
+        except (OSError, ValueError) as exc:
+            errors.append(f"{ref.name} / {impl.name}: {exc}")
+    complete = n > 0 and len(ref_frames) == len(impl_frames) and not errors
     return {
-        "matched_frame_count": n,
+        "status": "complete" if complete else "incomplete",
+        "comparable": complete,
+        "matched_frame_count": len(scores),
+        "paired_frame_count": n,
         "ref_frame_count": len(ref_frames),
         "impl_frame_count": len(impl_frames),
+        "missing_frame_count": max(0, len(ref_frames) - len(impl_frames)),
+        "extra_frame_count": max(0, len(impl_frames) - len(ref_frames)),
+        "invalid_pair_count": len(errors),
+        "coverage": len(scores) / max(len(ref_frames), len(impl_frames)) if ref_frames or impl_frames else 0.0,
+        "errors": errors,
         "per_frame_ssim": scores,
-        "mean_ssim": (sum(scores) / n) if n else None,
-        "min_ssim": min(scores) if scores else None,
+        "matched_mean_ssim": sum(scores) / len(scores) if scores else None,
+        "matched_min_ssim": min(scores) if scores else None,
+        "mean_ssim": sum(scores) / len(scores) if complete else None,
+        "min_ssim": min(scores) if complete else None,
     }
 
 

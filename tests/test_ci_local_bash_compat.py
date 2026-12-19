@@ -13,6 +13,20 @@ CI_LOCAL = ROOT / "scripts" / "ci" / "ci-local.sh"
 TEST_PARITY = ROOT / "scripts" / "ci" / "test-parity.sh"
 
 
+def test_serial_motion_tests_are_required_after_npm_ci() -> None:
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert workflow.index("run: npm ci") < workflow.index("run: bash scripts/ci/ci-local.sh --motion")
+    source = CI_LOCAL.read_text(encoding="utf-8")
+    assert '"${MOTION_TESTS[@]}" -n 0' in source
+    assert source.count('"${MOTION_IGNORE[@]}"') == 2
+    proc = subprocess.run(
+        ["bash", str(CI_LOCAL), "--motion"], capture_output=True, text=True, timeout=15,
+        env={**os.environ, "UI_RE_SKIP_CI_LOCAL": "0", "UI_CLONE_CHROMIUM_PATH": "/no/such/chrome"},
+    )
+    assert proc.returncode != 0
+    assert "motion requires Chrome or Chromium" in proc.stderr
+
+
 def test_ci_local_scopes_bash_compat_to_pytest_children() -> None:
     source = CI_LOCAL.read_text(encoding="utf-8")
 

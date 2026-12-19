@@ -44,10 +44,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ui_clone.fast.capture_block import blocked_recon_problem
-from ui_clone.fast.checker_limits import TIER_LIMITS, TIER_PASS, acceptance_scope_eligible
+from ui_clone.completion import _check_completion
+from ui_clone.fast.checker_limits import TIER_LIMITS
 from ui_clone.fast.motion_receipts import final_completion
-from ui_clone.fast.motion_receipts import newest_impl_mtime as _newest_impl_mtime
+
+# Compatibility export used by existing hook consumers.
+from ui_clone.fast.motion_receipts import newest_impl_mtime as _newest_impl_mtime  # noqa: F401
 from ui_clone.hooks._default import (
     CMD_WRAPPED_POSITION_PREFIX,
     _flag_value,
@@ -61,7 +63,6 @@ from ui_clone.hooks._default import (
     should_enforce_ref_for_session,
     target_ref_dir_for_ui_re_command,
 )
-from ui_clone.impl_inputs import snapshot_impl_inputs
 
 IMPL_ROOT_MARKER_NAME = ".default-done-impl-root"
 
@@ -163,95 +164,12 @@ def _resolve_impl_root(ref_dir: Path, project_root: Path) -> Path:
 
 def _qa_problem(ref_dir: Path, project_root: Path) -> str | None:
     """Blocking reason for `ref_dir`'s fast QA, or None when it is clean."""
-    component = ref_dir.name
-    blocked = blocked_recon_problem(load_json_safe(ref_dir / "recon.json"))
-    if blocked:
-        return f"'{component}': {blocked}"
-    qa_path = ref_dir / "fast-qa.json"
-    if not qa_path.is_file():
-        return (
-            f"'{component}': fast QA has not been run ({qa_path} is missing). "
-            f"Run: python -m ui_clone.fast qa <ref-url> <impl-url> {component} <session> "
-            f"--ref-root {ref_dir.parent} --impl-root impl"
-        )
-    report: dict[str, Any] | None = load_json_safe(qa_path)
-    if report is None:
-        return (
-            f"'{component}': fast QA report at {qa_path} is unreadable/corrupt. "
-            f"Re-run: python -m ui_clone.fast qa <ref-url> <impl-url> {component} <session> "
-            f"--ref-root {ref_dir.parent} --impl-root impl"
-        )
-    # The tier is re-derived from the stored rows and the motion results as they are now.
-    try:
-        derived = final_completion(report, ref_dir, _resolve_impl_root(ref_dir, project_root))
-    except Exception as exc:  # noqa: BLE001 - a Stop hook must block even on malformed evidence
-        return f"'{component}': completion could not be derived: {exc}. Re-run fast qa."
-    stale = sorted({str(f.get("resultFile")) for f in derived["motionFamilies"].values()
-                    if isinstance(f, dict) and f.get("status") == "stale"})
-    if stale and derived["fastQaTier"] == TIER_LIMITS:
-        return (
-            f"'{component}': motion results are older than the implementation they cover ({', '.join(stale)}). "
-            "Re-run the applicable motion checks, then fast qa."
-        )
-    stored = report.get("completion")
-    stored_fast = (stored.get("fastQaTier") or stored.get("tier")) if isinstance(stored, dict) else None
-    accepted = (derived["tier"] == TIER_PASS and report.get("pass") is True) or (
-        derived["tier"] == TIER_LIMITS and (
-            (derived["fastQaTier"] == TIER_PASS and report.get("pass") is True)
-            or (derived["fastQaTier"] == TIER_LIMITS and stored_fast == TIER_LIMITS)
-        )
-    )
-    if not accepted:
-        reasons = "; ".join(derived["incompleteReasons"][:3])
-        return (
-            f"'{component}': fast QA did not pass (pass={report.get('pass')!r}, tier={derived['tier']}, "
-            f"covers: {derived['coverageText']}) at {qa_path}"
-            + (f": {reasons}" if reasons else "")
-            + ". Fix the reported diffs, then re-run fast qa and the applicable motion checks."
-        )
-    if not acceptance_scope_eligible(report):
-        return (
-            f"'{component}': {qa_path} is an iteration-only QA report, not final acceptance evidence. "
-            "Run fast qa without --widths so the complete canonical sweep is recorded."
-        )
-    inputs = report.get("implementationInputs")
-    if inputs is not None:
-        if (not isinstance(inputs, dict) or not isinstance(inputs.get("root"), str)
-                or not Path(inputs["root"]).is_absolute() or not isinstance(inputs.get("files"), dict)
-                or inputs.get("error")):
-            return f"'{component}': implementation inputs are unmeasurable. Re-run fast qa with --impl-root."
-        excluded = inputs.get("excludedPaths", [])
-        if not isinstance(excluded, list) or not all(isinstance(path, str) for path in excluded):
-            return f"'{component}': implementation input exclusions are unreadable. Re-run fast qa."
-        current = snapshot_impl_inputs(Path(inputs["root"]), (Path(path) for path in excluded))
-        if current.get("error"):
-            return (
-                f"'{component}': implementation inputs are unmeasurable: {current['error']}. "
-                "Re-run fast qa with --impl-root."
-            )
-        if current != inputs:
-            return (
-                f"'{component}': fast QA is stale or implementation inputs are unavailable — "
-                "source, assets or configuration changed. Re-run fast qa with --impl-root."
-            )
-        return None
-    impl_root = _resolve_impl_root(ref_dir, project_root)
-    if (ref_dir / IMPL_ROOT_MARKER_NAME).is_file() and not impl_root.is_dir():
-        return f"'{component}': recorded implementation directory is missing ({impl_root}). Re-run fast qa."
-    if impl_root.is_dir():
-        try:
-            qa_mtime = qa_path.stat().st_mtime
-        except OSError:
-            qa_mtime = None
-        newest = _newest_impl_mtime(impl_root)
-        if qa_mtime is not None and newest is not None and newest > qa_mtime:
-            return (
-                f"'{component}': fast QA at {qa_path} is stale — implementation source under "
-                f"{impl_root} changed after it was written. Re-run: python -m ui_clone.fast qa "
-                f"<ref-url> <impl-url> {component} <session> --ref-root {ref_dir.parent} "
-                f"--impl-root {impl_root}"
-            )
-    return None
+    reason = _check_completion(
+        ref_dir, _resolve_impl_root(ref_dir, project_root), allow_legacy=True,
+        derive=final_completion,
+        recorded_impl_root=(ref_dir / IMPL_ROOT_MARKER_NAME).is_file(),
+    )["reason"]
+    return str(reason) if reason is not None else None
 
 
 def _tier_notice(ref_dir: Path, project_root: Path) -> str | None:

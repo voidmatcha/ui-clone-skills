@@ -23,11 +23,14 @@ exercises the real gating logic without needing agent-browser or a live page.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import stat
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills" / "visual-debug" / "scripts" / "hover-state-compare.sh"
@@ -380,3 +383,144 @@ def test_all_known_skips_require_positive_fallback_coverage(tmp_path: Path) -> N
         assert proc.returncode == expected, proc.stderr
         if expected == 2:
             assert "fallback verified none" in result.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("gap", [
+    None, "capped", "missing-runtime", "missing-side", "probe-error", "css-error",
+    "visible-target", "declared", "planned", "excluded", "failed", "unmeasurable",
+    "missing-viewport", "missing-css", "malformed-spec", "secondary-candidate",
+])
+def test_zero_measurements_require_complete_scoped_nonapplicability(
+    tmp_path: Path, gap: str | None,
+) -> None:
+    """Daybreak-shaped unused global CSS plus hidden devtools is not a measured PASS."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    block = "ZERO_MEASURED_COVERAGE=0" + source.split("ZERO_MEASURED_COVERAGE=0", 1)[1].split("\n{\n", 1)[0]
+    rows = [["unused", "synth-hover-css", r".hover\:scale-110"],
+            ["devtools", "synth-hover-css", ".leva-c-ctBOWy"]]
+    inventory = {"complete": True, "errors": [], "scannedElements": 104,
+                 "stylesheetCount": 2, "hoverRuleCount": 85, "visibleCandidates": 0}
+    sample: dict[str, object] = {rows[0][2]: False, rows[1][2]: "hidden",
+                               "__hoverInventory": inventory}
+    receipt: dict[str, object] = {"viewport": "1440x900", "ref": sample, "impl": sample}
+    pool = {"total": 2, "dropped": int(gap == "capped"), "selected": rows, "declared": []}
+    if gap == "missing-side":
+        receipt.pop("impl")
+    if gap == "probe-error":
+        sample[rows[0][2]] = None
+    if gap == "css-error":
+        inventory.update(complete=False, errors=["cssom-unreadable"])
+    if gap == "visible-target":
+        inventory["visibleCandidates"] = 1
+    if gap == "missing-viewport":
+        receipt["viewport"] = "390x900"
+    artifacts: dict[str, object] = {
+        "pool.json": pool, "declared.json": rows[:1] if gap == "declared" else [],
+        "plan.json": [{"id": "hover"}] if gap == "planned" else [],
+        "hover-css-rules.json": {"status": "pass", "rules": [{"selector": ".unused:hover"}]},
+        "hover-fallback.json": {"runtimeScanned": False, "status": "skip", "entries": []},
+    }
+    for name, artifact in artifacts.items():
+        (tmp_path / name).write_text(json.dumps(artifact), encoding="utf-8")
+    (tmp_path / "runtime.jsonl").write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+    (tmp_path / "skips.txt").write_text(".excluded" if gap == "excluded" else "", encoding="utf-8")
+    if gap == "missing-runtime":
+        (tmp_path / "runtime.jsonl").unlink()
+    if gap == "missing-css":
+        (tmp_path / "hover-css-rules.json").unlink()
+    if gap == "malformed-spec":
+        (tmp_path / "transition-spec.json").write_text("{", encoding="utf-8")
+    if gap == "secondary-candidate":
+        (tmp_path / "hover-candidates.json").write_text('{"candidates":[{"selector":".other"}]}')
+    result = tmp_path / "result.txt"
+    result.touch()
+    env = {**os.environ, "REF_DIR": str(tmp_path), "RESULT": str(result),
+           "RUN_COUNT": "0", "FALLBACK_RAN": "1", "VIEWPORTS": "1440x900",
+           "FAIL_COUNT": str(int(gap == "failed")),
+           "UNMEASURABLE_COUNT": str(int(gap == "unmeasurable")),
+           "HOVER_POOL_RECEIPT": str(tmp_path / "pool.json"),
+           "HOVER_INVENTORY_FILE": str(tmp_path / "runtime.jsonl"),
+           "DECLARED_HOVER_FILE": str(tmp_path / "declared.json"),
+           "PLAN_FILE": str(tmp_path / "plan.json"),
+           "SKIP_SELECTORS_FILE": str(tmp_path / "skips.txt")}
+    proc = subprocess.run(
+        ["bash", "-c", block + '\nprintf "%s/%s" "$ZERO_MEASURED_COVERAGE" "$HOVER_NOT_APPLICABLE"'],
+        env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == ("0/1" if gap is None else "1/0")
+    assert ("applicability: N/A" in result.read_text()) == (gap is None)
+    if gap is None:
+        from ui_clone.fast.motion_receipts import _hover_status
+
+        # Exercise the actual closing branch and its existing consumer. The
+        # family accepts the gate, while the text explicitly identifies N/A.
+        closing = "{\n" + source.split("ZERO_MEASURED_COVERAGE=0", 1)[1].split("\n{\n", 1)[1]
+        closing = closing.split('HOVER_RESULT_CLOSED=1', 1)[0]
+        subprocess.run(["bash", "-c", closing], env={**env, "DECLARED_COVERAGE_STATUS": "0",
+            "ZERO_MEASURED_COVERAGE": "0", "HOVER_NOT_APPLICABLE": "1", "FALLBACK_FAILED": "0"},
+            check=True, capture_output=True, text=True, timeout=10)
+        transitions = tmp_path / "transitions"
+        transitions.mkdir()
+        (transitions / "hover-state-result.txt").write_text(result.read_text(), encoding="utf-8")
+        assert "✅ no hover targets applicable (N/A)" in result.read_text()
+        assert "✅ all 0 measured" not in result.read_text()
+        status = _hover_status(tmp_path, {"hover": "CSS evidence"})
+        assert status is not None and status[0]["status"] == "pass" and status[1] == []
+
+
+@pytest.mark.parametrize("case,error", [
+    ("empty", None), ("hidden", None), ("button", None), ("hover-rule", None),
+    ("react-handler", None), ("inline-handler", None), ("click-handler", None),
+    ("pointer-none", None),
+    ("css-error", "cssom-unreadable"), ("invalid-selector", "hover-selector-unresolved"),
+    ("iframe", "opaque-subtree"), ("shadow", "opaque-subtree"),
+    ("unregistered-custom", None), ("unregistered-interactive", None),
+    ("registered-custom", "opaque-subtree"), ("custom-registry-unavailable", "opaque-subtree"),
+    ("customized-builtin", "opaque-subtree"),
+    ("scroll", "scroll-surface-unobserved"), ("loading", "not-ready"),
+    ("global-handler", "global-hover-handler"),
+])
+def test_runtime_hover_inventory_is_complete_only_for_observed_scope(
+    case: str, error: str | None,
+) -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    js = source.split('  PROBE_JS="$(cat <<\'JS\'\n', 1)[1].split("\nJS\n", 1)[0]
+    js = js.replace("__SELECTORS_B64__", base64.b64encode(b'[".target"]').decode())
+    harness = r"""
+const mode = process.argv[1];
+const el = {localName: mode === 'iframe' ? 'iframe' : 'div',
+  getAttribute: key => key === 'is' && mode === 'customized-builtin' ? 'custom-button' : null,
+  checkVisibility: () => mode !== 'hidden',
+  getBoundingClientRect: () => ({width: 100, height: 100}),
+  matches: () => mode === 'button' || mode === 'unregistered-interactive'};
+if (['unregistered-custom', 'unregistered-interactive', 'registered-custom', 'custom-registry-unavailable'].includes(mode))
+  el.localName = 'custom-wrapper';
+if (mode === 'shadow') el.shadowRoot = {};
+if (mode === 'react-handler') el.__reactProps$test = {onMouseEnter: () => {}};
+if (mode === 'inline-handler') el.onmouseover = () => {};
+if (mode === 'click-handler') el.onclick = () => {};
+global.window = {customElements: {get: () => ['registered-custom', 'customized-builtin'].includes(mode) ? function CustomElement() {} : undefined}};
+if (mode === 'custom-registry-unavailable') delete window.customElements;
+if (mode === 'global-handler') window.onpointermove = () => {};
+global.innerHeight = 900; global.innerWidth = 1440;
+global.getComputedStyle = () => ({display:'block', visibility:'visible', opacity:'1', cursor:'auto',
+  pointerEvents:mode === 'pointer-none' ? 'none' : 'auto'});
+const sheet = mode === 'css-error' ? {get cssRules() {throw Error('cross origin')}} :
+  {cssRules: [{selectorText: mode === 'hover-rule' || mode === 'invalid-selector' ? '.x:hover' : '.unused'}]};
+global.document = {readyState: mode === 'loading' ? 'loading' : 'complete', fonts: {status:'loaded'},
+  documentElement: {scrollHeight: mode === 'scroll' ? 1800 : 900, scrollWidth:1440},
+  body: {scrollHeight:900,scrollWidth:1440}, styleSheets:[sheet],
+  querySelectorAll: s => {if (s !== '*' && mode === 'invalid-selector') throw Error('bad selector'); return [el];}};
+console.log(PROBE);
+""".replace("PROBE", js.rstrip().rstrip(";"))
+    proc = subprocess.run(["node", "-e", harness, case], capture_output=True, text=True, timeout=10)
+    assert proc.returncode == 0, proc.stderr
+    sample = json.loads(proc.stdout)
+    inventory = sample["__hoverInventory"]
+    assert inventory["complete"] is (error is None)
+    if error:
+        assert error in inventory["errors"]
+    assert inventory["visibleCandidates"] == int(case in {"button", "hover-rule", "react-handler", "inline-handler", "click-handler", "unregistered-interactive"})
+    if case == "pointer-none":
+        assert sample[".target"] == "hidden"

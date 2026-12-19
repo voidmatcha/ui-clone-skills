@@ -239,6 +239,16 @@ def test_describe_gpu_surfaces_preserves_distinct_identity_and_geometry() -> Non
     assert [row["range"]["top"] for row in rows] == [10, 600]
 
 
+def test_describe_gpu_surfaces_keeps_unaddressable_effect_obligations() -> None:
+    surfaces = [{"id": "canvas-unaddressable", "selector": None, "surface": "WEBGL2",
+                 "rect": {"x": 0, "y": 0, "w": 1440, "h": 900}}]
+    rows = recon.describe_gpu_surfaces(cast(recon.AgentBrowser, FakeBrowser("surfaces")), surfaces)
+    assert len(rows) == 1
+    assert rows[0]["selector"] is None
+    assert rows[0]["contextType"] == "WEBGL2"
+    assert rows[0]["bbox"] == {"x": 0, "y": 0, "width": 1440, "height": 900}
+
+
 def test_describe_gpu_surfaces_keeps_raw_bounds_when_measurement_is_unavailable() -> None:
     surfaces = [{"id": f"canvas-{index}", "selector": "canvas", "surface": "WEBGL2",
                  "rect": {"x": 20, "y": top, "w": 800, "h": 400}}
@@ -392,6 +402,51 @@ def _factory(session: str, timeout_ms: int = 0) -> FakeBrowser:
     return FakeBrowser(session, timeout_ms=timeout_ms)
 
 
+@pytest.mark.parametrize(
+    ("mode", "status"), [
+        ("complete", "recorded"), ("limited", "partial"), ("other-width", "unavailable"),
+        ("missing-delivery", "unavailable"), ("failed", "unavailable"),
+    ],
+)
+def test_after_scroll_observers_are_scoped_to_each_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, status: str,
+) -> None:
+    monkeypatch.setattr(recon, "build_bundle", lambda path: path.write_text("function motionProbe() {}"))
+    monkeypatch.setattr(recon, "measure_intro_settle", lambda browser: 123)
+    monkeypatch.setattr(recon, "detect_reference_variants", lambda *args: {"loads": 4, "distinct": 1})
+
+    class WatchBrowser(FakeBrowser):
+        def eval_json(self, script: str) -> Any:
+            if "intersectionTrace" in script:
+                if mode == "failed":
+                    raise ValueError("observer unavailable")
+                return {
+                    "width": 123 if mode == "other-width" else self.viewport[0],
+                    "intersectionTrace": {"deliveryCount": 1, "dropped": {"targets": int(mode == "limited")}},
+                    "intersectionObservers": [{"deliveries": [] if mode == "missing-delivery" else [
+                        {"entries": [{"id": 1, "isIntersecting": True}], "scroll": self._scroll_y}
+                    ]}],
+                }
+            return super().eval_json(script)
+
+    manifest = recon.run_recon(
+        "https://example.com", "watch", "watch-session",
+        ref_root=tmp_path, widths=[768, 390], timeout_ms=5000, browser_factory=WatchBrowser,
+    )
+    assert manifest["captureStatus"] == "ok"
+    for width in [768, 390]:
+        sweep = manifest["artifacts"][f"sweep-{width}"]
+        saved = sweep["intersections"]
+        assert saved["status"] == status
+        if status == "unavailable":
+            assert "path" not in saved
+            continue
+        data = json.loads(Path(saved["path"]).read_bytes())
+        assert data["width"] == width
+        assert data["diagnosticOnly"] and not data["acceptanceEligible"]
+        assert data["intersectionObservers"][0]["deliveries"][0]["scroll"] > 0
+
+
 def test_scroll_inserted_section_markup_is_saved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(recon, "build_bundle", lambda path: path.write_text("function motionProbe() {}"))
     monkeypatch.setattr(recon, "measure_intro_settle", lambda browser: 123)
@@ -419,6 +474,91 @@ def test_scroll_inserted_section_markup_is_saved(tmp_path: Path, monkeypatch: py
     assert states["captures"][0]["previousElementCount"] == 10
     assert states["captures"][0]["elementCount"] == 85
     assert Path(states["captures"][0]["specPath"]).exists()
+
+
+@pytest.mark.parametrize(
+    ("rows", "cost", "expected", "reason"),
+    [
+        (4, 400, 12, None),
+        (7, 100, 18, "attempt-limit"),
+        (4, 3000, 6, "element-limit"),
+        (4, 2500, 8, "element-limit"),
+    ],
+)
+def test_sweep_budgets_dynamic_trees_independently_for_each_width(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    rows: int, cost: int, expected: int, reason: str | None,
+) -> None:
+    monkeypatch.setattr(recon, "build_bundle", lambda path: path.write_text("function motionProbe() {}"))
+    monkeypatch.setattr(recon, "measure_intro_settle", lambda browser: 123)
+    monkeypatch.setattr(recon, "detect_reference_variants", lambda *args: {"loads": 4, "distinct": 1})
+    selectors = [".services", ".wrapper", ".cards"]
+
+    class NestedBrowser(FakeBrowser):
+        def eval_json(self, script: str) -> Any:
+            self._doc_height = 900 * (rows + 1)
+            if "tokensProbe" in script:
+                return {"page": {"sections": [{"selector": s, "top": 0, "height": 800} for s in selectors]}}
+            if "selectors.map((selector, index)" in script:
+                return [{"index": i, "selector": s, "elementCount": cost + 60 * (self._scroll_y // 900) - i}
+                        for i, s in enumerate(selectors)]
+            if "sectionSpec" in script:
+                limit = (int(script.split("maxElements: ")[1].split(" ")[0])
+                         if "maxElements: " in script else 3000)
+                return {"tree": {"tag": "section"}, "truncated": cost > limit,
+                        "elementCount": min(cost, limit), "maxElements": limit}
+            return super().eval_json(script)
+
+    manifest = recon.run_recon(
+        "https://example.com", "multi-growth", "sweep-budget",
+        ref_root=tmp_path, widths=[1440, 390], timeout_ms=5000, browser_factory=NestedBrowser,
+    )
+    states = manifest["dynamicSectionStates"]
+    assert len(states["captures"]) == expected * 2
+    assert states["scanLimited"] is (reason is not None)
+    assert states["status"] == ("incomplete" if reason else "complete")
+    assert manifest["captureStatus"] == ("partial" if reason else "ok")
+    for width in (1440, 390):
+        budget = states["budgets"][str(width)]
+        assert budget["attempts"] == expected
+        assert budget["chargedElements"] == min(18000, expected * cost)
+        assert budget["skipped"] == rows * 3 - expected
+        if reason:
+            assert budget["firstSkipped"]["reason"] == reason
+            assert budget["firstSkipped"]["offset"] == (expected // 3 + 1) * 900
+            assert budget["firstSkipped"]["selector"] == selectors[expected % 3]
+        else:
+            assert budget["firstSkipped"] is None
+        if cost == 2500:
+            last = [c for c in states["captures"] if c["width"] == width][-1]
+            assert json.loads(Path(last["specPath"]).read_text())["maxElements"] == 500
+            assert last["complete"] is False
+
+
+@pytest.mark.parametrize("invalid", [True, 0, -1, 3001, None, 1.5, "250"])
+def test_bad_dynamic_element_count_cannot_refund_the_budget(invalid: object) -> None:
+    budget = recon._DynamicSectionBudget()
+    limit = budget.reserve(900, ".cards", 0)
+    assert limit == 3000
+    assert not budget.account({"tree": {"tag": "div"}, "truncated": False,
+                               "elementCount": invalid}, limit)
+    assert budget.charged == 3000
+
+
+def test_unmeasured_or_partial_dynamic_trees_consume_the_reservation() -> None:
+    budget = recon._DynamicSectionBudget()
+    for i in range(6):
+        limit = budget.reserve(900 * i, ".grid", 0)
+        if i == 0:
+            continue  # A thrown browser probe has no result to account for.
+        assert not budget.account({"tree": {"tag": "div"}, "truncated": True,
+                                   "elementCount": 10}, limit)
+    assert budget.reserve(6300, ".grid", 0) == 0
+    assert budget.reserve(7200, ".footer", 1) == 0
+    assert budget.charged == 18000
+    assert budget.skipped == 2
+    assert budget.first_skipped == {"selector": ".grid", "index": 0, "offset": 6300,
+                                    "reason": "element-limit"}
 
 
 def test_truncated_dynamic_section_is_not_marked_complete(
@@ -1289,7 +1429,7 @@ def test_fast_qa_refuses_a_blocked_recon(tmp_path: Path, monkeypatch: pytest.Mon
     rc = qa.run_qa("https://r", "http://i", "site", "s", ref_root=tmp_path, widths_override=None,
                    slice_threshold=0.03, ssim_threshold=0.9)
     assert rc == 1
-    report = json.loads((ref / "fast-qa-iteration.json").read_text())
+    report = json.loads((ref / "fast-qa.json").read_text())
     assert report["pass"] is False and report["completion"]["tier"] == "INCOMPLETE"
     (check,) = report["health"]["checks"]
     assert check["name"] == "reference-capture" and "blocked" in check["detail"]
@@ -1439,3 +1579,13 @@ def test_reload_timeout_is_recorded_on_the_width_step(tmp_path: Path, monkeypatc
     assert step["ok"] is True
     assert step["detail"]["loadEvents"][0]["command"] == "reload"
     assert step["detail"]["loadEvents"][0]["recovery"] == "continued-without-retry"
+
+
+def test_one_screen_controls_are_inspectable_only_with_decode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = {**_REAL_STATE, "visibleControl": True, "text": "Open", "surfaces": 0, "docHeight": 900}
+    for decode in (True, False):
+        report, _ = _run_scripted(tmp_path, monkeypatch, [state], sections=[], doc_height=900, decode=decode)
+        assert (report["captureStatus"] == "blocked") is not decode
+    blocked = {**state, "status": 429}
+    report, _ = _run_scripted(tmp_path, monkeypatch, [blocked], sections=[], doc_height=900, decode=True)
+    assert report["captureStatus"] == "blocked"

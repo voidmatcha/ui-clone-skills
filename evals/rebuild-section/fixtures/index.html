@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Annex • Calendar</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px Arial,sans-serif;background:#eae8df;color:#202d2a}
+aside,footer{padding:48px 5vw;background:#202d2a;color:white}
+section{display:grid;grid-template-columns:1fr 1fr;gap:6vw;padding:5vw;align-items:center}
+img{display:block;width:100%;aspect-ratio:6/5;object-fit:cover}
+small{letter-spacing:2px;text-transform:uppercase}h1{font:normal 7vw/1 Georgia,serif;letter-spacing:-.06em;margin:14px 0 24px}
+p{line-height:1.45;max-width:29ch}button{padding:13px 19px;border-radius:24px;border:0;font:inherit;color:white;background:#202d2a;cursor:pointer}
+#times{opacity:0;transform:translateY(16px);transition:transform 420ms cubic-bezier(.16,1,.3,1),opacity 280ms linear}
+[aria-expanded=true]+#times{opacity:1;transform:translateY(0)}
+@media(max-width:700px){section{grid-template-columns:1fr;padding:24px;gap:28px}img{aspect-ratio:3/2}h1{font-size:56px}}
+</style></head>
+<body><aside>Members preview on Friday</aside>
+<section aria-labelledby="show"><img src="print.svg" alt="Vermilion moon over a stepped skyline">
+<div><small>Annex • 14 Nov – 8 Dec</small><h1 id="show">After Hours</h1><p>A print exhibition about the city between midnight and dawn.</p>
+<button aria-expanded="false" aria-controls="times">Plan a visit</button>
+<p id="times" aria-hidden="true">Open Thu–Sun, 17:00–22:00.<br>East entrance, Room 4.</p></div>
+</section><footer>Join the membership programme</footer>
+<script>
+(() => {
+ const button=document.querySelector('button'),panel=document.querySelector('#times');
+ button.addEventListener('click',()=>{
+   const open=button.getAttribute('aria-expanded')!=='true';
+   button.setAttribute('aria-expanded',String(open));
+   panel.setAttribute('aria-hidden',String(!open));
+   button.textContent=open?'Hide hours':'Plan a visit';
+ });
+})();
+</script></body></html>

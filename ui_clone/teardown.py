@@ -613,6 +613,12 @@ def _verification_section(ref_dir: Path) -> list[str]:
     if isinstance(fast_qa, dict):
         acceptance_eligible = acceptance_scope_eligible(fast_qa)
         completion = final_completion(fast_qa, ref_dir)
+        scope = fast_qa.get("scope", {})
+        if isinstance(scope, dict):
+            lines.append(
+                f"- Acceptance scope: {scope.get('acceptanceScope', 'legacy-responsive')}; "
+                f"required widths: {scope.get('requiredWidths', [1440, 768, 390, 1024, 1280, 1600])}"
+            )
         if acceptance_eligible and completion["tier"] == TIER_LIMITS:
             lines.append("- Final Fast QA: PASS_WITH_CHECKER_LIMITS, not a complete pass (fast-qa.json)")
             lines.append(f"- Tier covers: {completion['coverageText']}")

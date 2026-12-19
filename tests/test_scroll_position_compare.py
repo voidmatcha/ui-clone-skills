@@ -30,6 +30,8 @@ import stat
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "verify" / "video-transition-compare.sh"
 LIB = REPO / "scripts" / "verify" / "lib" / "position-compare.sh"
@@ -158,6 +160,7 @@ def _run_scroll(
     refcal_color: str = "", refcal_unstable_first: bool = False,
     fake_impl_ssim: str = "", fake_refcal_ssim: str = "",
     refcal_corrupt: bool = False, force_scroll_zero: bool = False,
+    settle: str = "0",
 ) -> tuple[subprocess.CompletedProcess[str], list[str], Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -193,7 +196,7 @@ def _run_scroll(
         AB_FAKE_REFCAL_SSIM=fake_refcal_ssim,
         PRE_ACTION_WAIT="0",
         SCROLL_SAMPLES="4",
-        SCROLL_SETTLE="0",
+        SCROLL_SETTLE=settle,
     )
     proc = subprocess.run(
         [
@@ -315,6 +318,39 @@ def test_undecodable_reference_calibration_is_unmeasurable(tmp_path: Path) -> No
     text = (out_dir / "result.txt").read_text()
     assert "reference calibration SSIM unavailable" in text, text
     assert "Unmeasurable: 5" in text, text
+
+
+def test_partial_sweep_binds_page_before_signalling_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("UI_CLONE_VMC_SCROLL_CHUNK", "3")
+    proc, _, root = _run_scroll(tmp_path, force_scroll_zero=True)
+    assert proc.returncode == 0, proc.stderr
+    marker = root / "scroll-resume.json"
+    manifest = root / "scroll-chunk-manifest.json"
+    first = json.loads(manifest.read_text())
+    assert marker.exists() and first["regionDigest"]
+    assert first["ref"] == first["impl"] == [0, 1, 2]
+    assert not (root / "result.txt").exists()
+    # A different sampling clock must start a fresh sweep at position zero.
+    proc, _, _ = _run_scroll(tmp_path, force_scroll_zero=True, settle="0.01")
+    assert proc.returncode == 0, proc.stderr
+    restarted = json.loads(manifest.read_text())
+    assert marker.exists() and restarted["identity"] != first["identity"]
+    assert restarted["ref"] == restarted["impl"] == [0, 1, 2]
+    assert first["settleSeconds"] == 0 and restarted["settleSeconds"] == 0.01
+    assert not (root / "result.txt").exists()
+    proc, _, _ = _run_scroll(tmp_path, force_scroll_zero=True, settle="0.01")
+    assert proc.returncode == 0, proc.stderr
+    final = json.loads(manifest.read_text())
+    assert not marker.exists()
+    assert final["identity"] == restarted["identity"]
+    assert final["ref"] == final["impl"] == [0, 1, 2, 3, 4]
+    assert "Requested settle seconds: 0.01" in (root / "result.txt").read_text()
+
+
+def test_invalid_settle_time_stops_before_capture(tmp_path: Path) -> None:
+    proc, _, root = _run_scroll(tmp_path, settle="-1")
+    assert proc.returncode == 2 and "SCROLL_SETTLE" in proc.stderr
+    assert not (root / "scroll-chunk-manifest.json").exists()
 
 
 def test_lenis_zero_is_recorded_as_achieved_not_target(tmp_path: Path) -> None:

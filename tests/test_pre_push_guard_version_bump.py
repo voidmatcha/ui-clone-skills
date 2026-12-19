@@ -132,6 +132,31 @@ def test_blocks_unbumped_version_still_live_on_origin(tmp_path: Path) -> None:
     assert proc.returncode == 2, proc.stdout + proc.stderr
     assert "decision: block" in proc.stderr
     assert "already the version live on origin/main" in proc.stderr
+    assert "prepare-release.py --base origin/main" in proc.stderr
+
+
+@pytest.mark.parametrize("missing", _VERSION_FILES)
+def test_blocks_partial_version_set(tmp_path: Path, missing: str) -> None:
+    work = _make_repo_pushed_at(tmp_path, "1.0.0")
+    _write_versions(work, "1.0.1")
+    (work / missing).unlink()
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "incomplete release metadata")
+
+    proc = _run_guard(work, None)
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "Version mismatch" in proc.stderr
+
+
+def test_blocks_noncanonical_step(tmp_path: Path) -> None:
+    work = _make_repo_pushed_at(tmp_path, "1.0.0")
+    _write_versions(work, "1.0.01")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "ambiguous patch number")
+
+    proc = _run_guard(work, None)
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "Cannot verify the version step" in proc.stderr
 
 
 @pytest.mark.parametrize("form", ["dash_c", "no_pager", "git_dir_sep", "work_tree_sep", "namespace_sep"])

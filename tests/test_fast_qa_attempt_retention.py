@@ -81,6 +81,7 @@ def test_final_iteration_and_interrupted_attempt_keep_prior_artifacts(
             ref_root=tmp_path / "ref", widths_override=widths_override,
             slice_threshold=0.03, ssim_threshold=0.9,
             band_widths=list(qa.DEFAULT_BAND_WIDTHS) if widths_override is None else [], jobs=1,
+            scope="responsive",
         )
 
     assert run(None) == 0

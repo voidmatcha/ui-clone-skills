@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -471,7 +472,7 @@ def test_sampled_click_manifest_refreshes_on_same_directory_rerun(tmp_path: Path
                 ["bash", str(SCRIPT), "https://example.test", "https://example.test", "session", str(ref_dir)],
                 env={
                     "PLUGIN_ROOT": str(project_root),
-                    "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+                    "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
                     "MAX_CLICK_TARGETS": max_targets, "CLICK_TARGET_IDS": target_ids,
                 },
                 capture_output=True, text=True, timeout=30,

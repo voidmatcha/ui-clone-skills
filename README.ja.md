@@ -1,7 +1,7 @@
 <h1 align="center">UI Clone Skills</h1>
 
 <p align="center">
-  <strong>見た目だけでなく、Webサイトの動きまでクローンする。</strong>
+  <strong>公開サイトを React + Tailwind で再構築し、その動きを比較する。</strong>
 </p>
 
 <p align="center">
@@ -17,171 +17,156 @@
   <a href="README.md">🇺🇸 English</a> | <a href="README.ko.md">🇰🇷 한국어</a> | <strong>🇯🇵 日本語</strong> | <a href="README.zh-cn.md">🇨🇳 简体中文</a>
 </p>
 
-<!-- README-CANONICAL-REVISION: sha256=3f989495d4413a650ab884e07d771abc3e264864222d916b40ed0537def7c92c; bytes=exact-README.md-UTF-8; translation-quality=not-attested -->
+<!-- README-CANONICAL-REVISION: sha256=b97bec0068ec896a3892967e7721d9d731c390f6e67a587a0fae3c9ca8c1166a; bytes=exact-README.md-UTF-8; translation-quality=not-attested -->
 
-`ui-clone-skills` は、公開中のWebサイトを根拠に基づく React + Tailwind 実装へ変換します。レンダリングされたページをキャプチャし、実際の CSS とアセットをダウンロードし、レスポンシブスタイルと計算済みスタイルを読み取り、JavaScript バンドルからアニメーションのパラメータを復元したうえで、複数のビューポートとインタラクション状態にわたって結果を検証します。
+**UI Clone Skills** (`ui-clone-skills`) は、サイトの再構築とビジュアル回帰テストに使える三つの Agent Skills を Claude Code と Codex に提供します。公開 URL を起点に、表示されたページのキャプチャ、React + Tailwind での再構築、既存の実装と原本の比較ができます。
 
-これは、アニメーションを伴うWebのためのモーション・フォレンジックです。スクリーンショットからコードを生成するモデルでは肝心な部分を捉えられないページ、たとえば GSAP タイムライン、Framer Motion のスプリング、Webflow IX2 インタラクション、Lenis のスムーズスクロール、Lottie 再生、ホバー状態、スクロール表示、スティッキーセクション、レスポンシブトランジションを備えたページのために作られています。
-
-| 一つの公開URLを入力 | パイプラインの処理 | 出力されるもの |
-| --- | --- | --- |
-| **キャプチャ** | デスクトップ、タブレット、モバイル、スクロール、ホバー、クリック、トランジションの証拠を記録 | リファレンスフレーム、動画、DOMマップ、セクションマップ |
-| **解析** | スタイルシート、計算済みの値、アセット、フォント、バンドル、モーションパラメータを抽出 | `transition-spec.json`、ランタイム証拠、計測済みレイアウトデータ |
-| **再現** | 見た目を創作せず、観測した構造と値から構築 | React/TSX、Tailwind、保持された CSS、ローカルアセット |
-| **検証** | レイアウト、絶対誤差（AE）、構造的類似性（SSIM）、モーションチェックでリファレンスと実装を比較 | 再現可能な合否の証拠と、範囲を限定した修正 |
-
-## 試してみる
-
-プラグインをインストールし、コーディングエージェントに公開URL、対象、出力先ディレクトリを指定します。
-
-```text
-Clone the full page at https://example.com into React + Tailwind.
-Preserve its responsive layout, scroll reveals, and hover motion. Output to ./out/.
-```
-
-まず `ui-reverse-engineering` を使います。計測中心の調査を実行し、各セクションを DOM または GPU トラックへ振り分け、得られた仕様から構築して、最後に一度だけ検証します。利用可能な証拠は破棄しません。
-
-## 何が違うのか
-
-スクリーンショットからコードを生成するツールは、一枚以上の画像内のピクセルから実装を推測します。`ui-clone-skills` は、そのピクセルを生み出した稼働中のソース・オブ・トゥルースを調べ、再現したページが同じように動作するかを検証できます。
-
-| 一般的なビジュアルジェネレーター | `ui-clone-skills` |
-| --- | --- |
-| スクリーンショットからレイアウトを近似する | CSS をダウンロードし、レンダリング済み DOM を計測する |
-| イージング、継続時間、トリガーのタイミングを推測する | CSS と JavaScript バンドルから値を抽出する |
-| 目に見えるデスクトップ画面だけを再現する | デスクトップ、タブレット、モバイル、スクロール位置をキャプチャする |
-| モーションを後から加える仕上げとして扱う | 実装前に共有モーション仕様を作成する |
-| ビルドが通る、またはもっともらしく見えれば完了とする | レンダリング、構造、アセット、モーションの証拠を必須とする |
-
-目標は、もっともらしい模倣ではありません。目標は、表示アセット、DOM 構造、レスポンシブ挙動、モーションをリファレンスと比較できるクローンです。
-
-## 他のオープンソースツールとの違い
-
-オープンソースのWebサイト再現ツールは、参照する証拠も到達する出力も異なります。必要な結果に合わせて選択してください。
-
-| プロジェクト | 最適な用途 | `ui-clone-skills` との違い |
-| --- | --- | --- |
-| [Screenshot to Code](https://github.com/abi/screenshot-to-code) | スクリーンショット、モックアップ、Figma デザイン、画面録画を HTML、React、Vue に変換 | 視覚入力からコードを生成します。`ui-clone-skills` は公開URLから始め、CSS、バンドル、ランタイム状態、インタラクションの証拠を調査します |
-| [AI Website Cloner Template](https://github.com/JCodesMore/ai-website-cloner-template) | 計算済みスタイルの調査、インタラクションの確認、実アセット、並列ビルダーエージェントを使って Next.js クローンを構築 | この比較対象の中では最も近いツールです。`ui-clone-skills` は、再利用可能なキャプチャ、診断、監査ワークフロー、バンドル由来のモーション仕様、決定論的なビジュアルおよびモーションチェックを追加します |
-| [Open Lovable](https://github.com/firecrawl/open-lovable) | チャットアプリケーションと Firecrawl を使ってWebサイトを React アプリとして再現 | アプリ生成体験に重点を置きます。`ui-clone-skills` は、エージェントパイプラインのフォレンジック成果物と計測したパリティに重点を置きます |
-| [GoClone](https://github.com/goclone-dev/goclone) | HTML、CSS、JavaScript、画像、リンクをダウンロードし、閲覧可能な静的ミラーを作成 | オフライン閲覧用にサイトファイルを保持します。`ui-clone-skills` は React + Tailwind 実装を生成し、レスポンシブ動作とインタラクションを検証します |
-
-JavaScript バンドル内に隠れたアニメーションパラメータが重要な場合、既存実装を監査する場合、またはビルドと目視確認ではなく再現可能な計測で完了を証明する必要がある場合は、`ui-clone-skills` を選択してください。
-
-<a id="what-it-recovers"></a>
-
-## 復元できるもの
-
-- **実際のビジュアル値：** タイポグラフィ、余白、色、境界線、トランスフォーム、ブレークポイント、CSS カスタムプロパティ、元のクラス名
-- **レスポンシブ構造：** ビューポートに応じたレイアウト、流動的な `vw`/`rem` の挙動、スティッキー配置、グリッド配置、モバイルでのリフロー
-- **モーションパラメータ：** GSAP と ScrollTrigger のタイムライン、Framer Motion のスプリング、anime.js のタイミング、Webflow IX2 インタラクション、Lenis と Locomotive のスクロール設定、CSS キーフレーム、Web Animations API の状態
-- **インタラクティブな状態：** スクロール表示とスクラブ、ホバーとクリックのトランジション、プリローダー、ページトランジション、スライダー、タブ、メニュー、時間指定シーケンス
-- **メディアとシーン：** 画像、フォント、動画、Lottie、Rive、Spline、canvas、WebGL の参照と、取得可能な場合は再生またはインタラクションの証拠
-- **難読化された出力：** Tailwind、CSS Modules、CSS-in-JS、圧縮済みバンドルによって記述時の値が隠れている場合の計算済みスタイル抽出
-
-抽出エンジンは、とりわけ `transition-spec.json` などの共有アーティファクトを書き出します。これにより実装と検証は、それぞれ独立して推測するのではなく、観測済みの同じ契約を利用します。
-
-## 失敗を検出できる検証
-
-ビルド成功、HTTP 200、ページタイトルの一致、説得力のあるスクリーンショットだけでは完了ではありません。パイプラインは、ページに適した証拠を使ってレンダリング結果を検証します。
-
-- レイアウトの健全性と DOM／セクション構造
-- テキスト、フォント、表示アセット、レスポンシブの一致
-- 絶対誤差（AE）、SSIM、セクション単位のビジュアル比較
-- スクロール終端、表示トリガー、ホバー、クリック、トランジション状態の比較
-- キャプチャしたスクロール、ホバー、クリック、トランジション状態のペア比較
-- 使用中のキーフレーム、スクロール表示、ホバー状態、稼働中の GPU サーフェスのランタイムチェック
-
-通常の比較では、すべてのスクリーンショットをモデルに判定させるのではなく、決定論的なスクリプトを使用します。画像の目視確認は、メトリクスと計算済みスタイルだけで差異を説明できない場合に限定します。
+[インストール](#install) · [CLI を試す](#try-it) · [スクロールアニメーションを比較する](docs/motion.md) · [検証結果](#measured-results) · [FAQ](README_detail/faq.md)
 
 <a id="skills"></a>
 
-## Skills
-
-| やりたいこと | 使用するもの | 得られる結果 |
+| やりたいこと | 最初に使うスキル | 得られるもの |
 | --- | --- | --- |
-| 公開サイトを再現する、または実行を再開する | **`ui-reverse-engineering`** | キャプチャ、抽出、生成、検証を、証拠に基づいて振り分けるWebサイトから React へのパイプライン |
-| リファレンスの挙動をキャプチャする | **`ui-capture`** | スクリーンショット、スクロール、ホバー、クリック、トランジション、および任意の実装証拠 |
-| クローンが異なる理由を診断する | **`visual-debug`** | 具体的な修正を伴う AE/SSIM、計算済みスタイル、構造、モーションの所見 |
+| 公開サイトを再現または分析する | [`ui-reverse-engineering`](skills/ui-reverse-engineering/SKILL.md) | React による再現と検証結果、または指定した CSS、アセット、アニメーションのタイミング |
+| Hero アニメーション、ホバー、スクロール時の表示を記録する | [`ui-capture`](skills/ui-capture/SKILL.md) | 指定した状態のリファレンス画像、動画、操作の証拠 |
+| 再構築したページの見た目や動きが異なる理由を調べる | [`visual-debug`](skills/visual-debug/SKILL.md) | ピクセル、レイアウト、計算済みスタイル、動きの差分と、修正を検証する手順 |
 
-デフォルトの入口には `ui-reverse-engineering` を使います。新しいリファレンス証拠だけが必要な場合は `ui-capture` を直接呼び出します。リファレンスと実装のアーティファクトがすでに存在し、差異の説明が目的なら `visual-debug` を呼び出します。
+<a id="why-it-is-different"></a>
 
-Claude Code と Codex は、同じ三つの公開スキルを提供します。ホストアダプターは、同じスクリプト、アーティファクト、デフォルトの調査・構築・QA フローを共有します。
+## 同じ時間のアニメーションでも見た目が異なるのはなぜ？
 
-## 適した用途
+[ローカルテスト](docs/motion-pilot.md)では、二つのラベルがそれぞれ **500 ms で縦に 80 px** 移動します。中間時点での移動距離は、リファレンスが **25.23 px**、比較対象が **40 px** です。イージング曲線の違いによって **14.77 px** の差が生じます。最初と最後のフレームだけを比較すると、この差を見落とします。
 
-| 入力元 | 最適な選択肢 |
-| --- | --- |
-| 実際の CSS、アセット、レスポンシブ挙動、モーションを備えた **公開URL** | **`ui-clone-skills`** |
-| **Figma ファイル** | Builder.io、Anima、Plasmic、または別の Figma 実装ツール |
-| **スクリーンショットのみ** | screenshot-to-code や v0 などのスクリーンショットからコードを生成するツール |
-| **テキストによる説明のみ** | v0、Lovable、Bolt などのデザインジェネレーター |
-| **静的ミラー**だけが必要な公開URL | `wget --mirror` または HTTrack |
+[![250 ms 時点の垂直移動距離はリファレンスが 25.23 px、比較対象が 40 px。どちらも 500 ms で 80 px に到達します。](docs/motion-example.svg)](docs/motion-demo.html)
 
-新しいデザインの創作、アクセス制御の回避、許可のない第三者の保護されたデザインの公開には使用しないでください。実際のブラウザからページにアクセスでき、学習、プロトタイピング、内部ツール、または再現を許可されたサイトの再構築を目的とする場合に最も効果を発揮します。
+[対話型レポートをダウンロード](docs/motion-demo.html)し、ローカルで開くと 21 個のサンプルを確認できます。同梱のフィクスチャで[実験を再現](docs/motion-checks.md#reproduce-the-local-checks)できます。この例は一つの CSS トランジションを測定しています。
 
-## インストール
+<a id="measured-results"></a>
 
-インストーラーを一度実行します。`PATH` 上で見つかった、対応するすべてのホスト CLI にプラグインが登録されます。
+## どの結果が検証されていますか？
+
+[2026年12月14日のローカル実験](docs/motion-pilot.md)に、次の対照実験の入力、ブラウザーのバージョン、失敗と再現手順を記録しています。
+
+| 測定対象 | 正常な対照 | 注入した変化の検出 |
+| --- | --- | --- |
+| 1つの CSS スクロール動作 | 3/3 一致 | 4/4、イージング・再生時間・移動距離・動作停止 |
+| 実際の入力による操作 | 3/3 合格 | 3/3、ホバー終了・スクロール閾値・再生停止 |
+
+この合成対照は測定ツールを検証します。サイト全体の再現精度と旧リリースからの改善には、別の対応比較実験が必要です。結果を引用する前に[測定件数と入力ハッシュ](docs/motion-pilot.json)を確認してください。
+
+<a id="install"></a>
+
+## Claude Code または Codex にインストールする
+
+`PATH` にあるホスト CLI 向けにインストーラーを実行し、新しいセッションを開始します。MCP サーバーや WebMCP との連携は不要です。
 
 ```bash
 tmp=$(mktemp) && curl -LsSf -o "$tmp" https://raw.githubusercontent.com/voidmatcha/ui-clone-skills/main/install.sh && bash "$tmp" && rm -f "$tmp"
 ```
 
-ホストを一つに限定するには `--claude-only` または `--codex-only` を使います。Claude Code にはプラグインとライフサイクルフックが導入されます。Codex には三つの公開スキルが導入され、標準ワークフローではプロジェクトローカルのフックは不要です。
+ローカルのチェックアウトでは、リポジトリのルートで `./install.sh` を実行します。`--claude-only` または `--codex-only` で対象のホストを指定できます。
 
-インストールまたは更新後は Claude Code を再起動し、通常の `claude` セッションを開始してください。`--plugin-dir` を追加すると、開発用コピーが重複して読み込まれます。インストーラーは配布元の内容とインストール済みキャッシュを比較し、同じバージョンの古いファイルが残っていれば、更新成功とせずに報告します。
+[skills.sh でのインストール](README_detail/install.md#skillmd-only-copy-no-hooks)は選択したスキルをコピーします。指定状態のキャプチャーは利用可能なブラウザーで、提供された測定値の診断は保存済みの証拠から実行できます。サイト全体の再構築、recon、CLI によるモーション測定には、チェックアウトまたはプラグインに含まれる完全なランタイムも必要です。[ランタイムのセットアップと確認](README_detail/install.md#motion-runtime-in-installed-plugins)を参照してください。
 
-チェックアウトからのインストール、依存関係の手動セットアップ、ホスト固有のフラグ、スキルのみを導入する方法については、[インストールガイド](./README_detail/install.md)を参照してください。
+**プロンプトの例** · URL は、複製する権限のあるページに置き換えてください。
 
-## 要件
+```text
+ui-reverse-engineering を使って https://example.com を React + Tailwind で再構築してください。
+実装の出力先は ./out/ にしてください。1440 px で最初の描画、Hero アニメーション、
+スクロール時の表示、ホバー状態を比較し、未測定の操作も報告してください。
+```
 
-**テスト済み環境：** macOS 14+（主要環境）、および Ubuntu 22.04+（ネイティブまたは WSL2 経由）。Windows ネイティブはサポートされません。
+<a id="try-it"></a>
 
-| 依存関係 | 用途 |
+## チェックアウトしたリポジトリで CLI を試す
+
+Node 20+、npm、uv、Chrome をインストールし、リポジトリ内で `npm ci --ignore-scripts` を実行します。npm への公開を停止している間は、チェックアウトしたコードを使ってください。ページのキャプチャと QA には[必要なツール一式](#requirements)を用意してください。
+
+| タスク | コマンド | 最初に開くファイル |
+| --- | --- | --- |
+| 公開サイトを調査する | `node bin/ui-clone inspect "$REFERENCE"` | `result.json` にページの調査結果へのリンクがあります |
+| 動いている要素を比較する | `node bin/ui-clone motion "$REFERENCE" --selector '.site-header' --against "$CANDIDATE"` | `motion.html` に曲線、`motion.json` に観測結果が含まれます |
+| 表示された二つのページを比較する | `node bin/ui-clone compare "$REFERENCE" "$CANDIDATE"` | `result.json` にビジュアルチェックへのリンクがあります |
+| コーディングエージェント用の資料を用意する | `node bin/ui-clone clone "$REFERENCE"` | `result.json` にページの引き継ぎ情報が含まれます |
+
+`REFERENCE` と `CANDIDATE` に二つのページの URL を設定し、両方に存在するセレクターを選びます。自分のサイトを使わずに再現可能な初回実行を試すには、ローカルの[モーションベンチマーク](scripts/verify/motion-benchmark.py)を使ってください。
+
+```bash
+uv run python scripts/verify/motion-benchmark.py --out tmp/motion-controls
+```
+
+`tmp/motion-controls/benchmark.html` を開きます。実行ごとに新しい出力ディレクトリを使ってください。ベンチマークには、イージング、所要時間、移動距離を意図的に変えたケースと、静止した対象が含まれます。
+
+**CLI はサイト全体を生成する？** `clone` コマンドは、コーディングエージェント用の証拠を用意します。実装の作成には[エージェントのワークフロー](#install)を使います。URL だけを指定した `compare` は診断レポートを出力します。実装ソースに基づく検証については、[CLI 契約](docs/agent-cli.md)を参照してください。
+
+<a id="what-it-recovers"></a>
+<a id="how-the-pipeline-works"></a>
+
+## 公開 URL から何を取得できる？
+
+- **レイアウトとアセット。** 表示された DOM、CSS、文字組み、ブレークポイント、追従要素、画像、フォント、メディアの参照先を調べます。
+- **アニメーション。** CSS キーフレーム、Web Animations、GSAP と ScrollTrigger のタイムライン、Framer Motion のスプリング、Webflow IX2 のトリガー、Lenis のスクロールを調べます。測定済みのパラメーターと、不明なままのパラメーターを記録します。
+- **操作できる領域。** メニュー、プリローダー、スクロールに連動するセクションを追跡します。動画、Lottie、Rive、canvas、WebGL には、個別の再生や描画の確認が必要な場合があります。
+
+エージェントは `python -m ui_clone.fast recon` で、セクションごとに DOM または GPU のアプローチを選びます。測定した CSS とスクリプトなどを除去したマークアップを再利用し、動作を再構築できます。その選択はコンポーネントの再構築と区別して記録してください。静的ミラーや原本の JavaScript ランタイムからは、独立した実装であることを立証できません。
+
+<a id="verification-that-can-fail"></a>
+
+## SSIM が 1 なら完全に一致している？
+
+**いいえ。** 構造的類似性のスコア（SSIM）が示すのは、記録された条件で行った一回の画像比較です。絶対誤差（AE）で変化したピクセルを確認し、タイミングと入力への応答も個別に調べてください。
+
+| 確かめたいこと | 比較する証拠 |
 | --- | --- |
-| `agent-browser` | ブラウザでのキャプチャ、抽出、インタラクション比較 |
-| ImageMagick | AE ピクセル比較 |
-| `dssim` | 構造的なビジュアル類似性 |
-| `ffmpeg` | 動画キャプチャとフレーム抽出 |
-| `uv` + Python 3.11+ | 調査、QA、フック、メトリクス |
+| Hero は正しいタイミングで表示されたか？ | 繰り返し訪問した際の最初の描画、フォントの準備完了、ローダーの終了、中間フレーム |
+| スムーズスクロールの感触は同じか？ | ホイール入力の伝達、実際にスクロールする要素、時間ごとの位置、逆方向に動かした後の応答 |
+| メニューは同じように動作するか？ | 両方のページでメニューを開き、ポインターが操作対象に届くことを確認し、ホバーの開始と終了を比較 |
 
-## パイプラインの仕組み
+実装ソースを対象に `python -m ui_clone.fast qa` を実行し、`fast-qa.json` を確認します。デスクトップの対象幅は既定で 1440 px です。ほかの幅も確認するには `--scope responsive` を使います。該当するモーションと操作のチェックを実行し、`python -m ui_clone.fast completion` で最終判定を取得します。証拠が不足していると、静止状態のスクリーンショットがすべて合格しても結果は `INCOMPLETE` になり得ます。
 
-デフォルトモードは一度で構築し、最後に一度だけ検証します。
+[アニメーションの不一致を診断する](docs/compare-website-animations.md) · [回帰を防ぐ](docs/motion-repair.md#guard-a-repair-against-regressions) · [最終 QA](skills/ui-reverse-engineering/references/final-qa.md)
 
-1. **調査**（`python -m ui_clone.fast recon`）はプローブを事前に注入し、イントロのオーバーレイが終わるのを待ってから、すべての描画領域（DOM、WebGL、WebGPU、キャンバス、ビデオ）、実行中の GSAP・ScrollTrigger・Lenis・Web Animations のパラメータ、1440・768・390 ピクセル幅のデザイントークン、セクションごとの計算済みスタイル仕様を記録します。
-2. 各領域をそれを扱えるトラックに**振り分け**、`ROUTING.md` と `TEARDOWN.md` を書きます。プローブで説明できないモーションはバンドル解析に回します。
-3. セクションごとに計測済みの仕様からコンポーネントを一つずつ**構築**します。サイトがスコープ付きまたは手書きのスタイルシートを使う場合は元の CSS を保持し、GPU エフェクトはキャプチャしてローカルモジュールとして再生します。
-4. GPU モジュールを元の重なり順、ポインターイベント、ピクセル密度のままマウント先に**合成**します。
-5. **一度だけ検証**します（`python -m ui_clone.fast qa`）。まずセクションの高さを比べ、3 つの幅で GPU 領域をマスクしたままビューポートの断片ごとに AE と SSIM を比較し、GPU のモーションとパレット、該当するモーション比較を確認します。
-6. 誤った計測値か、仕様に従わなかったビルダーという**原因の側で修正**し、QA に合格するか実際のブロッカーを報告するまで停止しません。
+<a id="when-to-use-it"></a>
+<a id="how-it-compares-with-open-source-alternatives"></a>
 
-チェックアウトでは `python -m ui_clone.fast recon` と
-`python -m ui_clone.fast qa` を使用します。npm への公開は一時停止中のため、
-`ui-clone-cli` がこのリポジトリに npm link されていない場合は、
-チェックアウト内のコマンドを使ってください。引数、成果物、報告方法は
-[CLI 契約](./docs/agent-cli.md)を参照してください。
+## サイトの再構築にはどのツールを使えばよい？
+
+手元にある入力と、必要な出力に合わせて選んでください。
+
+| 出発点 | 調べるプロジェクト |
+| --- | --- |
+| 再構築または検証する公開 URL と実装 | [UI Clone Skills](#install) |
+| スクリーンショット、モックアップ、画面録画 | [Screenshot to Code](https://github.com/abi/screenshot-to-code) |
+| Next.js のサイト再構築テンプレート | [AI Website Cloner Template](https://github.com/JCodesMore/ai-website-cloner-template) |
+| 再利用できるデザイントークン | [designlang](https://github.com/Manavarya09/design-extract) |
+| React アプリを生成するチャット画面 | [Open Lovable](https://github.com/firecrawl/open-lovable) |
+| サイトのファイルのオフラインコピー | [GoClone](https://github.com/goclone-dev/goclone) |
+
+<a id="requirements"></a>
+
+## 必要な環境
+
+サポートする開発環境は macOS 14+ と Ubuntu 22.04+（WSL2 を含む）です。ネイティブ Windows はサポートしていません。
+
+| ツール | 用途 |
+| --- | --- |
+| Node 20+、npm、Chrome | CLI とブラウザーでの要素の記録 |
+| `uv` と Python 3.11+ | 調査、QA、指標の計算 |
+| `agent-browser` | ページのキャプチャと操作 |
+| ImageMagick と `dssim` | ピクセルと構造の比較 |
+| `ffmpeg` | 動画のキャプチャとフレームの抽出 |
+
+<a id="scope"></a>
 
 ## ドキュメント
 
-三つのルーティングスキルはコンパクトに保たれ、現在のトラックで必要なサブドキュメントだけを読み込みます。タスクレベルのスキルから始め、リンクされた調査、構築、キャプチャ、診断の文書だけを開いてください。
+- [Tessl で 3 つのスキルを評価する](docs/skill-evaluations.md) · [ローカル課題と採点基準](evals/)
+- [インストールとトラブルシューティング](README_detail/install.md) · [FAQ とフレームワークのサポート](README_detail/faq.md)
+- [CLI コマンドと出力ファイル](docs/agent-cli.md) · [モーション測定](docs/motion.md) · [ローカルの結果と限界](docs/motion-pilot.md)
+- [セキュリティモデル](README_detail/security.md) · [責任ある利用](README_detail/responsible-use.md) · [変更履歴](CHANGELOG.md)
 
-- [インストールとホストのセットアップ](./README_detail/install.md)
-- [リバースエンジニアリングスキル](./skills/ui-reverse-engineering/SKILL.md)
-- [リファレンスとトランジションのキャプチャ](./skills/ui-capture/SKILL.md)
-- [ビジュアルとモーションのデバッグ](./skills/visual-debug/SKILL.md)
-- [エージェントが読み取れる CLI 契約](./docs/agent-cli.md)
-- [セキュリティモデル](./README_detail/security.md)
-- [責任ある利用](./README_detail/responsible-use.md)
-- [FAQ とフレームワークのサポート](./README_detail/faq.md)
-
-## 対象範囲
-
-生成結果は本番運用を志向した React + Tailwind コードですが、複製した第三者のサイトがライセンス上問題なく、公開の準備が整っていることを自動的に保証するものではありません。動的または保護されたアセット、認証、ボット対策システム、ランダム化されたシーン、アクセスできないソースバンドルにより、抽出が制限される場合があります。パイプラインは、これらを一致したものとして暗黙に扱わず、欠落として記録します。
-
-三つのスキルすべてに、[Agent Skills](https://agentskills.io/) 形式に準拠した eval フィクスチャが含まれています。リリース履歴は [CHANGELOG.md](./CHANGELOG.md) を参照してください。
+複製する権限のあるページとアセットを使ってください。アクセス制限、利用できないフォント、ランダム化されたシーン、保護されたメディアによって、検証できる範囲が制限される場合があります。公開前にコード、証拠、権利を確認してください。
 
 ## ライセンス
 
-Apache-2.0。[LICENSE.txt](./LICENSE.txt) を参照してください。
+[Apache-2.0](LICENSE.txt)

@@ -1,0 +1,4 @@
+{
+  "description": "Rebuild one responsive gallery feature and its reversible disclosure.",
+  "include": ["./fixtures"]
+}

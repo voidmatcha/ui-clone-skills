@@ -134,3 +134,32 @@ def test_universality_scanners_ignore_tokensave_runtime_state(
 
     assert proc.returncode == 0
     assert ".tokensave/runtime.py" not in proc.stdout
+
+
+def test_only_ignored_untracked_design_hook_cache_is_local(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    scan = runpy.run_path(str(HELPER))["find_hits"]
+    cache = tmp_path / ".impeccable" / "hook.cache.json"
+    cache.parent.mkdir()
+    cache.write_text('{"path":"/Users/maintainer/project"}', encoding="utf-8")
+
+    def matches() -> set[str]:
+        return {hit.split(":", 1)[0] for hits in scan(tmp_path).values() for hit in hits}
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, timeout=5)
+
+    name = ".impeccable/hook.cache.json"
+    assert matches() == {name}
+    git("init", "-q")
+    (tmp_path / ".gitignore").write_text("!/" + name + "\n", encoding="utf-8")
+    assert matches() == {name}
+    (tmp_path / ".gitignore").write_text("/.impeccable/\n", encoding="utf-8")
+    assert not matches()
+    cache.with_name("other.json").write_bytes(cache.read_bytes())
+    assert matches() == {".impeccable/other.json"}
+    git("add", "-f", "--", name)
+    assert matches() == {name, ".impeccable/other.json"}

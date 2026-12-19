@@ -285,6 +285,7 @@ clear_attempt_evidence() {  # <attempt-dir>
   local attempt_dir="$1"
   mkdir -p "$attempt_dir"
   rm -f \
+    "$attempt_dir/capture.log" \
     "$attempt_dir/capture-retry.json" \
     "$attempt_dir/result.txt" \
     "$attempt_dir/target-rect-ref.json" \
@@ -1694,6 +1695,10 @@ NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 {
   echo "# hover-state-compare"
   echo "# generated: $NOW"
+  if [ -f "$REF_DIR/fast-qa.json" ] && [ -f "$REF_DIR/transition-spec.json" ]; then
+    PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.experience \
+      "$REF_DIR" hover "$ORIG_URL" "$IMPL_URL"
+  fi
   echo "# max targets: $MAX_HOVER_TARGETS"
   echo "# exit capture: $HOVER_EXIT_CAPTURE (mode: $HOVER_MODE_PREFIX:<sel>)"
   echo
@@ -1863,7 +1868,8 @@ CAPPED_TARGETS="$(mktemp)"
 track_temp_file "$CAPPED_TARGETS"
 DECLARED_HOVER_FILE="$(mktemp)"
 track_temp_file "$DECLARED_HOVER_FILE"
-python3 - "$TARGETS_FILE" "$MAX_HOVER_TARGETS" "$REF_DIR/transition-spec.json" "$RESULT" "$DECLARED_HOVER_FILE" > "$CAPPED_TARGETS" <<'PY'
+HOVER_POOL_RECEIPT="$OUT_DIR/hover-pool.json"
+python3 - "$TARGETS_FILE" "$MAX_HOVER_TARGETS" "$REF_DIR/transition-spec.json" "$RESULT" "$DECLARED_HOVER_FILE" "$HOVER_POOL_RECEIPT" > "$CAPPED_TARGETS" <<'PY'
 import json
 import sys
 
@@ -1941,6 +1947,11 @@ speculative = [c for c in candidates if c[2] not in protected_seen]
 kept = speculative[:limit]
 dropped = speculative[limit:]
 rows.extend(kept)
+
+if len(sys.argv) > 6 and sys.argv[6]:
+    with open(sys.argv[6], "w", encoding="utf-8") as handle:
+        json.dump({"total": len(candidates), "dropped": len(dropped),
+                   "selected": rows, "declared": protected}, handle)
 
 notes = []
 if protected:
@@ -2045,7 +2056,7 @@ for item in sub.get("skips") or []:
         if item.get("id"):
             skip_ids.add(str(item["id"]))
 for t in spec.get("transitions") or []:
-    if not isinstance(t, dict) or str(t.get("id", "")) not in skip_ids:
+    if not isinstance(t, dict) or "setupScript" in t or str(t.get("id", "")) not in skip_ids:
         continue
     for sel in str(t.get("target") or t.get("selector") or "").split(","):
         sel = sel.strip()
@@ -2119,6 +2130,7 @@ fi
 
 FAIL_COUNT=0
 UNMEASURABLE_COUNT=0
+DISCRETE_COUNT=0
 RUN_COUNT=0
 # Review-2 finding 2: per-entry coverage accounting. Every measured
 # target-run records its selector; the fallback probe afterwards covers
@@ -2141,6 +2153,8 @@ fi
 echo "# viewports: ${VIEWPORTS:-<single (caller VIEW_W/VIEW_H)>}" >> "$RESULT"
 echo >> "$RESULT"
 
+HOVER_INVENTORY_FILE="$OUT_DIR/hover-runtime-inventory.jsonl"
+: > "$HOVER_INVENTORY_FILE"
 for VP in "${VP_LIST[@]}"; do
   VP_LABEL="single"
   VP_OUT_DIR="$OUT_DIR"
@@ -2185,7 +2199,93 @@ for line in open(sys.argv[1]):
 print(json.dumps(sels))
 PY
   PROBE_B64=$(base64 < "$VP_PROBE_JSON" | tr -d '\n')
-  PROBE_JS="(() => { const sels = JSON.parse(atob('$PROBE_B64')); const out = {}; const rendered = (el) => { const style = getComputedStyle(el); const rect = el.getBoundingClientRect(); if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false; return style.display !== 'none' && style.visibility !== 'hidden' && Number.parseFloat(style.opacity || '1') > 0 && style.pointerEvents !== 'none' && rect.width > 0 && rect.height > 0; }; for (const s of sels) { try { const matches = Array.from(document.querySelectorAll(s)); out[s] = matches.length === 0 ? false : (matches.some(rendered) ? 'rendered' : 'hidden'); } catch (_) { out[s] = null; } } return JSON.stringify(out); })()"
+  PROBE_JS="$(cat <<'JS'
+(() => {
+  const sels = JSON.parse(atob('__SELECTORS_B64__'));
+  const out = {};
+  const errors = [];
+  const rendered = el => {
+    const style = getComputedStyle(el), rect = el.getBoundingClientRect();
+    if (typeof el.checkVisibility !== 'function') { errors.push('visibility-api-unavailable'); return true; }
+    return el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) &&
+      style.display !== 'none' && !['hidden', 'collapse'].includes(style.visibility) &&
+      Number.parseFloat(style.opacity || '1') > 0 && rect.width > 0 && rect.height > 0;
+  };
+  for (const s of sels) {
+    try {
+      const matches = Array.from(document.querySelectorAll(s));
+      out[s] = matches.length === 0 ? false :
+        (matches.some(el => rendered(el) && getComputedStyle(el).pointerEvents !== 'none') ? 'rendered' : 'hidden');
+    } catch (_) { out[s] = null; }
+  }
+  // This inventory only proves an empty, fully observed idle surface. Any
+  // actionable element, deferred scroll surface, or opaque subtree blocks N/A.
+  const candidates = new Set();
+  const nodes = Array.from(document.querySelectorAll('*'));
+  const events = ['onmouseover', 'onmouseenter', 'onmousemove', 'onpointerover',
+    'onpointerenter', 'onpointermove'];
+  const reactEvents = ['onMouseOver', 'onMouseEnter', 'onMouseMove', 'onPointerOver',
+    'onPointerEnter', 'onPointerMove'];
+  const activationEvents = ['onclick', 'onmousedown', 'onpointerdown'];
+  const reactActivationEvents = ['onClick', 'onMouseDown', 'onPointerDown'];
+  if (document.readyState !== 'complete' || document.fonts?.status !== 'loaded') errors.push('not-ready');
+  if (Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0) > innerHeight + 1 ||
+      Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth || 0) > innerWidth + 1)
+    errors.push('scroll-surface-unobserved');
+  if ([window, document].some(el => events.some(key => typeof el[key] === 'function')))
+    errors.push('global-hover-handler');
+  for (const el of nodes) {
+    // An unregistered hyphenated tag is ordinary inspectable light DOM.
+    // Registered elements may hide a closed shadow root; keep those unknown.
+    const customName = el.getAttribute('is') || el.localName;
+    const registry = window.customElements;
+    const opaqueCustom = customName.includes('-') &&
+      (typeof registry?.get !== 'function' || Boolean(registry.get(customName)));
+    if (el.shadowRoot || opaqueCustom || ['iframe', 'object', 'embed'].includes(el.localName))
+      errors.push('opaque-subtree');
+    if (!rendered(el)) continue;
+    const style = getComputedStyle(el);
+    const propsKey = Object.keys(el).find(key => key.startsWith('__reactProps$'));
+    const props = propsKey ? el[propsKey] : null;
+    if (el.matches('a[href],button,input:not([type="hidden"]),select,textarea,summary,[role="button"],[role="link"],[tabindex],[contenteditable="true"],canvas,video,audio') ||
+        style.cursor === 'pointer' || [...events, ...activationEvents].some(key => typeof el[key] === 'function') ||
+        (props && [...reactEvents, ...reactActivationEvents].some(key => typeof props[key] === 'function')))
+      candidates.add(el);
+  }
+  let ruleCount = 0;
+  const visit = rules => {
+    for (const rule of rules) {
+      if (rule.selectorText) {
+        // Escaped Tailwind variant colons are not pseudo-classes. Unsupported
+        // selector groups fail closed instead of silently omitting activators.
+        for (const part of rule.selectorText.split(',')) {
+          const match = /(?<!\\):hover\b/.exec(part);
+          if (!match) continue;
+          ruleCount++;
+          const activation = part.slice(0, match.index).trim();
+          try {
+            for (const el of document.querySelectorAll(activation)) if (rendered(el)) candidates.add(el);
+          } catch (_) { errors.push('hover-selector-unresolved'); }
+        }
+      }
+      if (rule.styleSheet) visit(rule.styleSheet.cssRules);
+      if (rule.cssRules?.length) visit(rule.cssRules);
+    }
+  };
+  const sheets = [...document.styleSheets, ...(document.adoptedStyleSheets || [])];
+  for (const sheet of sheets) {
+    try { visit(sheet.cssRules); } catch (_) { errors.push('cssom-unreadable'); }
+  }
+  if (!sheets.length) errors.push('no-stylesheet-evidence');
+  out.__hoverInventory = {scope: 'visible-dom-css-and-declared-hover',
+    complete: errors.length === 0, errors: [...new Set(errors)],
+    scannedElements: nodes.length, stylesheetCount: sheets.length,
+    hoverRuleCount: ruleCount, visibleCandidates: candidates.size};
+  return JSON.stringify(out);
+})()
+JS
+)"
+  PROBE_JS="${PROBE_JS/__SELECTORS_B64__/$PROBE_B64}"
   PROBE_SESSION="$SESSION-hsprobe${VP_SESSION_SUFFIX}"
   register_hover_session "$PROBE_SESSION"
   REF_PRESENT="{}"
@@ -2223,7 +2323,7 @@ except Exception:
   fi
   VP_TARGETS="$(mktemp)"
   track_temp_file "$VP_TARGETS"
-  python3 - "$TARGETS_FILE" "$REF_PRESENT" "$IMPL_PRESENT" "$RESULT" "$VP_LABEL" "$DECLARED_HOVER_FILE" > "$VP_TARGETS" <<'PY'
+  python3 - "$TARGETS_FILE" "$REF_PRESENT" "$IMPL_PRESENT" "$RESULT" "$VP_LABEL" "$DECLARED_HOVER_FILE" "$HOVER_INVENTORY_FILE" "$REF_DIR/transition-spec.json" > "$VP_TARGETS" <<'PY'
 import json, sys
 targets_path, ref_raw, impl_raw, result_path, vp_label = sys.argv[1:6]
 def parse(raw):
@@ -2233,10 +2333,23 @@ def parse(raw):
     except Exception:
         return {}
 ref_p, impl_p = parse(ref_raw), parse(impl_raw)
+if len(sys.argv) > 7 and sys.argv[7]:
+    with open(sys.argv[7], "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"viewport": vp_label, "ref": ref_p, "impl": impl_p}) + "\n")
 try:
     declared = {row[2] for row in json.load(open(sys.argv[6], encoding="utf-8"))}
 except (OSError, ValueError, IndexError, TypeError):
     declared = None  # Missing obligation evidence must not suppress a target.
+setup_selectors = set()
+try:
+    spec = json.load(open(sys.argv[8], encoding="utf-8")) if len(sys.argv) > 8 else {}
+    for row in spec.get("transitions", []):
+        if isinstance(row, dict) and "setupScript" in row:
+            raw = row.get("selector") or row.get("target") or ""
+            setup_selectors.update([raw] + [part.strip() for part in raw.split(",")])
+except (OSError, ValueError, TypeError, AttributeError):
+    # Malformed setup evidence cannot justify skipping a declared obligation.
+    setup_selectors.update(declared or [])
 kept, skipped = [], []
 for line in open(targets_path):
     line = line.rstrip("\n")
@@ -2246,7 +2359,9 @@ for line in open(targets_path):
     sel = parts[2]
     # Hidden reference guesses are not visible obligations. Declared targets
     # still require parity; probe errors keep every target in the run list.
-    if ref_p.get(sel) == "hidden" and declared is not None and sel not in declared:
+    if sel in setup_selectors:
+        kept.append(line)
+    elif ref_p.get(sel) == "hidden" and declared is not None and sel not in declared:
         skipped.append((parts[0], parts[1], sel, "hidden speculative target on ref at idle; no visible hover obligation observed"))
     elif ref_p.get(sel) is False and impl_p.get(sel) is False:
         skipped.append((parts[0], parts[1], sel, "selector absent on BOTH ref and impl at idle (mount-gated UI; absence parity verified by live probe)"))
@@ -2276,6 +2391,9 @@ PY
       echo
     } >> "$RESULT"
 
+    VIDEO_COMPARE_TRANSITION_SPEC=""
+    [ ! -f "$REF_DIR/transition-spec.json" ] || VIDEO_COMPARE_TRANSITION_SPEC="$REF_DIR/transition-spec.json"
+    export VIDEO_COMPARE_TRANSITION_SPEC
     MEASURE_SESSION="$SESSION-hs${VP_SESSION_SUFFIX}-$RUN_COUNT"
     register_hover_session "$MEASURE_SESSION"
     MEASURE_STATUS=0
@@ -2284,12 +2402,13 @@ PY
       VIDEO_COMPARE_AFFECTED_SELECTOR="$AFFECTED_SELECTOR" \
         bash "$COMPARE" "$MEASURE_SESSION" "$ORIG_URL" "$IMPL_URL" \
         "$TARGET_DIR" "${HOVER_MODE_PREFIX}:$SELECTOR" \
-        >> "$RESULT" 2>&1 || MEASURE_STATUS=$?
+        > "$TARGET_DIR/capture.log" 2>&1 || MEASURE_STATUS=$?
     else
       bash "$COMPARE" "$MEASURE_SESSION" "$ORIG_URL" "$IMPL_URL" \
         "$TARGET_DIR" "${HOVER_MODE_PREFIX}:$SELECTOR" \
-        >> "$RESULT" 2>&1 || MEASURE_STATUS=$?
+        > "$TARGET_DIR/capture.log" 2>&1 || MEASURE_STATUS=$?
     fi
+    cat "$TARGET_DIR/capture.log" >> "$RESULT"
     MEASURE_CLEANUP_STATUS=0
     cleanup_hover_sessions "$MEASURE_SESSION" || MEASURE_CLEANUP_STATUS=$?
     if [ "$MEASURE_CLEANUP_STATUS" -ne 0 ]; then
@@ -2323,12 +2442,13 @@ PY
           VIDEO_COMPARE_AFFECTED_SELECTOR="$AFFECTED_SELECTOR" \
             bash "$COMPARE" "$RETRY_SESSION" "$ORIG_URL" "$IMPL_URL" \
             "$RETRY_DIR" "${HOVER_MODE_PREFIX}:$SELECTOR" \
-            >> "$RESULT" 2>&1 || RETRY_STATUS=$?
+            > "$RETRY_DIR/capture.log" 2>&1 || RETRY_STATUS=$?
         else
           bash "$COMPARE" "$RETRY_SESSION" "$ORIG_URL" "$IMPL_URL" \
             "$RETRY_DIR" "${HOVER_MODE_PREFIX}:$SELECTOR" \
-            >> "$RESULT" 2>&1 || RETRY_STATUS=$?
+            > "$RETRY_DIR/capture.log" 2>&1 || RETRY_STATUS=$?
         fi
+        cat "$RETRY_DIR/capture.log" >> "$RESULT"
         RETRY_CLEANUP_STATUS=0
         cleanup_hover_sessions "$RETRY_SESSION" || RETRY_CLEANUP_STATUS=$?
         if [ "$RETRY_CLEANUP_STATUS" -ne 0 ]; then
@@ -2392,8 +2512,32 @@ PY
               echo "❌ $NAME divergence-after-clean-reference-self [$VP_LABEL] — both captures diverge while ref-vs-ref is clean; inspect $CALIBRATION_RECEIPT" >> "$RESULT"
               FAIL_COUNT=$((FAIL_COUNT + 1))
             else
-              echo "⚠️ $NAME unmeasurable-after-retry [$VP_LABEL] — status $RETRY_STATUS; attempts: $TARGET_DIR and $RETRY_DIR" >> "$RESULT"
-              UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
+              # Video compression can miss an instantaneous one-pixel underline.
+              # Only that no-reference-delta failure is eligible; endpoint proof
+              # must never replace a measurable animation arc or a hard failure.
+              DISCRETE_STATUS=2
+              if [ "$RETRY_STATUS" -eq 2 ] && [ -z "$AFFECTED_SELECTOR" ] \
+                && grep -q 'reference selector interaction produced no visible target-local change' "$TARGET_DIR/capture.log" \
+                && grep -q 'reference selector interaction produced no visible target-local change' "$RETRY_DIR/capture.log"; then
+                DISCRETE_SESSION="${MEASURE_SESSION}-discrete"
+                register_hover_session "$DISCRETE_SESSION"
+                DISCRETE_STATUS=0
+                python3 "$_SCRIPT_DIR/discrete-hover-compare.py" \
+                  "$ORIG_URL" "$IMPL_URL" "$DISCRETE_SESSION" "$SELECTOR" \
+                  "$RETRY_DIR/discrete-state" --width "${VIEW_W:-1440}" --height "${VIEW_H:-900}" \
+                  >> "$RESULT" 2>&1 || DISCRETE_STATUS=$?
+                cleanup_hover_sessions "$DISCRETE_SESSION" || DISCRETE_STATUS=2
+              fi
+              if [ "$DISCRETE_STATUS" -eq 0 ]; then
+                DISCRETE_COUNT=$((DISCRETE_COUNT + 1))
+                echo "✅ $NAME discrete-state-proof [$VP_LABEL] — instantaneous painted text underline verified by target-local screenshots and computed styles, including leave; video arc not applicable; inspect $RETRY_DIR/discrete-state/receipt.json" >> "$RESULT"
+              elif [ "$DISCRETE_STATUS" -eq 1 ]; then
+                echo "❌ $NAME discrete-state-divergence [$VP_LABEL] — inspect $RETRY_DIR/discrete-state/receipt.json" >> "$RESULT"
+                FAIL_COUNT=$((FAIL_COUNT + 1))
+              else
+                echo "⚠️ $NAME unmeasurable-after-retry [$VP_LABEL] — status $RETRY_STATUS; attempts: $TARGET_DIR and $RETRY_DIR" >> "$RESULT"
+                UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
+              fi
             fi
             # Two sub-threshold captures pass only when both retry receipts and
             # ref-vs-ref prove the same bounded early capture phase. Calibration
@@ -2540,6 +2684,7 @@ PY
 # hover candidate remains later in the list. A fallback made solely of skips
 # does not turn zero actual measurements into a verified hover result.
 ZERO_MEASURED_COVERAGE=0
+HOVER_NOT_APPLICABLE=0
 if [ "$RUN_COUNT" -eq 0 ]; then
   VERIFIED_FALLBACK=0
   if [ "$FALLBACK_RAN" -eq 1 ] && [ -f "$REF_DIR/hover-fallback.json" ]; then
@@ -2556,8 +2701,69 @@ PY
 )
   fi
   if [ "$VERIFIED_FALLBACK" -eq 0 ]; then
-    ZERO_MEASURED_COVERAGE=1
-    echo "INCOMPLETE: no selected hover target was measured and fallback verified none; capped or absent candidates remain unproven" >> "$RESULT"
+    if [ "${FAIL_COUNT:-0}" -eq 0 ] && [ "${UNMEASURABLE_COUNT:-0}" -eq 0 ] && \
+        [ "${FALLBACK_FAILED:-0}" -eq 0 ] && \
+        python3 - "${HOVER_POOL_RECEIPT:-}" "${HOVER_INVENTORY_FILE:-}" \
+          "${DECLARED_HOVER_FILE:-}" "${PLAN_FILE:-}" "${SKIP_SELECTORS_FILE:-}" \
+          "${VIEWPORTS:-single}" "$REF_DIR" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+try:
+    pool_path, inventory_path, declared_path, plan_path, skip_path, viewports, ref_dir = sys.argv[1:]
+    def read(path):
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    pool = read(pool_path)
+    rows = pool["selected"]
+    assert pool["dropped"] == 0 and pool["declared"] == []
+    assert rows and pool["total"] == len(rows)
+    assert all(len(row) == 3 and row[1] == "synth-hover-css" and row[2] for row in rows)
+    assert read(declared_path) == [] and read(plan_path) == []
+    assert not Path(skip_path).read_text(encoding="utf-8").strip()
+    # A malformed declaration or a secondary discovery channel cannot be
+    # erased by the CSS-first target resolver and then called inapplicable.
+    root = Path(ref_dir)
+    spec = read(root / "transition-spec.json") if (root / "transition-spec.json").exists() else {}
+    assert isinstance(spec, dict)
+    assert isinstance(spec.get("transitions", []), list)
+    assert not any("hover" in str(item.get("trigger", "")).lower() for item in spec.get("transitions", []))
+    bundle_path = root / "bundle-extraction.json"
+    if bundle_path.exists():
+        bundle = read(bundle_path)
+        assert isinstance(bundle, dict) and bundle.get("status", "pass") == "pass"
+        assert isinstance(bundle.get("extractions", {}), dict)
+    for relative, field in (("hover-candidates.json", "candidates"),
+                            ("states/hover/manifest.json", "entries"),
+                            ("regions.json", "regions")):
+        path = root / relative
+        if path.exists():
+            artifact = read(path)
+            values = artifact if isinstance(artifact, list) else artifact[field]
+            assert values == []
+            assert not isinstance(artifact, dict) or artifact.get("status", "pass") == "pass"
+    css = read(root / "hover-css-rules.json")
+    assert css["status"] == "pass" and isinstance(css["rules"], list) and css["rules"]
+    receipts = [json.loads(line) for line in Path(inventory_path).read_text(encoding="utf-8").splitlines()]
+    assert [item["viewport"] for item in receipts] == viewports.split(",")
+    for receipt in receipts:
+        for side in ("ref", "impl"):
+            sample = receipt[side]
+            inventory = sample["__hoverInventory"]
+            assert inventory["complete"] is True and inventory["errors"] == []
+            assert inventory["scannedElements"] > 0 and inventory["stylesheetCount"] > 0
+            assert inventory["visibleCandidates"] == 0
+            assert all(sample[row[2]] is False or sample[row[2]] == "hidden" for row in rows)
+except (OSError, ValueError, KeyError, TypeError, AttributeError, AssertionError):
+    raise SystemExit(1)
+PY
+    then
+      HOVER_NOT_APPLICABLE=1
+      echo "# applicability: N/A; no applicable targets found in full scoped discovery (uncapped CSS, declared/planned targets, visible DOM); receipt: $HOVER_INVENTORY_FILE" >> "$RESULT"
+    else
+      ZERO_MEASURED_COVERAGE=1
+      echo "INCOMPLETE: no selected hover target was measured and fallback verified none; capped or absent candidates remain unproven" >> "$RESULT"
+    fi
   fi
 fi
 
@@ -2572,6 +2778,10 @@ fi
     echo "❌ $FAIL_COUNT/$RUN_COUNT hover target-run(s) diverged"
   elif [ "$UNMEASURABLE_COUNT" -gt 0 ]; then
     echo "⚠️ $UNMEASURABLE_COUNT/$RUN_COUNT hover target-run(s) unmeasurable"
+  elif [ "$HOVER_NOT_APPLICABLE" -eq 1 ]; then
+    echo "✅ no hover targets applicable (N/A): no applicable targets found in full scoped discovery at every requested viewport; no measured-hover PASS claimed"
+  elif [ "$DISCRETE_COUNT" -gt 0 ]; then
+    echo "✅ all $RUN_COUNT measured hover target-run(s) verified; discrete-state proofs=$DISCRETE_COUNT, remaining runs within video SSIM threshold; fallback probe covered the rest"
   else
     echo "✅ all $RUN_COUNT measured hover target-run(s) within SSIM threshold; fallback probe covered the rest"
   fi

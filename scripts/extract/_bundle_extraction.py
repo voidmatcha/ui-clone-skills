@@ -31,7 +31,7 @@ def detect_in_text(text: str, marker: str) -> bool:
 def _build_text_index(bundles_dir: Path, ref_dir: Path) -> tuple[str, list[tuple[str, int]], list[str]]:
     """Read all .js files under bundles_dir, return (all_text, file_offsets, parts).
 
-    `file_offsets` is a list of (relative_filename, byte_offset_in_concat)
+    `file_offsets` is a list of (relative_filename, character_offset_in_concat)
     used by find_file_for_offset to attribute regex matches to their
     source bundle.
     """
@@ -54,7 +54,7 @@ def _build_text_index(bundles_dir: Path, ref_dir: Path) -> tuple[str, list[tuple
             continue
         file_offsets.append((str(jf.relative_to(ref_dir)), offset))
         all_text_parts.append(t)
-        offset += len(t)
+        offset += len(t) + 1  # Include the separator used by join below.
     all_text = "\n".join(all_text_parts)
     return all_text, file_offsets, all_text_parts
 
@@ -178,7 +178,7 @@ def _looks_like_gsap_config(configs: list[str], keys: tuple[str, ...]) -> bool:
 def _site_id(prefix: str, source: str, offset: int) -> str:
     """Stable id for a construction site so transition-spec.json can cite it.
 
-    Keyed on file + byte offset: re-running the parser over the same bundles
+    Keyed on file + character offset: re-running the parser over the same bundles
     reproduces it, and two sites in one file never collide.
     """
     return f"{prefix}:{Path(source).name}:{offset}"
@@ -215,6 +215,70 @@ def _gsap_call_entry(
     }
 
 
+_CHAIN_NEXT = re.compile(
+    r"""\s*(?:,\s*(?:"[^"\n]*"|'[^'\n]*'|-?[\d.]+)\s*)?\)\s*(\.(fromTo|from|to)\s*\()"""
+)
+_CHAIN_TARGET = re.compile(r"""\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[\w$.]+)\s*,""")
+
+
+def _gsap_chain(
+    text: str, offsets: list[tuple[str, int]], cursor: int, parent: dict,
+) -> list[dict]:
+    """Follow only contiguous literal tweens after an identified GSAP call."""
+    rows: list[dict] = []
+    for _ in range(64):
+        link = _CHAIN_NEXT.match(text, cursor, cursor + 400)
+        if not link or _find_file_for_offset(offsets, link.start(1)) != parent["source"]:
+            break
+        target = _CHAIN_TARGET.match(text, link.end(), link.end() + 400)
+        if not target:
+            break
+        first, cursor = _object_after(text, target.end())
+        if not first:
+            break
+        configs = [first]
+        if link[2] == "fromTo":
+            comma = re.match(r"\s*,", text[cursor:cursor + 40])
+            if not comma:
+                break
+            second, cursor = _object_after(text, cursor + comma.end())
+            if not second:
+                break
+            configs.append(second)
+        if _find_file_for_offset(offsets, cursor - 1) != parent["source"]:
+            break
+        row = _gsap_call_entry("tween", link.start(1), offsets, configs, text[link.start(1):cursor])
+        row.update(binding=parent["binding"], chainRoot=parent["sourceId"])
+        rows.append(row)
+    return rows
+
+
+def _adjacent_gsap_config(text: str, start: int, cursor: int, offsets: list[tuple[str, int]]) -> tuple[str, str] | None:
+    """Recognize a local const literal immediately preceding its one-step use."""
+    argument = re.match(r"\s*([a-zA-Z_$][\w$]*)\s*\)", text[cursor:cursor + 128])
+    if not argument:
+        return None
+    name = argument[1]
+    left = max(0, start - _MAX_OBJECT_SPAN)
+    prefix = text[left:start].rstrip()
+    if not prefix.endswith(";"):
+        return None
+    declaration = re.search(
+        r"(?:^|[;{}])\s*const\s+" + re.escape(name) + r"\s*=\s*(?=\{)", prefix
+    )
+    if not declaration:
+        return None
+    # Require a complete adjacent assignment. An intervening mutation, unrelated
+    # declaration or another bundle invalidates this narrow inference.
+    literal_at = left + declaration.end()
+    if _find_file_for_offset(offsets, literal_at) != _find_file_for_offset(offsets, start):
+        return None
+    literal = _balanced_object(text, literal_at)
+    if not literal or text[literal_at + len(literal):start].strip() != ";":
+        return None
+    return name, literal
+
+
 def _extract_gsap(all_text: str, file_offsets: list[tuple[str, int]]) -> list[dict]:
     """Find GSAP timeline/tween/ScrollTrigger construction sites.
 
@@ -223,6 +287,7 @@ def _extract_gsap(all_text: str, file_offsets: list[tuple[str, int]]) -> list[di
     rather than skipped.
     """
     calls: list[dict] = []
+    chained: list[dict] = []
 
     for m in _GSAP_TWEEN_RE.finditer(all_text):
         binding, verb = m.group(1), m.group(2)
@@ -234,6 +299,12 @@ def _extract_gsap(all_text: str, file_offsets: list[tuple[str, int]]) -> list[di
             continue
         configs: list[str] = []
         first, after_first = _object_after(all_text, comma + 1)
+        after_config = after_first
+        indirect = None
+        if first is None and binding == "gsap" and verb != "fromTo":
+            indirect = _adjacent_gsap_config(all_text, m.start(), comma + 1, file_offsets)
+            if indirect:
+                configs.append(indirect[1])
         if first is not None:
             configs.append(first)
             if verb == "fromTo":
@@ -242,18 +313,26 @@ def _extract_gsap(all_text: str, file_offsets: list[tuple[str, int]]) -> list[di
                 # argument misses the scroll linkage entirely.
                 comma2 = all_text.find(",", after_first, after_first + 40)
                 if comma2 != -1:
-                    second, _ = _object_after(all_text, comma2 + 1)
+                    second, after_config = _object_after(all_text, comma2 + 1)
                     if second is not None:
                         configs.append(second)
+        if _find_file_for_offset(file_offsets, after_config - 1) != _find_file_for_offset(file_offsets, m.start()):
+            continue
         if binding != "gsap" and not _looks_like_gsap_config(configs, _GSAP_CONFIG_KEYS):
             continue
         entry = _gsap_call_entry("tween", m.start(), file_offsets, configs, all_text[m.start():m.end() + 200])
         entry["binding"] = binding
+        if indirect:
+            entry["configBinding"] = indirect[0]
+        if first and (verb != "fromTo" or len(configs) == 2):
+            chained.extend(_gsap_chain(all_text, file_offsets, after_config, entry))
         calls.append(entry)
 
     for m in _GSAP_TIMELINE_RE.finditer(all_text):
         binding = m.group(1)
-        config, _ = _object_after(all_text, m.end())
+        config, after_config = _object_after(all_text, m.end())
+        if _find_file_for_offset(file_offsets, after_config - 1) != _find_file_for_offset(file_offsets, m.start()):
+            continue
         configs = [config] if config is not None else []
         # A bare `x.timeline()` carries no evidence it is GSAP at all; only the
         # literal binding is trusted without config keys.
@@ -261,11 +340,14 @@ def _extract_gsap(all_text: str, file_offsets: list[tuple[str, int]]) -> list[di
             continue
         entry = _gsap_call_entry("timeline", m.start(), file_offsets, configs, all_text[m.start():m.end() + 200])
         entry["binding"] = binding
+        chained.extend(_gsap_chain(all_text, file_offsets, after_config, entry))
         calls.append(entry)
 
     for m in _SCROLLTRIGGER_RE.finditer(all_text):
         binding = m.group(1)
-        config, _ = _object_after(all_text, m.end())
+        config, after_config = _object_after(all_text, m.end())
+        if _find_file_for_offset(file_offsets, after_config - 1) != _find_file_for_offset(file_offsets, m.start()):
+            continue
         configs = [config] if config is not None else []
         if binding != "ScrollTrigger" and not _looks_like_gsap_config(
             configs, _SCROLLTRIGGER_CONFIG_KEYS
@@ -276,7 +358,7 @@ def _extract_gsap(all_text: str, file_offsets: list[tuple[str, int]]) -> list[di
         entry["binding"] = binding
         calls.append(entry)
 
-    return calls
+    return calls + chained
 
 
 _SCRUB_PROPS = (
@@ -612,14 +694,14 @@ def _extract_webflow_ix2(all_text: str, file_offsets: list[tuple[str, int]]) -> 
     ):
         return None
     actions: list[dict] = []
-    for m in re.finditer(r"actionTypeId\s*:\s*['\"]([^'\"]+)['\"]", all_text):
+    for m in re.finditer(r"(?<![\w$])(?:actionTypeId|\"actionTypeId\"|'actionTypeId')\s*:\s*['\"]([^'\"]+)['\"]", all_text):
         actions.append({
             "actionType": m.group(1),
             "source": _find_file_for_offset(file_offsets, m.start()),
             "confidence": "high",  # actionTypeId is a clear marker
         })
     events: list[dict] = []
-    for m in re.finditer(r"eventTypeId\s*:\s*['\"]([^'\"]+)['\"]", all_text):
+    for m in re.finditer(r"(?<![\w$])(?:eventTypeId|\"eventTypeId\"|'eventTypeId')\s*:\s*['\"]([^'\"]+)['\"]", all_text):
         event_type = m.group(1)
         source = _find_file_for_offset(file_offsets, m.start())
         events.append({
@@ -629,13 +711,121 @@ def _extract_webflow_ix2(all_text: str, file_offsets: list[tuple[str, int]]) -> 
             "source": source,
             "confidence": "high",
         })
-    if not actions and not events:
+    # Load by file path: this extractor is also imported with spec_from_file_location.
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_ui_clone_ix2_literals", Path(__file__).with_name("_ix2_literals.py")
+    )
+    assert spec is not None and spec.loader is not None
+    literal_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(literal_module)
+    associations: list[dict] = []
+    unresolved_configs: list[dict] = []
+    init_re = re.compile(
+        r"(?:\bWebflow\s*\.\s*require|\brequire)\s*\(\s*['\"]ix2['\"]\s*\)"
+        r"\s*\.\s*init\s*\(\s*"
+    )
+    for init in init_re.finditer(all_text):
+        source = _find_file_for_offset(file_offsets, init.start())
+        # Never borrow an object or closing brace from a neighboring bundle.
+        file_end = next((offset for _, offset in file_offsets if offset > init.start()), len(all_text))
+        literal = _balanced_object(all_text[:file_end], init.end(), limit=200_000)
+        try:
+            if literal is None:
+                raise ValueError("missing or oversized inline object")
+            tail = all_text[init.end() + len(literal):file_end].lstrip()
+            if not tail.startswith(")"):
+                raise ValueError("trailing or additional init expression")
+            config = literal_module.parse_literal(literal)
+        except ValueError as error:
+            unresolved_configs.append({"source": source, "reason": str(error)})
+            continue
+        if not isinstance(config, dict):
+            continue
+        definitions = config.get("actionLists", {})
+        event_map = config.get("events", {})
+        if not isinstance(definitions, dict) or not isinstance(event_map, dict):
+            continue
+        for event_id, event in event_map.items():
+            if not isinstance(event, dict):
+                continue
+            event_type = event.get("eventTypeId")
+            if not isinstance(event_type, str):
+                continue
+            action = event.get("action")
+            action_config = action.get("config") if isinstance(action, dict) else None
+            if not isinstance(action_config, dict):
+                continue
+            list_id = action_config.get("actionListId")
+            if not isinstance(list_id, str):
+                continue
+            action_list = definitions.get(list_id)
+            if not isinstance(action_list, dict):
+                continue
+            event_groups = event.get("config", [])
+            group_configs = {
+                row["continuousParameterGroupId"]: row
+                for row in event_groups
+                if isinstance(row, dict) and isinstance(row.get("continuousParameterGroupId"), str)
+            } if isinstance(event_groups, list) else {}
+            groups: list[tuple[str | None, dict | None, list]] = []
+            continuous = action_list.get("continuousParameterGroups", [])
+            if isinstance(continuous, list):
+                for group in continuous:
+                    if not isinstance(group, dict):
+                        continue
+                    group_id = group.get("id")
+                    if not isinstance(group_id, str) or group_id not in group_configs:
+                        continue
+                    frames = group.get("continuousActionGroups")
+                    if isinstance(frames, list):
+                        groups.append((group_id, group_configs[group_id], frames))
+            discrete = action_list.get("actionItemGroups", [])
+            if isinstance(discrete, list):
+                groups.append((None, None, discrete))
+            for group_id, group_config, frames in groups:
+                for frame_index, frame in enumerate(frames):
+                    if not isinstance(frame, dict) or not isinstance(frame.get("actionItems"), list):
+                        continue
+                    for item_index, item in enumerate(frame["actionItems"]):
+                        if not isinstance(item, dict) or not isinstance(item.get("config"), dict):
+                            continue
+                        if not isinstance(item.get("actionTypeId"), str):
+                            continue
+                        associations.append({
+                            "sourceId": _site_id("ix2-init", source, init.start()),
+                            "source": source, "eventId": event_id,
+                            "eventType": event.get("eventTypeId"),
+                            "eventTarget": event.get("target"),
+                            "scrollLinked": event_type in _IX2_SCROLL_EVENTS,
+                            "actionListId": list_id, "parameterGroupId": group_id,
+                            "parameterGroupConfig": group_config,
+                            "keyframe": frame.get("keyframe"),
+                            "groupIndex": frame_index, "itemIndex": item_index,
+                            "actionType": item["actionTypeId"], "config": item["config"],
+                            "confidence": "medium", "literalOnly": True,
+                        })
+                        if len(associations) >= 1000:
+                            break
+                    if len(associations) >= 1000:
+                        break
+                if len(associations) >= 1000:
+                    break
+            if len(associations) >= 1000:
+                break
+        if len(associations) >= 1000:
+            break
+    if not actions and not events and not associations and not unresolved_configs:
         return None
     return {
         "actions": actions[:50],  # cap to avoid huge output
         "totalActions": len(actions),
         "events": events[:50],
         "totalEvents": len(events),
+        "associations": associations,
+        "unresolvedConfigs": unresolved_configs,
+        "associationLimitReached": len(associations) >= 1000,
     }
 
 

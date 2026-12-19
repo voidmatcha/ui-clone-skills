@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Common Ground — Weekend workshop</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; color: #2e3d34; background: #f1eee4; font: 17px/1.5 Arial, sans-serif; }
+    main { max-width: 1000px; margin: auto; padding: 42px 64px; }
+    header { padding-bottom: 18px; border-bottom: 1px solid #a4b0a0; }
+    article { max-width: 620px; margin-top: 64px; }
+    .eyebrow { text-transform: uppercase; letter-spacing: .12em; font-size: 12px; }
+    h1 { margin: 20px 0; font: 62px/1 Georgia, serif; letter-spacing: -.04em; }
+    p { max-width: 44ch; }
+    button { border: 1px solid #2e3d34; border-radius: 24px; padding: 12px 20px; color: #f9f6ed; background: #2e3d34; font: inherit; cursor: pointer; }
+    button:focus-visible, input:focus-visible { outline: 3px solid #9b422a; outline-offset: 4px; }
+    dialog { width: min(440px, calc(100vw - 48px)); padding: 28px; border: 1px solid #536650; border-radius: 12px; color: #2e3d34; background: #faf7ef; }
+    dialog::backdrop { background: rgb(23 35 29 / .55); }
+    dialog h2 { margin: 0 0 12px; font: 32px/1.15 Georgia, serif; }
+    label { display: block; margin-top: 18px; }
+    input { display: block; width: 100%; margin-top: 8px; border: 1px solid #536650; border-radius: 4px; padding: 12px; color: inherit; background: white; font: inherit; }
+    .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
+    #close-booking { color: #2e3d34; background: transparent; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><strong>Common Ground</strong> · Learn something by hand</header>
+    <article>
+      <span class="eyebrow">Saturday · 10–13h</span>
+      <h1>A morning with clay</h1>
+      <p>Learn simple hand-building techniques with our studio team. Materials, tea and a place at the workbench are included.</p>
+      <p>Small groups. First-time makers welcome.</p>
+      <button id="open-booking" type="button">Book a place</button>
+    </article>
+  </main>
+  <dialog id="booking-dialog" aria-labelledby="booking-title" aria-describedby="booking-description">
+    <h2 id="booking-title">Your place at the table</h2>
+    <p id="booking-description">Leave a name for the workshop list. This local demonstration does not send a booking.</p>
+    <form id="booking-form" method="dialog">
+      <label for="guest-name">Name on the list</label>
+      <input id="guest-name" name="guest" type="text" autocomplete="off" autofocus>
+      <div class="actions">
+        <button id="confirm-booking" type="submit" value="confirmed">Save name</button>
+        <button id="close-booking" type="button">Close</button>
+      </div>
+    </form>
+  </dialog>
+  <script>
+    (() => {
+      const dialog = document.querySelector('#booking-dialog');
+      document.querySelector('#open-booking').addEventListener('click', () => dialog.showModal());
+      document.querySelector('#close-booking').addEventListener('click', () => dialog.close());
+    })();
+  </script>
+</body>
+</html>

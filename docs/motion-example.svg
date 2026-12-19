@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="300" viewBox="0 0 880 300" role="img" aria-labelledby="title description">
+  <title id="title">Motion at the same elapsed time</title>
+  <desc id="description">A measured translateY fixture with 21 samples per track. At 250 milliseconds, the reference is at 25.23 pixels and the candidate at 40 pixels. Both begin at zero and reach 80 pixels at 500 milliseconds. Solid blue is the reference. Dashed orange is the candidate. Lines connect recorded samples.</desc>
+  <metadata id="motion-samples">{&quot;source&quot;:&quot;motion-demo.html#motion-data&quot;,&quot;property&quot;:&quot;properties.transform.translateY&quot;,&quot;samples&quot;:{&quot;reference&quot;:[[0,0.0],[25,0.358],[50,1.3621],[75,2.9262],[100,4.9826],[125,7.4772],[150,10.3661],[175,13.6134],[200,17.1889],[225,21.0676],[250,25.2285],[275,29.6541],[300,34.3296],[325,39.2431],[350,44.3851],[375,49.749],[400,55.3307],[425,61.1304],[450,67.1542],[475,73.4206],[500,80.0]],&quot;candidate&quot;:[[0,0.0],[25,4.0],[50,8.0],[75,12.0],[100,16.0],[125,20.0],[150,24.0],[175,28.0],[200,32.0],[225,36.0],[250,40.0],[275,44.0],[300,48.0],[325,52.0],[350,56.0],[375,60.0],[400,64.0],[425,68.0],[450,72.0],[475,76.0],[500,80.0]]},&quot;plot&quot;:{&quot;left&quot;:72,&quot;right&quot;:594,&quot;top&quot;:100,&quot;bottom&quot;:240,&quot;maxMs&quot;:500,&quot;maxPx&quot;:80}}</metadata>
+  <rect width="880" height="300" rx="12" fill="#ffffff"/>
+  <rect x="0.5" y="0.5" width="879" height="299" rx="11.5" fill="none" stroke="#d0d7de"/>
+  <g font-family="system-ui, -apple-system, Segoe UI, sans-serif" fill="#1f2328">
+    <text x="28" y="34" font-size="22" font-weight="650">Motion at the same elapsed time</text>
+    <text x="28" y="59" font-size="14" fill="#4b5563">21 samples per track · translateY displacement · elapsed time from input</text>
+    <text x="72" y="87" font-size="14" fill="#4b5563">Displacement (px)</text>
+    <g stroke="#e5e7eb" stroke-width="1">
+      <path d="M72 100H594 M72 170H594 M72 240H594"/>
+      <path d="M72 100V240 M594 100V240"/>
+    </g>
+    <path d="M333 100V240" fill="none" stroke="#94a3b8" stroke-dasharray="3 5"/>
+    <path d="M72 100V240H594" fill="none" stroke="#6b7280"/>
+    <g font-size="14" fill="#4b5563">
+      <text x="60" y="105" text-anchor="end">80</text>
+      <text x="60" y="175" text-anchor="end">40</text>
+      <text x="60" y="245" text-anchor="end">0</text>
+      <text x="72" y="261" text-anchor="middle">0</text>
+      <text x="333" y="261" text-anchor="middle">250</text>
+      <text x="594" y="261" text-anchor="middle">500 ms</text>
+    </g>
+    <polyline id="candidate-track" points="72.0000,240.0000 98.1000,233.0000 124.2000,226.0000 150.3000,219.0000 176.4000,212.0000 202.5000,205.0000 228.6000,198.0000 254.7000,191.0000 280.8000,184.0000 306.9000,177.0000 333.0000,170.0000 359.1000,163.0000 385.2000,156.0000 411.3000,149.0000 437.4000,142.0000 463.5000,135.0000 489.6000,128.0000 515.7000,121.0000 541.8000,114.0000 567.9000,107.0000 594.0000,100.0000" fill="none" stroke="#a84500" stroke-width="3" stroke-linejoin="round" stroke-dasharray="8 6"/>
+    <circle data-arm="candidate" data-index="0" cx="72.0000" cy="240.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="1" cx="98.1000" cy="233.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="2" cx="124.2000" cy="226.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="3" cx="150.3000" cy="219.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="4" cx="176.4000" cy="212.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="5" cx="202.5000" cy="205.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="6" cx="228.6000" cy="198.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="7" cx="254.7000" cy="191.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="8" cx="280.8000" cy="184.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="9" cx="306.9000" cy="177.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="10" cx="333.0000" cy="170.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="11" cx="359.1000" cy="163.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="12" cx="385.2000" cy="156.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="13" cx="411.3000" cy="149.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="14" cx="437.4000" cy="142.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="15" cx="463.5000" cy="135.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="16" cx="489.6000" cy="128.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="17" cx="515.7000" cy="121.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="18" cx="541.8000" cy="114.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="19" cx="567.9000" cy="107.0000" r="2.5" fill="#a84500"/>
+    <circle data-arm="candidate" data-index="20" cx="594.0000" cy="100.0000" r="2.5" fill="#a84500"/>
+    <circle id="candidate-midpoint" cx="333" cy="170.0000" r="5" fill="white" stroke="#a84500" stroke-width="2.5"/>
+    <polyline id="reference-track" points="72.0000,240.0000 98.1000,239.3735 124.2000,237.6163 150.3000,234.8792 176.4000,231.2805 202.5000,226.9149 228.6000,221.8593 254.7000,216.1765 280.8000,209.9194 306.9000,203.1317 333.0000,195.8501 359.1000,188.1053 385.2000,179.9232 411.3000,171.3246 437.4000,162.3261 463.5000,152.9393 489.6000,143.1713 515.7000,133.0218 541.8000,122.4801 567.9000,111.5140 594.0000,100.0000" fill="none" stroke="#0759b3" stroke-width="3" stroke-linejoin="round"/>
+    <circle data-arm="reference" data-index="0" cx="72.0000" cy="240.0000" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="1" cx="98.1000" cy="239.3735" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="2" cx="124.2000" cy="237.6163" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="3" cx="150.3000" cy="234.8792" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="4" cx="176.4000" cy="231.2805" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="5" cx="202.5000" cy="226.9149" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="6" cx="228.6000" cy="221.8593" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="7" cx="254.7000" cy="216.1765" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="8" cx="280.8000" cy="209.9194" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="9" cx="306.9000" cy="203.1317" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="10" cx="333.0000" cy="195.8501" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="11" cx="359.1000" cy="188.1053" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="12" cx="385.2000" cy="179.9232" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="13" cx="411.3000" cy="171.3246" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="14" cx="437.4000" cy="162.3261" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="15" cx="463.5000" cy="152.9393" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="16" cx="489.6000" cy="143.1713" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="17" cx="515.7000" cy="133.0218" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="18" cx="541.8000" cy="122.4801" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="19" cx="567.9000" cy="111.5140" r="2.5" fill="#0759b3"/>
+    <circle data-arm="reference" data-index="20" cx="594.0000" cy="100.0000" r="2.5" fill="#0759b3"/>
+    <circle id="reference-midpoint" cx="333" cy="195.8501" r="5" fill="white" stroke="#0759b3" stroke-width="2.5"/>
+    <path d="M620 90V258" stroke="#d0d7de"/>
+    <text x="644" y="112" font-size="18" font-weight="650">At 250 ms</text>
+    <path d="M644 140H673" stroke="#0759b3" stroke-width="3"/>
+    <text x="684" y="145" font-size="16" fill="#0759b3">Reference</text>
+    <text x="644" y="172" font-size="23" font-weight="650" fill="#0759b3">25.23 px</text>
+    <path d="M644 198H673" stroke="#a84500" stroke-width="3" stroke-dasharray="8 6"/>
+    <text x="684" y="203" font-size="16" fill="#a84500">Candidate</text>
+    <text x="644" y="230" font-size="23" font-weight="650" fill="#a84500">40 px</text>
+    <text x="644" y="257" font-size="14">Both reach 80 px at 500 ms.</text>
+    <text x="28" y="285" font-size="13" fill="#4b5563">Lines connect recorded samples. This fixture does not certify whole-site fidelity.</text>
+  </g>
+</svg>

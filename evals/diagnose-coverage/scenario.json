@@ -1,0 +1,6 @@
+{
+  "description": "Audit a perfect transition score with mixed clocks, missing samples and different directions.",
+  "include": [
+    "./fixtures"
+  ]
+}

@@ -166,3 +166,99 @@ def test_seek_from_another_phase_waits_for_the_presented_frame(monkeypatch: pyte
     script = _captured_seek_script(monkeypatch)
     receipt = _run_seek_in_node(script, 0.5)
     assert receipt["ok"] is True
+
+
+def _quantized_timeout(presented: float) -> dict[str, Any]:
+    return {"ok": False, "reason": "Error: decoded frame timeout", "currentTime": 2.0,
+            "readyState": 4, "seeked": True, "paused": True, "seekedEventObserved": True,
+            "decodedFrameObserved": False, "lastPresentedTime": presented, "playbackResumed": False}
+
+
+@pytest.mark.parametrize("mode", [
+    "same", "different", "one-sided", "unconfirmed", "wrong-frame", "stale", "resumed", "drifted",
+])
+def test_quantized_video_requires_identical_confirmed_frame(
+    monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    calls: list[tuple[str, float]] = []
+    observed = {"status": "captured", "videos": [_video()]}
+
+    def seek(session: str, _index: int, target: float) -> dict[str, Any]:
+        calls.append((session, target))
+        if target == 2.0:
+            receipt = _quantized_timeout(0.5 if mode == "stale" else 1.960292)
+            if mode == "different" and session == "impl":
+                receipt["lastPresentedTime"] = 1.918583
+            if mode == "one-sided" and session == "impl":
+                receipt["reason"] = "seeked timeout"
+            return receipt
+        return {"ok": True, "currentTime": target + (0.5 if mode == "drifted" else 0),
+                "readyState": 4, "seeked": True, "playbackResumed": mode == "resumed",
+                "paused": True, "decodedFrameObserved": mode != "unconfirmed",
+                "seekedEventObserved": True,
+                "lastPresentedTime": target - (0.04 if mode == "wrong-frame" else 0)}
+
+    monkeypatch.setattr(qa, "_seek_looping_video", seek)
+    receipt = qa.sync_looping_video_phase("ref", "impl", observed, observed)
+    assert (receipt["status"] == "synced") is (mode == "same")
+    if mode == "same":
+        pair = receipt["pairs"][0]
+        assert pair["requestedTime"] == 2.0
+        assert pair["targetTime"] == 1.960292
+        assert pair["quantizedSeek"]["ref"]["ok"] is False
+        assert calls == [("ref", 2.0), ("impl", 2.0), ("ref", 1.960292), ("impl", 1.960292)]
+    if mode in ("different", "one-sided", "stale"):
+        assert len(calls) == 2
+
+
+@pytest.mark.parametrize("side", ["ref", "impl"])
+@pytest.mark.parametrize(("snapshot", "diagnosed"), [
+    ({"status": "captured", "ranges": [[0, 0]], "truncated": False, "targetCovered": False}, True),
+    ({"status": "captured", "ranges": [], "truncated": False, "targetCovered": False}, True),
+    ({"status": "captured", "ranges": [[0, 1], [3, 10]], "truncated": False, "targetCovered": False}, True),
+    ({"status": "captured", "ranges": [[0, 10]], "truncated": False, "targetCovered": True}, False),
+    ({"status": "unavailable", "ranges": [], "truncated": False, "targetCovered": None}, False),
+    ({"status": "captured", "ranges": [[0, 0]], "truncated": True, "targetCovered": False}, False),
+    ({"status": "captured", "ranges": [[0, 10]], "truncated": False, "targetCovered": False}, False),
+    ({"status": "captured", "ranges": [[3, 1]], "truncated": False, "targetCovered": False}, False),
+    ({"status": "captured", "ranges": [[0, None]], "truncated": False, "targetCovered": False}, False),
+    ({"status": "captured", "ranges": [[0, float("nan")]], "truncated": False, "targetCovered": False}, False),
+    ({"status": "captured", "ranges": [[False, 0]], "truncated": False, "targetCovered": False}, False),
+    ({"status": "captured", "ranges": [[0, 0]] * 17, "truncated": False, "targetCovered": False}, False),
+    ({}, False),
+])
+def test_failed_seek_range_diagnosis_identifies_only_supported_side(
+    monkeypatch: pytest.MonkeyPatch, side: str, snapshot: dict[str, Any], diagnosed: bool,
+) -> None:
+    observed = {"status": "captured", "videos": [_video()]}
+    calls: list[tuple[str, float]] = []
+
+    def seek(session: str, _index: int, target: float) -> dict[str, Any]:
+        calls.append((session, target))
+        return {"ok": session != side, "reason": "Error: decoded frame timeout",
+                "currentTime": 0 if session == side else target, "readyState": 4,
+                "seeked": True, "paused": True, "seekableAfter": snapshot}
+
+    monkeypatch.setattr(qa, "_seek_looping_video", seek)
+    receipt = qa.sync_looping_video_phase("ref", "impl", observed, observed)
+    assert receipt["status"] == "unmeasurable"
+    assert calls == [("ref", 2.0), ("impl", 2.0)]
+    assert ("outside reported seekable ranges" in receipt["reason"]) is diagnosed
+    if diagnosed:
+        assert f"{side} requested video time" in receipt["reason"]
+        assert "check media readiness and HTTP byte-range support in the local/static server" in receipt["reason"]
+        assert "does not establish a unique cause" in receipt["reason"]
+    else:
+        assert receipt["reason"] == "looping-video seek or decoded frame failed"
+
+
+def test_successful_seek_is_not_overridden_by_range_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
+    observed = {"status": "captured", "videos": [_video()]}
+    monkeypatch.setattr(qa, "_seek_looping_video", lambda _session, _index, target: {
+        "ok": True, "currentTime": target, "readyState": 4, "seeked": True, "paused": True,
+        "seekableAfter": {"status": "captured", "ranges": [[0, 0]],
+                          "truncated": False, "targetCovered": False},
+    })
+    receipt = qa.sync_looping_video_phase("ref", "impl", observed, observed)
+    assert receipt["status"] == "synced"
+    assert receipt["pairs"][0]["targetTime"] == 2.0

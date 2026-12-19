@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from ui_clone.fast import checker_limits as cl
+from ui_clone.fast import scroll_input
 from ui_clone.impl_inputs import implementation_files
 
 RECEIPT_NAME = "checker-limit.json"
@@ -400,6 +401,8 @@ def applicable_families(ref_dir: Path) -> dict[str, str]:
     transitions = spec.get("transitions") if isinstance(spec, dict) else None
     for item in transitions if isinstance(transitions, list) else []:
         trigger = item.get("trigger") if isinstance(item, dict) else None
+        if trigger == "scroll-input":
+            found["scroll"] = "transition-spec.json declares observed real-input scroll"
         if isinstance(trigger, str):
             for family in ("click", "hover"):
                 if re.match(rf"^{family}($|[- :])", trigger):
@@ -462,6 +465,14 @@ def _scroll_status(ref_dir: Path, text: str) -> tuple[dict[str, Any], list[str]]
     trajectory = _read_text(ref_dir / "transitions" / "trajectory-result.txt") or ""
     if TRAJECTORY_FAIL_RE.search(trajectory) or TRAJECTORY_SUMMARY_FAIL_RE.search(trajectory):
         problems.append("motion scroll: trajectory sample exceeded the AE ceiling")
+    try:
+        if scroll_input.declarations(ref_dir / "transition-spec.json"):
+            state, detail = scroll_input.coverage(ref_dir / "transition-spec.json", ref_dir / "transitions/video-motion")
+            if state != "pass":
+                issues = [f"motion scroll: {item}" for item in detail]
+                return _family(state, "; ".join(detail)), problems + issues
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return _family("incomplete", str(error)), problems + [f"motion scroll: {error}"]
     if problems:
         return _family("fail", "; ".join(problems)), problems
     return _family("pass"), []
@@ -617,16 +628,15 @@ def newest_impl_mtime(impl_root: Path | None) -> float | None:
 
 def _mark_stale(
     ref_dir: Path, not_before: float, families: dict[str, dict[str, Any]],
-    limits: list[dict[str, Any]], unresolved: list[str],
+    limits: list[dict[str, Any]], unresolved: list[str], revalidation: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Demote families whose result file was written before ``not_before`` (the newest implementation input).
 
     A result recorded against an older implementation says nothing about this one, so it neither
-    passes nor carries a limit: it is unresolved until the check runs again.
+    passes nor carries a limit. Required families stay unresolved until rerun;
+    old optional results are excluded from current coverage.
     """
-    for family, state in families.items():
-        if not state.get("applicable"):
-            continue
+    for family, state in list(families.items()):
         path = ref_dir / "transitions" / RESULT_FILES[family]
         stamp = _FILE_STAMP_RE.search(_read_text(path) or "")
         written = _epoch(stamp.group("ts")) if stamp else None
@@ -635,11 +645,29 @@ def _mark_stale(
                 written = path.stat().st_mtime
         except OSError:
             continue
-        if written >= math.floor(not_before):
+        if written >= math.floor(not_before) and state.get("status") != "stale":
+            continue
+        prefix = f"motion {family}"
+        if not state.get("applicable"):
+            # Optional old runs cannot certify the current clone, or expand its obligations.
+            previous = state
+            if family == "click" and state["status"] == "stale":
+                historical = _click_status(ref_dir, {})
+                if historical is not None:
+                    previous = historical[0]
+            revalidation.append({
+                "family": family, "status": "revalidation-needed", "applicable": False,
+                "previousStatus": previous["status"], "previousDetail": previous.get("detail", ""),
+                "reason": "result file or retained rows are older than the implementation they cover",
+                "resultFile": state["resultFile"],
+                **({"sampled": state["sampled"]} if "sampled" in state else {}),
+            })
+            del families[family]
+            unresolved = [item for item in unresolved if not item.startswith(prefix)]
+            limits = [limit for limit in limits if not str(limit.get("row", "")).startswith(f"motion:{family}")]
             continue
         state["status"] = "stale"
         state["detail"] = "result file is older than the implementation it covers"
-        prefix = f"motion {family}"
         unresolved = [item for item in unresolved if not item.startswith(prefix)]
         unresolved.append(f"motion {family}: result file is older than the implementation it covers")
         limits = [limit for limit in limits if not str(limit.get("row", "")).startswith(f"motion:{family}")]
@@ -656,17 +684,21 @@ def motion_coverage(ref_dir: Path, *, not_before: float | None = None) -> dict[s
     families with a result file or an applicability basis. No motion evidence
     at all means ``evaluated`` is empty and the tier is Fast QA only.
     ``not_before``: result files written earlier than this time (the newest
-    implementation input) are ``stale`` and unresolved.
+    implementation input) are ``stale`` and unresolved when applicable, otherwise
+    excluded from coverage so optional runs cannot certify the current clone.
+    ``revalidationNeeded`` retains those exclusions and their historical outcome;
+    it is disclosure, not an additional acceptance obligation.
     """
     applicable = applicable_families(ref_dir)
     families: dict[str, dict[str, Any]] = {}
     limits: list[dict[str, Any]] = []
     unresolved: list[str] = []
+    revalidation: list[dict[str, Any]] = []
     for family, (status, found, problems) in _video_motion(ref_dir, applicable).items():
         families[family] = status
         limits += found
         unresolved += problems
-    click = _click_status(ref_dir, applicable, not_before if "click" in applicable else None)
+    click = _click_status(ref_dir, applicable, not_before)
     if click:
         families["click"] = click[0]
         limits += click[1]
@@ -680,10 +712,17 @@ def motion_coverage(ref_dir: Path, *, not_before: float | None = None) -> dict[s
             families[family]["applicable"] = family in applicable
             families[family]["resultFile"] = f"transitions/{RESULT_FILES[family]}"
     if not_before is not None:
-        limits, unresolved = _mark_stale(ref_dir, not_before, families, limits, unresolved)
+        limits, unresolved = _mark_stale(ref_dir, not_before, families, limits, unresolved, revalidation)
     unresolved = list(dict.fromkeys(unresolved))
+    text = coverage_text(families)
+    if revalidation:
+        text += "; excluded stale evidence — revalidation needed: " + "; ".join(
+            f"{row['family']} (previous {row['previousStatus']}"
+            + (f": {row['previousDetail']}" if row["previousDetail"] else "")
+            + f"; {row['resultFile']})" for row in revalidation
+        )
     return {"families": families, "limits": limits, "unresolved": unresolved,
-            "evaluated": sorted(families), "text": coverage_text(families)}
+            "evaluated": sorted(families), "text": text, "revalidationNeeded": revalidation}
 
 
 def final_completion(report: dict[str, Any], ref_dir: Path, impl_root: Path | None = None) -> dict[str, Any]:

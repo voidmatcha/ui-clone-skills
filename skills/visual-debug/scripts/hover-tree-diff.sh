@@ -299,7 +299,7 @@ if [ ! -s "$TMP_IMPL" ]; then
   echo "ERROR: impl walk returned empty"; exit 2
 fi
 
-CANDIDATE_COUNT=$(python3 -c "import sys; 
+CANDIDATE_COUNT=$(python3 -c "import sys;
 import json
 with open(sys.argv[1]) as f: raw = f.read().strip()
 if raw.startswith('\"'): raw = json.loads(raw)
@@ -318,7 +318,7 @@ if [ "$CANDIDATE_COUNT" = "0" ]; then
   if [ ! -s "$TMP_REF_WALK" ]; then
     echo "ERROR: ref walk returned empty"; rm -f "$TMP_REF_WALK"; exit 2
   fi
-  REF_CANDIDATE_COUNT=$(python3 -c "import sys; 
+  REF_CANDIDATE_COUNT=$(python3 -c "import sys;
 import json
 with open(sys.argv[1]) as f: raw = f.read().strip()
 if raw.startswith('\"'): raw = json.loads(raw)

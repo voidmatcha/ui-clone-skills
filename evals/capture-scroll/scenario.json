@@ -1,0 +1,4 @@
+{
+  "description": "Capture a nested collection scroller, its sticky label, keyboard scrolling and return while tracking the correct scroll surface.",
+  "include": ["./fixtures"]
+}

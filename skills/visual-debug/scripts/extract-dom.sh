@@ -187,7 +187,7 @@ json.dump(d, open(sys.argv[2], 'w'), indent=2)
   exit 5
 fi
 rm -f "$TMP_OUT"
-NODE_COUNT=$(python3 -c "import sys; 
+NODE_COUNT=$(python3 -c "import sys;
 import json
 d = json.load(open(sys.argv[1]))
 def cnt(n, c=0):
@@ -197,7 +197,7 @@ def cnt(n, c=0):
   return c
 print(cnt(d))
 " "$OUT_PATH")
-STYLE_COUNT=$(python3 -c "import sys; 
+STYLE_COUNT=$(python3 -c "import sys;
 import json
 d = json.load(open(sys.argv[1]))
 def cnt(n, c=0):

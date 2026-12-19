@@ -509,6 +509,33 @@
       }
       if (sawText && ei === kids.length) out.textSeq = seq;
     }
+    // Preserve exact text-node boundaries for complete, bounded inline runs.
+    // JSX string expressions keep a trailing space in its original text node.
+    // Legacy textSeq remains available when raw boundaries cannot be verified.
+    if (kids.length && !elIsSvg && kids.length === el.children.length
+        && !Array.from(el.children).some(c => c.tagName === 'BR')) {
+      const parts = []; let childIndex = 0; let characters = 0; let complete = true;
+      for (const n of el.childNodes) {
+        if (parts.length >= 256) { complete = false; break; }
+        if (n.nodeType === 3) {
+          const raw = n.data;
+          if (typeof raw !== 'string' || !raw.length || characters + raw.length > 8192) {
+            complete = false;
+            break;
+          }
+          characters += raw.length;
+          parts.push(raw);
+        } else if (n.nodeType === 1) {
+          parts.push(childIndex++);
+        } else { complete = false; break; }
+      }
+      if (complete && characters && childIndex === kids.length) {
+        out.textSeqExact = {
+          parts, text: out.text || '',
+          children: kids.map(k => ({tag:k.tag, class:k.class || '', text:k.text || ''})),
+        };
+      }
+    }
     if (Object.keys(styles).length) out.styles = styles;
     // Fix 18 — pseudo styles attached to the node so the transpiler can
     // synthesize <span data-pseudo> children with matching CSS.

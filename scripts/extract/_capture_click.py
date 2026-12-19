@@ -268,7 +268,10 @@ def _restore_if_needed(session: str, ref_url: str, after_url: str) -> bool:
     _run_agent(session, "wait", "500", check=False)
     current = _run_agent(session, "get", "url", check=False).stdout.strip()
     if _origin(ref_url) != _origin(current) or _without_fragment(ref_url) != _without_fragment(current):
-        _run_agent(session, "open", ref_url, "--wait", "500", check=False)
+        if _run_agent(session, "open", ref_url, check=False).returncode != 0:
+            return False
+        if _run_agent(session, "wait", "500", check=False).returncode != 0:
+            return False
         current = _run_agent(session, "get", "url", check=False).stdout.strip()
     return _origin(ref_url) == _origin(current) and _without_fragment(ref_url) == _without_fragment(current)
 
@@ -382,7 +385,8 @@ def _capture(url: str, base_session: str, ref_dir: Path, progress: _CaptureProgr
     outdir = progress.outdir
 
     discovery_session = f"{base_session}-click-discovery"
-    progress.run(discovery_session, "open", url, "--wait", "1500")
+    progress.run(discovery_session, "open", url)
+    progress.run(discovery_session, "wait", "1500")
     discovery = progress.evaluate(discovery_session, DISCOVERY_JS, "discovery-eval")
     progress.discovery = discovery
     candidates = discovery.get("candidates") or []
@@ -457,20 +461,24 @@ def _capture(url: str, base_session: str, ref_dir: Path, progress: _CaptureProgr
             progress.persist()
             continue
         session = f"{base_session}-click-{index}"
-        progress.run(session, "open", url, "--wait", "1500")
+        progress.run(session, "open", url)
+        progress.run(session, "wait", "1500")
         before = progress.evaluate(session, SNAPSHOT_JS, "candidate-before-snapshot")
+        # The initial request can redirect before the control is available.
+        before_url = str(before.get("url") or url)
         click_proc = progress.run(session, "click", selector, check=False)
         progress.run(session, "wait", "500", check=False)
-        after_url = progress.run(session, "get", "url", check=False).stdout.strip() or before.get("url") or url
-        navigation_type = _classify_navigation(url, after_url)
+        observed_url = progress.run(session, "get", "url", check=False).stdout.strip()
         after = progress.evaluate(session, SNAPSHOT_JS, "candidate-after-snapshot")
+        after_url = observed_url or str(after.get("url") or "")
+        navigation_type = _classify_navigation(before_url, after_url)
         progress.phase = "candidate-restore"
-        restored = _restore_if_needed(session, url, after_url)
+        restored = bool(after_url) and _restore_if_needed(session, before_url, after_url)
         progress.run(session, "close", check=False)
 
         navigation_only = navigation_type in {"external", "same-origin-navigation", "hash-navigation"}
         changed, signals = _dom_changed(before, after)
-        if navigation_only:
+        if navigation_only or not after_url or click_proc.returncode != 0:
             changed = False
             signals = []
         record = {
@@ -487,7 +495,7 @@ def _capture(url: str, base_session: str, ref_dir: Path, progress: _CaptureProgr
             "guard": {
                 "isolatedSession": True,
                 "session": session,
-                "urlBefore": url,
+                "urlBefore": before_url,
                 "urlAfter": after_url,
                 "restored": restored,
             },

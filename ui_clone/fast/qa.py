@@ -10,17 +10,16 @@ detection.
 Known measurement trap this module guards against: capturing a page's first
 slice while an intro overlay is still up produces a large false diff (a prior
 benchmark run measured ~92% on exactly this). Both ref and impl are held
-until an "intro settle" wait completes before any screenshot is taken —
-``recon.json``'s ``introSettleMs`` when available, else a poll that waits for
-two consecutive viewport screenshots to stop changing.
+until observed loader/document readiness follows ``recon.json``'s minimum
+``introSettleMs`` delay. Stable pixels alone cannot prove that a loader exited.
 
 Degrades gracefully with no ``recon.json``: falls back to default widths,
-skips section-height parity and GPU verification, and self-measures intro
-settle by polling instead of trusting a precomputed value.
+skips section-height parity and GPU verification, and observes intro readiness
+without a precomputed delay.
 
 CLI:
     python -m ui_clone.fast qa <ref-url> <impl-url> <component> <session> \\
-        [--ref-root tmp/ref] [--widths 1440,768,390] \\
+        [--ref-root tmp/ref] [--scope desktop|responsive|custom] [--widths 1440] \\
         [--slice-threshold 0.03] [--ssim-threshold 0.90]
 
 Exit codes: 0 all checks passed, 1 some check failed, 2 usage/environment
@@ -39,6 +38,7 @@ import re
 import shutil
 import subprocess  # noqa: S404 - fixed-arg agent-browser invocation, no shell
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -52,20 +52,29 @@ from PIL import Image, ImageDraw
 
 from ui_clone import build_stamp, canvas_motion
 from ui_clone.fast import (
+    autoplay,
     capture_block,
     checker_limits,
+    fidelity,
     frame_uniformity,
+    gpu_track,
+    intro_readiness,
     machine,
+    motion_inventory,
     motion_receipts,
     navigation_recovery,
     scroll_driver,
     stochastic,
 )
+from ui_clone.fast.checker_limits import (
+    failed_reference_calibration as failed_reference_calibration,
+)
 from ui_clone.fast.recon import validate_component
 from ui_clone.impl_inputs import snapshot_impl_inputs
 from ui_clone.metrics import multiscale_ssim
 
-DEFAULT_WIDTHS: tuple[int, ...] = (1440, 768, 390)
+DEFAULT_WIDTHS: tuple[int, ...] = (1440,)
+RESPONSIVE_WIDTHS: tuple[int, ...] = (1440, 768, 390)
 # Desktop-band widths between the three main ones: fluid layouts often break
 # between breakpoints. Checked for heights and the DOM layer only.
 DEFAULT_BAND_WIDTHS: tuple[int, ...] = (1024, 1280, 1600)
@@ -136,14 +145,12 @@ GPU_LIVENESS_CONTEXT_WAIT_S = 12.0
 GPU_ORIGIN_TOLERANCE_MIN_PX = 80.0
 GPU_ORIGIN_TOLERANCE_FRAC = 0.1
 INTRO_SETTLE_POLL_MS = 300
-INTRO_SETTLE_POLL_CAP_MS = 15000
-INTRO_SETTLE_STABLE_DELTA = 1.5  # same scale as canvas_motion's animate threshold
 
 _AGENT_BROWSER_TIMEOUT = 120
 MASK_COLOR = (0, 0, 0)
 
 USAGE = """usage: python -m ui_clone.fast qa <ref-url> <impl-url> <component> <session> \\
-    [--ref-root tmp/ref] [--widths 1440,768,390] \\
+    [--ref-root tmp/ref] [--scope desktop|responsive|custom] [--widths 1440] \\
     [--slice-threshold 0.03] [--ssim-threshold 0.90]"""
 
 
@@ -151,6 +158,11 @@ USAGE = """usage: python -m ui_clone.fast qa <ref-url> <impl-url> <component> <s
 # agent-browser subprocess primitives (same pattern as
 # ui_clone.section_capture_browser: bounded timeout, JSON-eval unwrap)
 # --------------------------------------------------------------------------
+
+
+def _timeout_output(data: bytes | str | None) -> str:
+    """TimeoutExpired can carry partial bytes even when text mode was requested."""
+    return data.decode("utf-8", "replace") if isinstance(data, bytes) else data or ""
 
 
 def _run_agent_browser(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -163,13 +175,11 @@ def _run_agent_browser(args: list[str]) -> subprocess.CompletedProcess[str]:
             timeout=_AGENT_BROWSER_TIMEOUT,
         )
     except subprocess.TimeoutExpired as exc:
-        stdout = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
-        stderr = exc.stderr if isinstance(exc.stderr, str) else (exc.stderr or b"").decode("utf-8", "replace")
         return subprocess.CompletedProcess(
             exc.cmd,
             returncode=124,
-            stdout=stdout,
-            stderr=stderr + f"\n[fast.qa] agent-browser timed out after {exc.timeout}s\n",
+            stdout=_timeout_output(exc.stdout),
+            stderr=_timeout_output(exc.stderr) + f"\n[fast.qa] agent-browser timed out after {exc.timeout}s\n",
         )
 
 
@@ -251,7 +261,7 @@ def _set_viewport(session: str, width: int, height: int = DEFAULT_VIEWPORT_HEIGH
 
 def _eval_text(session: str, js: str) -> str:
     result = _run_agent_browser(["agent-browser", "--session", session, "eval", js])
-    return (result.stdout or "").strip()
+    return (result.stdout or "").strip() if result.returncode == 0 else ""
 
 
 def _unwrap_eval_json(raw: str) -> Any:
@@ -294,12 +304,14 @@ def _scroll_driver(session: str) -> dict[str, Any] | None:
 
 
 def _scroll_position(session: str) -> float:
-    """Observed offset from the active native, element, or virtual driver."""
-    raw = _eval_text(session, scroll_driver.position_script())
+    """Return NaN for an unavailable offset. Zero is an actual observation."""
+    value = _unwrap_eval_json(_eval_text(session, scroll_driver.position_script()))
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return math.nan
     try:
-        return float(_unwrap_eval_json(raw))
-    except (TypeError, ValueError):
-        return 0.0
+        return float(value) if math.isfinite(value) else math.nan
+    except OverflowError:
+        return math.nan
 
 
 def _element_height(session: str, selector: str) -> float | None:
@@ -381,36 +393,53 @@ def _capture_failures(captures: dict[str, tuple[bool, Path]]) -> dict[str, str |
 
 
 def wait_intro_settle(session: str, tmp_dir: Path, settle_ms: int | None) -> bool:
-    """Wait out an intro overlay before any measurement/screenshot.
+    """Observe readiness after recon's minimum delay; never certify by sleep.
 
-    ``settle_ms`` from recon.json is honored directly (clamped to the same
-    15s cap the rest of the pipeline uses). With no recon value, poll by
-    screenshotting the viewport repeatedly until two consecutive frames are
-    visually stable (same delta scale as canvas_motion's animate check),
-    capped at 15s so a page that never settles cannot stall QA forever.
-    Returns False only when polling ran out of time or could not screenshot:
-    the page may still be inside its intro, and a flat frame is then suspect.
+    A static loader is still blocking, while a ready animated canvas need not
+    stop moving. Two clear observations exclude a single transient gap. Each
+    caller retains a bounded, attempt-local receipt, including probe failures.
     """
-    if settle_ms is not None and settle_ms > 0:
-        time.sleep(min(settle_ms, INTRO_SETTLE_POLL_CAP_MS) / 1000.0)
-        return True
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + INTRO_SETTLE_POLL_CAP_MS / 1000.0
-    prev = tmp_dir / "_settle_a.png"
-    cur = tmp_dir / "_settle_b.png"
-    if not _screenshot(session, prev):
-        return False
-    while time.monotonic() < deadline:
-        time.sleep(INTRO_SETTLE_POLL_MS / 1000.0)
-        if not _screenshot(session, cur):
-            return False
-        delta = canvas_motion.frame_delta(prev, cur)
-        if delta <= INTRO_SETTLE_STABLE_DELTA:
-            return True
-        prev, cur = cur, prev
-    # Ran out of time — proceed with whatever state the page is in; the
-    # caller's diff still runs, it just may show a real (not overlay) delta.
-    return False
+    budget = intro_readiness.timeout_ms()
+    started = time.monotonic()
+    if settle_ms is not None and settle_ms > 0:
+        time.sleep(min(settle_ms, budget) / 1000.0)
+    # The minimum recon delay must not consume the readiness observation budget.
+    observation_started = time.monotonic()
+    deadline = observation_started + budget / 1000.0
+    observations: list[dict[str, Any]] = []
+    probe = intro_readiness.probe(tmp_dir)
+    clear = 0
+    ready = False
+    while True:
+        try:
+            sample = _unwrap_eval_json(_eval_text(session, probe))
+            if (not isinstance(sample, dict) or type(sample.get("ready")) is not bool
+                    or not isinstance(sample.get("overlays"), list)):
+                raise ValueError("readiness probe returned malformed evidence")
+        except Exception as exc:  # noqa: BLE001 - unavailable evidence cannot certify readiness
+            observations.append({"error": str(exc)[:500]})
+            break
+        observations.append(sample)
+        clear = clear + 1 if (sample["ready"] is True and not sample["overlays"]
+                            and not sample.get("scanLimited") and not sample.get("ambiguousMatches")
+                            and not sample.get("unmeasurable")) else 0
+        if clear >= 2:
+            ready = True
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(INTRO_SETTLE_POLL_MS / 1000.0, remaining))
+    (tmp_dir / "intro-readiness.json").write_text(json.dumps({
+        "schemaVersion": 1, "status": "ready" if ready else "unmeasurable",
+        "budgetMs": budget, "reconSettleMs": settle_ms,
+        "minimumWaitMs": round((observation_started - started) * 1000),
+        "observedMs": round((time.monotonic() - observation_started) * 1000),
+        "waitedMs": round((time.monotonic() - started) * 1000),
+        "observations": observations,
+    }, indent=2), encoding="utf-8")
+    return ready
 
 
 # --------------------------------------------------------------------------
@@ -584,12 +613,14 @@ def compute_overflow(scroll_width: float, inner_width: float, tolerance: float =
     return scroll_width > inner_width + tolerance
 
 
-def check_mobile_overflow(ref_overflows: bool, impl_overflows: bool) -> dict[str, Any]:
+def check_mobile_overflow(
+    ref_overflows: bool, impl_overflows: bool, *, width: int = MOBILE_OVERFLOW_WIDTH,
+) -> dict[str, Any]:
     ok = not (impl_overflows and not ref_overflows)
     detail = (
-        f"impl has horizontal overflow at {MOBILE_OVERFLOW_WIDTH}px while ref does not"
+        f"impl has horizontal overflow at {width}px while ref does not"
         if not ok
-        else "no mobile overflow regression"
+        else "no horizontal overflow regression"
     )
     return {"name": "mobile-overflow", "pass": ok, "detail": detail}
 
@@ -650,10 +681,13 @@ def run_health(
     *,
     impl_root: Path | None,
     intro_settle_ms: int | None,
+    required_widths: list[int] | None = None,
 ) -> dict[str, Any]:
     """The health phase: reuses the ref/impl sessions ``run_qa`` already
     owns, and leaves them open (closed in ``run_qa``'s existing finally
     block) — callers must run this before any width sweep."""
+    health_widths = required_widths or list(DEFAULT_WIDTHS)
+    primary_width = health_widths[0]
     health_dir = out_root / "_health"
     checks: list[dict[str, Any]] = []
 
@@ -664,13 +698,20 @@ def run_health(
     checks.append(check_unresolved_imports(impl_root))
 
     if reachable["pass"]:
-        _open_at_width(ref_session, ref_url, REFERENCE_BBOX_WIDTH)
-        _open_at_width(impl_session, impl_url, REFERENCE_BBOX_WIDTH)
-        wait_intro_settle(ref_session, health_dir / "settle-ref", intro_settle_ms)
-        wait_intro_settle(impl_session, health_dir / "settle-impl", intro_settle_ms)
+        _open_at_width(ref_session, ref_url, primary_width)
+        _open_at_width(impl_session, impl_url, primary_width)
+        readiness = {
+            "ref": wait_intro_settle(ref_session, health_dir / "settle-ref", intro_settle_ms) is not False,
+            "impl": wait_intro_settle(impl_session, health_dir / "settle-impl", intro_settle_ms) is not False,
+        }
+        if not all(readiness.values()):
+            checks.append({"name": "intro-readiness", "pass": False, "unmeasurable": True,
+                           "detail": "UNMEASURABLE: intro readiness not established", "sides": readiness,
+                           "evidenceDir": str(health_dir)})
+            return {"checks": checks, "pass": False}
 
-        ref_shot = health_dir / "ref-1440.png"
-        impl_shot = health_dir / "impl-1440.png"
+        ref_shot = health_dir / f"ref-{primary_width}.png"
+        impl_shot = health_dir / f"impl-{primary_width}.png"
         ref_captured = _screenshot(ref_session, ref_shot)
         impl_captured = _screenshot(impl_session, impl_shot)
         if ref_captured and impl_captured:
@@ -696,18 +737,35 @@ def run_health(
         impl_lines = _console_and_error_lines(impl_session)
         checks.append(check_console_errors(ref_lines, impl_lines))
 
-        _open_at_width(ref_session, ref_url, MOBILE_OVERFLOW_WIDTH)
-        _open_at_width(impl_session, impl_url, MOBILE_OVERFLOW_WIDTH)
-        wait_intro_settle(ref_session, health_dir / "settle-ref-390", intro_settle_ms)
-        wait_intro_settle(impl_session, health_dir / "settle-impl-390", intro_settle_ms)
-        ref_scroll_w, ref_inner_w = _overflow_metrics(ref_session)
-        impl_scroll_w, impl_inner_w = _overflow_metrics(impl_session)
-        checks.append(
-            check_mobile_overflow(
+        overflow_checks = []
+        for width in health_widths:
+            if width != primary_width:
+                _open_at_width(ref_session, ref_url, width)
+                _open_at_width(impl_session, impl_url, width)
+                readiness = {
+                    "ref": wait_intro_settle(ref_session, health_dir / f"settle-ref-{width}", intro_settle_ms) is not False,
+                    "impl": wait_intro_settle(impl_session, health_dir / f"settle-impl-{width}", intro_settle_ms) is not False,
+                }
+            if not all(readiness.values()):
+                overflow_checks.append({"pass": False, "width": width, "unmeasurable": True,
+                                        "detail": "UNMEASURABLE: intro readiness not established",
+                                        "sides": readiness, "evidenceDir": str(health_dir)})
+                continue
+            ref_scroll_w, ref_inner_w = _overflow_metrics(ref_session)
+            impl_scroll_w, impl_inner_w = _overflow_metrics(impl_session)
+            result = check_mobile_overflow(
                 compute_overflow(ref_scroll_w, ref_inner_w),
                 compute_overflow(impl_scroll_w, impl_inner_w),
+                width=width,
             )
-        )
+            overflow_checks.append({**result, "width": width})
+        checks.append({
+            "name": "mobile-overflow",  # Retain the historical receipt key.
+            "pass": all(result["pass"] for result in overflow_checks),
+            "widths": health_widths,
+            "results": overflow_checks,
+            "detail": "; ".join(f"{result['width']}px: {result['detail']}" for result in overflow_checks),
+        })
     else:
         skip = "skipped: impl unreachable"
         checks.append({"name": "blank-viewport", "pass": True, "detail": skip})
@@ -836,6 +894,28 @@ def pixel_diff_fraction(a: np.ndarray, b: np.ndarray, threshold: float = PIXEL_F
     return float(np.count_nonzero(different)) / float(different.size)
 
 
+def _rgb_comparison(ref: Image.Image, other: Image.Image) -> dict[str, Any]:
+    """Compare native RGB values in the supplied pair before masking or resizing."""
+    if ref.size != other.size:
+        return {"status": "size-mismatch", "identical": False, "changedPixels": None,
+                "refSize": list(ref.size), "otherSize": list(other.size)}
+    # Subtract in signed space so a one-level change cannot wrap to 255.
+    delta = np.asarray(ref.convert("RGB"), dtype=np.int16) - np.asarray(other.convert("RGB"))
+    np.abs(delta, out=delta)
+    maximum = int(delta.max())
+    changed = int(np.count_nonzero(delta.any(axis=2))) if maximum else 0
+    return {"status": "compared", "identical": changed == 0, "changedPixels": changed,
+            "totalPixels": ref.width * ref.height, "maxChannelDelta": maximum}
+
+
+def _slice_ssim(ref: Path, other: Path) -> float:
+    """Reject invalid evidence before calibration, thresholding or display rounding."""
+    score = multiscale_ssim(ref, other)
+    if not -1.0 <= score <= 1.0:
+        raise ValueError(f"Invalid slice SSIM: {score}")
+    return score
+
+
 def compare_slice(
     ref_image: Image.Image,
     impl_image: Image.Image,
@@ -866,7 +946,7 @@ def compare_slice(
     diff_img = Image.fromarray((np.abs(ref_arr - impl_arr) * 255.0).astype(np.uint8))
     diff_img.save(diff_out)
 
-    ssim = multiscale_ssim(ref_out, impl_out)
+    ssim = _slice_ssim(ref_out, impl_out)
     effective_slice_threshold = slice_threshold
     effective_ssim_threshold = ssim_threshold
     calibration: dict[str, Any] | None = None
@@ -878,13 +958,14 @@ def compare_slice(
         calibration_diff = pixel_diff_fraction(ref_arr, calibration_arr)
         calibration_path = ref_out.with_name(ref_out.stem + "-selfcal.png")
         calibration_masked.save(calibration_path)
-        calibration_ssim = multiscale_ssim(ref_out, calibration_path)
+        calibration_ssim = _slice_ssim(ref_out, calibration_path)
         measurable = calibration_diff <= SELF_CAL_MAX_DIFF and calibration_ssim >= SELF_CAL_MIN_SSIM
         effective_slice_threshold = max(slice_threshold, calibration_diff + SELF_CAL_DIFF_MARGIN)
         effective_ssim_threshold = min(ssim_threshold, calibration_ssim - SELF_CAL_SSIM_MARGIN)
         calibration = {
             "diffFraction": round(calibration_diff, 4),
-            "ssim": round(calibration_ssim, 4),
+            "ssim": calibration_ssim,
+            "rgbComparison": _rgb_comparison(ref_image, calibration_image),
             "pass": measurable,
             "source": "sameSession",
             "path": str(calibration_path),
@@ -902,12 +983,13 @@ def compare_slice(
     widened = passed and (diff_fraction > slice_threshold or ssim < ssim_threshold)
     return {
         "diffFraction": round(diff_fraction, 4),
-        "ssim": round(ssim, 4),
+        "ssim": ssim,
+        "rgbComparison": _rgb_comparison(ref_image, impl_image),
         "pass": passed,
         "widened": widened,
         "selfCalibration": calibration,
         "effectiveSliceThreshold": round(effective_slice_threshold, 4),
-        "effectiveSsimThreshold": round(effective_ssim_threshold, 4),
+        "effectiveSsimThreshold": effective_ssim_threshold,
         "refPath": str(ref_out),
         "implPath": str(impl_out),
         "diffPath": str(diff_out),
@@ -932,6 +1014,95 @@ def capture_motion_frames(session: str, out_dir: Path, *, count: int, window_s: 
     return frames
 
 
+
+def gpu_sample_context(session: str) -> dict[str, Any]:
+    """Observe sample conditions; document age is not experience-ready age."""
+    started = time.monotonic()
+    result: dict[str, Any] = {
+        "hostMonotonicSeconds": started,
+        "hostWallTime": datetime.now(UTC).isoformat(),
+    }
+    script = """(() => {
+      const now = performance.now();
+      const navigation = performance.getEntriesByType('navigation')[0];
+      return {schema: 'gpu-sample-context-v1', hidden: document.hidden,
+        visibilityState: document.visibilityState, readyState: document.readyState,
+        documentAgeMs: now, timeOriginMs: performance.timeOrigin, wallTimeMs: Date.now(),
+        loadEventAgeMs: navigation?.loadEventEnd > 0 ? now - navigation.loadEventEnd : null,
+        viewport: {width: innerWidth, height: innerHeight, devicePixelRatio},
+        scroll: {x: scrollX, y: scrollY}};
+    })()"""
+    try:
+        data = _unwrap_eval_json(_eval_text(session, script))
+        if not isinstance(data, dict):
+            raise ValueError("sampling context is not an object")
+        # Retain a known hidden observation even when another field is malformed.
+        if type(data.get("hidden")) is bool:
+            result["hidden"] = data["hidden"]
+        if data.get("visibilityState") in {"visible", "hidden", "prerender"}:
+            result["visibilityState"] = data["visibilityState"]
+        if (type(data.get("hidden")) is not bool
+                or data.get("visibilityState") not in {"visible", "hidden", "prerender"}
+                or data.get("readyState") not in {"loading", "interactive", "complete"}):
+            raise ValueError("sampling visibility or document readiness is unavailable")
+        for key in ("documentAgeMs", "timeOriginMs", "wallTimeMs"):
+            if type(data.get(key)) not in (int, float) or not math.isfinite(data[key]) or data[key] < 0:
+                raise ValueError(f"invalid sampling {key}")
+        for key, names in (("viewport", ("width", "height", "devicePixelRatio")), ("scroll", ("x", "y"))):
+            values = data.get(key)
+            if not isinstance(values, dict) or any(
+                type(values.get(name)) not in (int, float) or not math.isfinite(values[name])
+                or (key == "viewport" and values[name] <= 0) for name in names
+            ):
+                raise ValueError(f"invalid sampling {key}")
+        age = data.get("loadEventAgeMs")
+        if age is not None and (type(age) not in (int, float) or not math.isfinite(age) or age < 0):
+            raise ValueError("invalid sampling loadEventAgeMs")
+        result.update({key: data[key] for key in (
+            "hidden", "visibilityState", "readyState", "documentAgeMs", "timeOriginMs", "wallTimeMs",
+        )})
+        result.update(viewport={key: data["viewport"][key] for key in ("width", "height", "devicePixelRatio")},
+                      scroll={key: data["scroll"][key] for key in ("x", "y")}, loadEventAgeMs=age,
+                      status="observed")
+    except Exception as exc:  # noqa: BLE001 - unavailable context must remain explicit
+        result.update(status="unavailable", error=str(exc)[:500])
+    result["probeDurationMs"] = round((time.monotonic() - started) * 1000, 3)
+    return result
+
+
+def capture_gpu_sample(session: str, out_dir: Path) -> tuple[list[Path], dict[str, Any]]:
+    """Keep the frame API intact and bracket each side's own sampling window."""
+    before = gpu_sample_context(session)
+    started = time.monotonic()
+    started_wall = datetime.now(UTC).isoformat()
+    frames = capture_motion_frames(session, out_dir, count=GPU_FRAME_COUNT, window_s=GPU_FRAME_WINDOW_S)
+    ended = time.monotonic()
+    ended_wall = datetime.now(UTC).isoformat()
+    after = gpu_sample_context(session)
+    observations = (before, after)
+    if any(row.get("hidden") is True or row.get("visibilityState") in {"hidden", "prerender"}
+           for row in observations):
+        visibility = "hidden"
+    elif all(row.get("status") == "observed" and row.get("hidden") is False
+             and row.get("visibilityState") == "visible" for row in observations):
+        visibility = "visible-at-boundaries"
+    else:
+        visibility = "unverified"
+    receipt = {
+        "schemaVersion": 1, "visibility": visibility, "before": before, "after": after,
+        "sampleStartedMonotonicSeconds": started, "sampleEndedMonotonicSeconds": ended,
+        "sampleStartedWallTime": started_wall, "sampleEndedWallTime": ended_wall,
+        "sampleDurationMs": round((ended - started) * 1000, 3),
+        "requestedFrameCount": GPU_FRAME_COUNT, "capturedFrameCount": len(frames),
+        "requestedWindowSeconds": GPU_FRAME_WINDOW_S,
+        "coverage": "Boundary observations only; intermediate visibility is not verified.",
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "sampling-context.json"
+    path.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+    return frames, {**receipt, "path": str(path)}
+
+
 def crop_frames(frames: list[Path], region: tuple[int, int, int, int]) -> list[Path]:
     """Crop each frame to ``region`` (x0, y0, x1, y1), writing `<name>-crop.png`
     next to it, so motion and palette are judged on the surface alone.
@@ -953,18 +1124,30 @@ def crop_frames(frames: list[Path], region: tuple[int, int, int, int]) -> list[P
     return cropped
 
 
-def surface_viewport_rect(session: str, selector: str) -> dict[str, Any]:
+def surface_viewport_rect(
+    session: str, selector: str, semantic_aliases: list[str] | None = None,
+) -> dict[str, Any]:
     """Measure a uniquely identified reference surface after scroll activation."""
     script = (
         "(() => { const nodes = document.querySelectorAll(" + json.dumps(selector) + ");"
         " if (nodes.length !== 1) return {count: nodes.length};"
+        " const aliases = " + json.dumps(semantic_aliases or []) + ";"
+        " const validatedAliases = aliases.filter(alias => { try {"
+        " const matches = document.querySelectorAll(alias);"
+        " return matches.length === 1 && matches[0] === nodes[0]; } catch (_) { return false; } });"
         " const r = nodes[0].getBoundingClientRect();"
-        " return {count: 1, rect: {x: r.x, y: r.y, width: r.width, height: r.height}}; })()"
+        " return {count: 1, validatedAliases, rect: {x: r.x, y: r.y, width: r.width, height: r.height}}; })()"
     )
     data = _unwrap_eval_json(_eval_text(session, script))
     if not isinstance(data, dict) or data.get("count") != 1 or not isinstance(data.get("rect"), dict):
         raise ValueError("reference surface selector is missing, ambiguous, or unmeasurable")
-    return dict(data["rect"])
+    rect = dict(data["rect"])
+    if semantic_aliases is not None:
+        validated = data.get("validatedAliases")
+        if not isinstance(validated, list) or any(not isinstance(alias, str) or alias not in semantic_aliases for alias in validated):
+            raise ValueError("reference semantic alias validation is unavailable or malformed")
+        rect["validatedAliases"] = validated
+    return rect
 
 
 def scroll_reachability(session: str, requested_offset: float) -> dict[str, Any]:
@@ -1022,19 +1205,35 @@ def check_gpu_surface(
     result["captureScrollY"] = scroll_y
     _open_at_width(ref_session, ref_url, reference_width)
     _open_at_width(impl_session, impl_url, reference_width)
-    if intro_settle_ms:
-        time.sleep(min(intro_settle_ms, 15_000) / 1000.0)
+    readiness = {
+        "ref": wait_intro_settle(ref_session, out_root / "gpu" / slug / "settle-ref", intro_settle_ms) is not False,
+        "impl": wait_intro_settle(impl_session, out_root / "gpu" / slug / "settle-impl", intro_settle_ms) is not False,
+    }
+    result["introReadiness"] = readiness
+    if not all(readiness.values()):
+        result.update(verdict="incomplete", reason="UNMEASURABLE: intro readiness not established")
+        return result
     if align_variants:
         result["referenceVariant"] = align_reference_variant(
             ref_session, impl_session, out_root / "gpu" / slug / "variant", intro_settle_ms
         )
+        if result["referenceVariant"].get("unmeasurable"):
+            result.update(verdict="incomplete", reason="UNMEASURABLE: variant reload intro not ready")
+            return result
     _scroll_to(ref_session, scroll_y)
     _scroll_to(impl_session, scroll_y)
     time.sleep(0.3)
     result["scrollReachability"] = scroll_reachability(ref_session, scroll_y)
 
     try:
-        live_rect = surface_viewport_rect(ref_session, selector)
+        aliases = surface.get("semanticAliases")
+        if isinstance(aliases, list):
+            live_rect = surface_viewport_rect(ref_session, selector, [alias for alias in aliases if isinstance(alias, str)])
+            if not isinstance(live_rect.get("validatedAliases"), list):
+                raise ValueError("reference semantic alias validation is unavailable")
+            result["validatedReferenceAliases"] = live_rect.pop("validatedAliases")
+        else:
+            live_rect = surface_viewport_rect(ref_session, selector)
         x, y, width, height = (float(live_rect[key]) for key in ("x", "y", "width", "height"))
         if not all(math.isfinite(value) for value in (x, y, width, height)) or width <= 0 or height <= 0:
             raise ValueError("live surface geometry must be finite with positive dimensions")
@@ -1051,15 +1250,16 @@ def check_gpu_surface(
         result.update(verdict="incomplete", reason=f"surface crop is unmeasurable: {exc}")
         return result
 
-    ref_frames = capture_motion_frames(
-        ref_session, out_root / "gpu" / slug / "ref", count=GPU_FRAME_COUNT, window_s=GPU_FRAME_WINDOW_S
-    )
-    impl_frames = capture_motion_frames(
-        impl_session, out_root / "gpu" / slug / "impl", count=GPU_FRAME_COUNT, window_s=GPU_FRAME_WINDOW_S
-    )
+    ref_frames, ref_context = capture_gpu_sample(ref_session, out_root / "gpu" / slug / "ref")
+    impl_frames, impl_context = capture_gpu_sample(impl_session, out_root / "gpu" / slug / "impl")
+    result["samplingContext"] = {"ref": ref_context, "impl": impl_context}
+    context_problems = [f"{side} sampling visibility {context['visibility']}"
+                        for side, context in result["samplingContext"].items()
+                        if context["visibility"] != "visible-at-boundaries"]
+    context_reason = "UNMEASURABLE: " + "; ".join(context_problems) if context_problems else None
     if not ref_frames or not impl_frames:
-        result["verdict"] = "fail"
-        result["reason"] = "failed to capture motion frames for one or both sides"
+        result["verdict"] = "incomplete" if context_reason else "fail"
+        result["reason"] = context_reason or "failed to capture motion frames for one or both sides"
         return result
 
     try:
@@ -1074,11 +1274,17 @@ def check_gpu_surface(
 
     ref_summary = canvas_motion.motion_summary_from_paths(ref_frames)
     impl_summary = canvas_motion.motion_summary_from_paths(impl_frames)
-    status, reason = canvas_motion.motion_verdict(ref_summary, impl_summary)
-    result["verdict"] = status
-    result["reason"] = reason
+    result["motionSummaries"] = {
+        side: {key: summary.get(key) for key in ("frameCount", "meanFrameDelta", "animates")}
+        for side, summary in (("ref", ref_summary), ("impl", impl_summary))
+    }
     result["refAnimates"] = ref_summary.get("animates")
     result["implAnimates"] = impl_summary.get("animates")
+    if context_reason:
+        result.update(verdict="incomplete", reason=context_reason)
+    else:
+        status, reason = canvas_motion.motion_verdict(ref_summary, impl_summary)
+        result.update(verdict=status, reason=reason)
     return result
 
 
@@ -1232,7 +1438,9 @@ def align_reference_variant(
     for attempt in range(VARIANT_MAX_RELOADS + 1):
         if attempt:
             _reload(ref_session)
-            time.sleep(min(settle_ms or 0, 15_000) / 1000.0)
+            if wait_intro_settle(ref_session, tmp_dir / f"settle-{attempt}", settle_ms) is False:
+                return {"aligned": False, "reloads": attempt, "unmeasurable": True,
+                        "reason": "intro readiness not established", "evidenceDir": str(tmp_dir)}
         ref_shot = tmp_dir / f"ref-{attempt}.png"
         if not _screenshot(ref_session, ref_shot):
             continue
@@ -1419,37 +1627,119 @@ def _seek_looping_video(session: str, index: int, phase: float) -> dict[str, Any
     script = """(async () => {
       const video = document.querySelectorAll('video')[INDEX];
       if (!video) return JSON.stringify({ok: false, reason: 'video disappeared'});
-      video.pause();
+      let active = true; let timer = null; let frameCallback = null; let onSeeked = null;
+      let rejectPending = null; let needsSeek = null; let playbackResumed = false;
+      let seekedEventObserved = false; let decodedFrameObserved = false;
+      let lastPresentedTime = null;
+      // Diagnostics cannot shorten the seek or establish a decoded-frame pass.
+      const seekableSnapshot = () => {
+        const snapshot = {status: 'unavailable', ranges: [], truncated: false, targetCovered: null};
+        try {
+          const seekable = video.seekable;
+          const length = seekable.length;
+          if (!Number.isSafeInteger(length) || length < 0) return snapshot;
+          snapshot.truncated = length > 16;
+          for (let i = 0; i < Math.min(length, 16); i++) {
+            const start = seekable.start(i); const end = seekable.end(i);
+            if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start
+                || (i > 0 && start < snapshot.ranges[i - 1][1])) return snapshot;
+            snapshot.ranges.push([start, end]);
+          }
+          if (snapshot.truncated) return snapshot;
+          snapshot.status = 'captured';
+          snapshot.targetCovered = snapshot.ranges.some(([start, end]) => start <= PHASE && PHASE <= end);
+        } catch (_) {}
+        return snapshot;
+      };
+      const seekableBefore = seekableSnapshot();
+      const evidence = () => ({currentTime: video.currentTime, targetTime: PHASE,
+        seekableBefore, seekableAfter: seekableSnapshot(),
+        readyState: video.readyState, seeked: !video.seeking, paused: video.paused,
+        needsSeek, seekedEventObserved, decodedFrameObserved, lastPresentedTime, playbackResumed});
+      const onResume = () => {
+        if (!active || video.paused) return;
+        playbackResumed = true;
+        if (rejectPending) rejectPending(new Error('playback resumed after pause'));
+      };
       try {
         if (typeof video.requestVideoFrameCallback !== 'function') throw new Error('decoded frame callback unavailable');
+        video.addEventListener('play', onResume);
+        video.addEventListener('playing', onResume);
+        video.pause();
+        if (!video.paused) {
+          playbackResumed = true;
+          throw new Error('playback resumed after pause');
+        }
         // A video already paused at PHASE presents no new frame, so a frame
         // callback would never fire; its current frame is the phase frame.
-        const needsSeek = Math.abs(video.currentTime - PHASE) > 0.001 || video.seeking;
-        let decoded = Promise.resolve(true);
+        needsSeek = Math.abs(video.currentTime - PHASE) > 0.001 || video.seeking;
         if (needsSeek) {
-          decoded = new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('decoded frame timeout')), 4000);
-            const observe = (_, metadata) => {
-              if (Math.abs(metadata.mediaTime - PHASE) <= 1 / 30) {
-                clearTimeout(timer); resolve(true);
-              } else video.requestVideoFrameCallback(observe);
+          await new Promise((resolve, reject) => {
+            let settled = false;
+            const finish = error => {
+              if (!active || settled) return;
+              settled = true;
+              if (error) reject(error); else resolve(true);
             };
-            video.requestVideoFrameCallback(observe);
+            rejectPending = finish;
+            const ready = () => {
+              if (!video.paused || playbackResumed) {
+                playbackResumed = true;
+                finish(new Error('playback resumed after pause'));
+              } else if (seekedEventObserved && video.readyState < 2) {
+                finish(new Error('decoded frame unavailable'));
+              } else if (seekedEventObserved && decodedFrameObserved && !video.seeking) {
+                finish();
+              }
+            };
+            const observe = (_, metadata) => {
+              frameCallback = null;
+              // Cancellation may race a callback already queued by the browser.
+              if (!active || settled) return;
+              lastPresentedTime = Number.isFinite(metadata.mediaTime) ? metadata.mediaTime : null;
+              if (lastPresentedTime !== null && Math.abs(lastPresentedTime - PHASE) <= 1 / 30) {
+                decodedFrameObserved = true;
+              }
+              ready();
+              if (!settled && !decodedFrameObserved) {
+                try { frameCallback = video.requestVideoFrameCallback(observe); }
+                catch (error) { finish(error); }
+              }
+            };
+            onSeeked = () => {
+              if (!active || settled || video.seeking) return;
+              seekedEventObserved = true;
+              ready();
+            };
+            // One deadline avoids an unobserved rejection from a second promise.
+            timer = setTimeout(() => {
+              if (!video.paused || playbackResumed) {
+                playbackResumed = true;
+                finish(new Error('playback resumed after pause'));
+              } else finish(new Error(seekedEventObserved ? 'decoded frame timeout' : 'seeked timeout'));
+            }, 4000);
+            video.addEventListener('seeked', onSeeked);
+            frameCallback = video.requestVideoFrameCallback(observe);
+            video.currentTime = PHASE;
           });
-          const seeked = new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('seeked timeout')), 4000);
-            video.addEventListener('seeked', () => { clearTimeout(timer); resolve(true); }, {once: true});
-          });
-          video.currentTime = PHASE;
-          await seeked;
         }
+        if (!video.paused || playbackResumed) throw new Error('playback resumed after pause');
         if (video.readyState < 2) throw new Error('decoded frame unavailable');
-        await decoded;
-        return JSON.stringify({ok: true, currentTime: video.currentTime,
-          readyState: video.readyState, seeked: !video.seeking, paused: video.paused});
+        return JSON.stringify({ok: true, ...evidence()});
       } catch (error) {
-        return JSON.stringify({ok: false, reason: String(error), currentTime: video.currentTime,
-          readyState: video.readyState, seeked: !video.seeking, paused: video.paused});
+        return JSON.stringify({ok: false, reason: String(error), ...evidence()});
+      } finally {
+        active = false;
+        rejectPending = null;
+        if (timer !== null) clearTimeout(timer);
+        if (frameCallback !== null && typeof video.cancelVideoFrameCallback === 'function') {
+          try { video.cancelVideoFrameCallback(frameCallback); } catch (_) {}
+        }
+        if (typeof video.removeEventListener === 'function') {
+          for (const [name, listener] of [['seeked', onSeeked], ['play', onResume], ['playing', onResume]]) {
+            if (listener) { try { video.removeEventListener(name, listener); } catch (_) {} }
+          }
+        }
       }
     })()""".replace("INDEX", str(index)).replace("PHASE", repr(phase))
     try:
@@ -1476,6 +1766,32 @@ def sync_looping_video_phase(
     if len(refs) != len(impls):
         return {**receipt, "status": "unmeasurable", "reason": "looping-video count mismatch"}
     pairs = []
+
+    def seek_failure_reason(default: str, pair: dict[str, Any]) -> str:
+        unsupported = []
+        for side in ("ref", "impl"):
+            seek = pair[side]
+            snapshot = seek.get("seekableAfter")
+            if seek.get("ok") or not isinstance(snapshot, dict) \
+                    or snapshot.get("status") != "captured" or snapshot.get("truncated") is not False \
+                    or snapshot.get("targetCovered") is not False:
+                continue
+            ranges = snapshot.get("ranges")
+            target = pair["targetTime"]
+            if not isinstance(ranges, list) or len(ranges) > 16:
+                continue
+            if all(isinstance(item, list) and len(item) == 2
+                   and all(isinstance(value, int | float) and not isinstance(value, bool)
+                           and math.isfinite(value) for value in item)
+                   and 0 <= item[0] <= item[1] and not item[0] <= target <= item[1]
+                   for item in ranges):
+                unsupported.append(side)
+        if unsupported:
+            return (f"{default}; {', '.join(unsupported)} requested video time outside reported seekable ranges: "
+                    "check media readiness and HTTP byte-range support in the local/static server before remeasuring "
+                    "(range evidence does not establish a unique cause)")
+        return default
+
     for ref_video, impl_video in zip(refs, impls):
         ref_duration, impl_duration = ref_video.get("duration"), impl_video.get("duration")
         if not isinstance(ref_duration, int | float) or not isinstance(impl_duration, int | float) \
@@ -1488,9 +1804,46 @@ def sync_looping_video_phase(
         ref_seek = _seek_looping_video(ref_session, int(ref_video["index"]), phase)
         impl_seek = _seek_looping_video(impl_session, int(impl_video["index"]), phase)
         pair = {"targetTime": phase, "ref": ref_seek, "impl": impl_seek}
+        # A requested time can fall between encoded presentation timestamps,
+        # especially below 30fps. Re-seek the identical frame observed on both
+        # sides, then require the ordinary decoded-frame proof at that time.
+        def quantized_frame(seek: dict[str, Any]) -> float | None:
+            presented = seek.get("lastPresentedTime")
+            requested = seek.get("currentTime")
+            # Only retry within one 23.976 fps frame of the requested instant.
+            # Matching callbacks for stale frames cannot select a new phase.
+            if seek.get("ok") or seek.get("reason") != "Error: decoded frame timeout" \
+                    or not seek.get("paused") or not seek.get("seeked") \
+                    or not seek.get("seekedEventObserved") or seek.get("readyState", 0) < 2 \
+                    or seek.get("playbackResumed") \
+                    or not isinstance(presented, int | float) or not math.isfinite(presented) \
+                    or not 0 < presented < phase or not frame < phase - presented <= 1001 / 24000 \
+                    or not isinstance(requested, int | float) or not math.isfinite(requested) \
+                    or abs(requested - phase) > 0.001:
+                return None
+            return float(presented)
+
+        ref_frame, impl_frame = quantized_frame(ref_seek), quantized_frame(impl_seek)
+        if ref_frame is not None and impl_frame is not None and abs(ref_frame - impl_frame) <= 0.000001:
+            pair["requestedTime"] = phase
+            pair["quantizedSeek"] = {"ref": ref_seek, "impl": impl_seek}
+            phase = ref_frame
+            pair["targetTime"] = phase
+            ref_seek = _seek_looping_video(ref_session, int(ref_video["index"]), phase)
+            impl_seek = _seek_looping_video(impl_session, int(impl_video["index"]), phase)
+            pair.update(ref=ref_seek, impl=impl_seek)
+            if not all(seek.get("decodedFrameObserved") and seek.get("seekedEventObserved")
+                       and not seek.get("playbackResumed")
+                       and isinstance(seek.get("currentTime"), int | float)
+                       and abs(seek["currentTime"] - phase) <= 0.001
+                       and isinstance(seek.get("lastPresentedTime"), int | float)
+                       and abs(seek["lastPresentedTime"] - phase) <= 0.000001
+                       for seek in (ref_seek, impl_seek)):
+                pairs.append(pair)
+                return {**receipt, "status": "unmeasurable", "reason": seek_failure_reason("quantized video frame not confirmed", pair), "pairs": pairs}
         pairs.append(pair)
         if not ref_seek.get("ok") or not impl_seek.get("ok"):
-            return {**receipt, "status": "unmeasurable", "reason": "looping-video seek or decoded frame failed", "pairs": pairs}
+            return {**receipt, "status": "unmeasurable", "reason": seek_failure_reason("looping-video seek or decoded frame failed", pair), "pairs": pairs}
         if not all(seek.get("seeked") and seek.get("paused") and seek.get("readyState", 0) >= 2
                    for seek in (ref_seek, impl_seek)):
             return {**receipt, "status": "unmeasurable", "reason": "looping-video frame is not ready and paused", "pairs": pairs}
@@ -1807,7 +2160,7 @@ def _guard_reference_frame(
     })
     reason = (
         frame_uniformity.classify(new_stats, impl_stats, intro_settled=settled)
-        if captured else frame_uniformity.REASON_REFERENCE_UNIFORM
+        if captured and settled else frame_uniformity.REASON_REFERENCE_UNIFORM
     )
     return frame_uniformity.receipt(
         layer=layer, width=width, offset=offset, ref=new_stats, impl=impl_stats, reason=reason,
@@ -1879,10 +2232,16 @@ def capture_and_compare_slice(
         ref_media_before = _visible_video_state(ref_session)
         impl_media_before = _visible_video_state(impl_session)
     normalization: dict[str, dict[str, Any]] = {}
-    ref_captured, normalization["ref"], ref_images = _image_observed_screenshot(ref_session, ref_vis)
-    refcal_captured, normalization["refSelfcal"], refcal_images = _image_observed_screenshot(ref_session, refcal_vis)
-    ref_media_after = _visible_video_state(ref_session)
-    impl_captured, normalization["impl"], impl_images = _image_observed_screenshot(impl_session, impl_vis)
+    try:
+        with autoplay.bracket(ref_session, "ref", slice_dir / f"raw-{offset:06d}.ref.json"):
+            ref_captured, normalization["ref"], ref_images = _image_observed_screenshot(ref_session, ref_vis)
+            refcal_captured, normalization["refSelfcal"], refcal_images = _image_observed_screenshot(ref_session, refcal_vis)
+        ref_media_after = _visible_video_state(ref_session)
+        with autoplay.bracket(impl_session, "impl", slice_dir / f"raw-{offset:06d}.impl.json"):
+            impl_captured, normalization["impl"], impl_images = _image_observed_screenshot(impl_session, impl_vis)
+    except autoplay.ObservationError as exc:
+        return {"diffFraction": None, "ssim": None, "pass": False, "status": "unmeasurable",
+                "reason": f"autoplay observation: {exc}"}
     impl_media_after = _visible_video_state(impl_session)
     if not _synced_phase_stable(sync_receipt, ref_media_after, impl_media_after):
         return {"diffFraction": None, "ssim": None, "pass": False, "status": "unmeasurable",
@@ -1982,11 +2341,19 @@ def capture_and_compare_slice(
     refcal_dom = slice_dir / f"raw-{offset:06d}-refcal-dom.png"
     impl_dom = slice_dir / f"raw-{offset:06d}-impl-dom.png"
     ref_dom_media_before = _visible_video_state(ref_session)
-    ref_dom_captured, normalization["refDom"], ref_dom_images = _image_observed_screenshot(ref_session, ref_dom)
-    refcal_dom_captured, normalization["refSelfcalDom"], refcal_dom_images = _image_observed_screenshot(ref_session, refcal_dom)
-    ref_dom_media_after = _visible_video_state(ref_session)
-    impl_dom_media_before = _visible_video_state(impl_session)
-    impl_dom_captured, normalization["implDom"], impl_dom_images = _image_observed_screenshot(impl_session, impl_dom)
+    try:
+        with autoplay.bracket(ref_session, "ref", slice_dir / f"dom-{offset:06d}.ref.json"):
+            ref_dom_captured, normalization["refDom"], ref_dom_images = _image_observed_screenshot(ref_session, ref_dom)
+            refcal_dom_captured, normalization["refSelfcalDom"], refcal_dom_images = _image_observed_screenshot(ref_session, refcal_dom)
+        ref_dom_media_after = _visible_video_state(ref_session)
+        impl_dom_media_before = _visible_video_state(impl_session)
+        with autoplay.bracket(impl_session, "impl", slice_dir / f"dom-{offset:06d}.impl.json"):
+            impl_dom_captured, normalization["implDom"], impl_dom_images = _image_observed_screenshot(impl_session, impl_dom)
+    except autoplay.ObservationError as exc:
+        set_gpu_hidden(ref_session, False)
+        set_gpu_hidden(impl_session, False)
+        return {"diffFraction": None, "ssim": None, "pass": False, "status": "unmeasurable",
+                "reason": f"autoplay observation: {exc}"}
     impl_dom_media_after = _visible_video_state(impl_session)
     dom_uniform: dict[str, Any] | None = None
     dom_redo: dict[Path, tuple[bool, dict[str, Any], dict[str, Any]]] = {}
@@ -2116,6 +2483,9 @@ def capture_and_compare_slice(
         )
         rendered_pass = bool(rendered["pass"]) and (not palette_check or distance <= VARIANT_MATCH_DISTANCE)
         row["rendered"] = {"ssim": rendered["ssim"], "paletteDistance": round(distance, 1),
+                           "diffFraction": rendered["diffFraction"],
+                           "effectiveSliceThreshold": rendered["effectiveSliceThreshold"],
+                           "rgbComparison": rendered.get("rgbComparison"),
                            "paletteChecked": palette_check, "pass": rendered_pass,
                            "mediaPhase": raw_media_phase,
                            "imagePhase": raw_image_phase,
@@ -2131,6 +2501,7 @@ def capture_and_compare_slice(
 def run_page_checks(
     ref_session: str, impl_session: str, *, width: int, ref_root: Path, recon: dict[str, Any] | None,
     source_root: Path | None = None,
+    primary_width: int = REFERENCE_BBOX_WIDTH,
 ) -> list[dict[str, Any]]:
     """Motion checks (keyframes, scroll reveals, transitions that fire) at the
     reference width, then content checks (typography, images) at every main
@@ -2145,7 +2516,7 @@ def run_page_checks(
     out_dir = ref_root / "checks" / str(width)
     out_dir.mkdir(parents=True, exist_ok=True)
     rows: list[dict[str, Any]] = []
-    if width == REFERENCE_BBOX_WIDTH:
+    if width == primary_width:
         motion_path = (source_root or ref_root) / "motion.json"
         try:
             motion_present = motion_path.is_file()
@@ -2157,8 +2528,21 @@ def run_page_checks(
                          "detail": "motion.json is unreadable; reference transitions are unmeasurable"})
             motion = None
         try:
+            # Caller-authored observers are separate from captured site metadata.
+            observer_path = (source_root or ref_root) / "reveal-state-observers.json"
+            observer_options: dict[str, Any] = {}
+            if observer_path.exists():
+                try:
+                    observers = json.loads(observer_path.read_text(encoding="utf-8"))
+                    if not isinstance(observers, dict):
+                        raise ValueError("observer configuration must contain an object")
+                except (OSError, ValueError) as exc:
+                    observers = {"_loadError": str(exc)}
+                observer_options["reveal_state_observers"] = observers
+                observer_options["reveal_state_observer_root"] = observer_path.parent
             motion_rows = run_motion_checks(
-                ref_session, impl_session, width=width, out_dir=out_dir, recon=recon, motion=motion
+                ref_session, impl_session, width=width, out_dir=out_dir, recon=recon, motion=motion,
+                **observer_options,
             )
             rows += [row for row in motion_rows if not (
                 row.get("name") == "transition-fires"
@@ -2265,14 +2649,14 @@ def apply_independent_calibration_samples(
         cal_path = ref_path.with_name(ref_path.stem + ("-reloadcal.png" if index == 0 else f"-reloadcal{index + 1}.png"))
         reload_masked.save(cal_path)
         paths.append(cal_path)
-        item: dict[str, Any] = {"diffFraction": round(cal_diff, 4), "ssim": round(multiscale_ssim(ref_path, cal_path), 4)}
+        item: dict[str, Any] = {"diffFraction": round(cal_diff, 4), "ssim": round(_slice_ssim(ref_path, cal_path), 4)}
         impl_path = Path(str(row.get("implPath")))
         if impl_path.is_file():
             with Image.open(impl_path) as impl_masked:
                 impl_arr = np.asarray(impl_masked.convert("RGB"), dtype=np.float32) / 255.0
             if impl_arr.shape == reload_arr.shape:
                 item["cloneDiff"] = round(pixel_diff_fraction(impl_arr, reload_arr), 4)
-                item["cloneSsim"] = round(multiscale_ssim(impl_path, cal_path), 4)
+                item["cloneSsim"] = round(_slice_ssim(impl_path, cal_path), 4)
         if impl_delta is not None:
             reload_delta = None
             try:
@@ -2362,6 +2746,7 @@ def run_independent_calibration(
     slice_threshold: float,
     ssim_threshold: float,
     stats: dict[str, Any] | None = None,
+    entry: dict[str, Any] | None = None,
 ) -> int:
     """Reload the reference K times for this width and grade eligible failing rows.
 
@@ -2378,7 +2763,7 @@ def run_independent_calibration(
     requested = reload_sample_count()
     captured = capture_reload_frames(
         ref_session, candidates, requested=requested, width=width, slice_dir=slice_dir, ref_root=ref_root,
-        gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms, stats=stats,
+        gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms, stats=stats, entry=entry,
     )
     graded = 0
     for row, shots in zip(candidates, captured):
@@ -2417,7 +2802,7 @@ def apply_rendered_reload_calibration(
     for index, (frame, _images) in enumerate(samples):
         path = slice_dir / f"rendered-{int(row['offset']):06d}-reloadcal{index + 1}.png"
         frame.save(path)
-        item: dict[str, Any] = {"path": str(path), "ssim": round(multiscale_ssim(ref_path, path), 4)}
+        item: dict[str, Any] = {"path": str(path), "ssim": round(_slice_ssim(ref_path, path), 4)}
         if ref_palette is not None:
             item["paletteDistance"] = round(palette_distance(ref_palette, dominant_colors_from_path(path)), 1)
         items.append(item)
@@ -2449,6 +2834,7 @@ def run_rendered_reload_calibration(
     ref_session: str, slices: list[dict[str, Any]], *, width: int, slice_dir: Path,
     ref_root: Path, gpu_selectors: list[str], hidden: bool, intro_settle_ms: int | None,
     stats: dict[str, Any],
+    entry: dict[str, Any] | None = None,
 ) -> None:
     """Capture independent loads with the canvas visible for failed rendered rows."""
     candidates = [row for row in slices if (row.get("rendered") or {}).get("pass") is False
@@ -2465,7 +2851,7 @@ def run_rendered_reload_calibration(
     captured = capture_reload_frames(
         ref_session, candidates, requested=requested, width=width, slice_dir=slice_dir,
         ref_root=ref_root, gpu_selectors=gpu_selectors, hidden=False,
-        intro_settle_ms=intro_settle_ms, stats=capture_stats, tag_prefix="rendered-reload",
+        intro_settle_ms=intro_settle_ms, stats=capture_stats, tag_prefix="rendered-reload", entry=entry,
     )
     stats["renderedReloads"] = capture_stats["reloads"]
     for row, frames in zip(candidates, captured, strict=True):
@@ -2491,6 +2877,7 @@ def capture_reload_frames(
     intro_settle_ms: int | None,
     stats: dict[str, Any] | None,
     tag_prefix: str = "ref-reload",
+    entry: dict[str, Any] | None = None,
 ) -> list[list[tuple[Image.Image, dict[str, Any] | None]]]:
     """Reload the reference ``requested`` times; capture each row's offset per reload."""
     captured: list[list[tuple[Path, dict[str, Any] | None]]] = [[] for _ in rows]
@@ -2500,7 +2887,18 @@ def capture_reload_frames(
             stats["reloads"] += 1
             stats["requested"] = requested
         tag = f"{tag_prefix}{k + 1}"
-        wait_intro_settle(ref_session, ref_root / "_settle" / str(width) / tag, intro_settle_ms)
+        if wait_intro_settle(ref_session, ref_root / "_settle" / str(width) / tag, intro_settle_ms) is False:
+            if stats is not None:
+                stats.setdefault("unreadyReloads", []).append(tag)
+            continue
+        if entry is not None:
+            from .entry_step import resume_after_reload
+
+            side = "impl" if tag_prefix == "impl-envelope" else "ref"
+            if not resume_after_reload(ref_session, entry, side, ref_root / "_entry" / str(width) / tag):
+                if stats is not None:
+                    stats.setdefault("unreadyEntries", []).append(tag)
+                continue
         reload_hidden = install_gpu_toggle(ref_session, gpu_selectors)
         for index, row in enumerate(rows):
             offset = int(row["offset"])
@@ -2637,20 +3035,28 @@ def run_width(
     band: bool = False,
     source_root: Path | None = None,
     stochastic_source: dict[str, Any] | None = None,
+    offsets_override: list[int] | None = None,
+    primary_width: int = REFERENCE_BBOX_WIDTH,
+    entry_selector: str | None = None,
 ) -> dict[str, Any]:
+    if offsets_override is not None and (
+        not offsets_override or any(type(offset) is not int or offset < 0 for offset in offsets_override)
+    ):
+        raise ValueError("slice offsets must be a nonempty list of nonnegative integers")
+    if offsets_override is not None and len(set(offsets_override)) != len(offsets_override):
+        raise ValueError("duplicate slice offsets require separate attempts to preserve visit artifacts")
     _open_at_width(ref_session, ref_url, width)
     _open_at_width(impl_session, impl_url, width)
     viewport_widths = {"ref": _inner_width(ref_session), "impl": _inner_width(impl_session)}
     if any(w and w != width for w in viewport_widths.values()):
         raise RuntimeError(f"viewport did not apply at width {width}: {viewport_widths}")
-    # Only an explicit False (polling ran out of time) marks the intro unsettled.
     intro_settled = (
         wait_intro_settle(ref_session, ref_root / "_settle" / str(width) / "ref", intro_settle_ms) is not False
     )
-    wait_intro_settle(impl_session, ref_root / "_settle" / str(width) / "impl", intro_settle_ms)
+    impl_intro_settled = wait_intro_settle(impl_session, ref_root / "_settle" / str(width) / "impl", intro_settle_ms) is not False
     recapture_settle_ms = frame_uniformity.recapture_wait_ms(source_root or ref_root, intro_settle_ms)
     variant: dict[str, Any] | None = None
-    if has_reference_variants(recon):
+    if intro_settled and impl_intro_settled and has_reference_variants(recon):
         variant = align_reference_variant(
             ref_session,
             impl_session,
@@ -2664,6 +3070,23 @@ def run_width(
     palette_check = not (variant and not variant.get("aligned"))
     if variant is not None and not palette_check:
         variant["paletteInconclusive"] = True
+
+    if not intro_settled or not impl_intro_settled or (variant and variant.get("unmeasurable")):
+        reason = "UNMEASURABLE: intro readiness not established"
+        return {"width": width, "pass": False, "heightPass": False,
+                "docHeightRef": 0, "docHeightImpl": 0, "sections": [], "checks": [],
+                "scrollStatus": "unmeasurable", "scrollIssue": reason, "scrollIssueCode": "intro-not-ready",
+                "referenceVariant": variant, "introReadiness": {"ref": intro_settled, "impl": impl_intro_settled},
+                "evidenceDir": str(ref_root / "_settle" / str(width)),
+                "slices": [{"offset": 0, "pass": False, "status": "unmeasurable", "reason": reason,
+                            "diffFraction": None, "ssim": None}]}
+
+    entry = None
+    if entry_selector is not None:
+        from .entry_step import measure
+
+        entry = measure(ref_session, impl_session, entry_selector, ref_root / "_entry" / str(width),
+                        slice_threshold, ssim_threshold)
 
     ref_h = _doc_height(ref_session)
     impl_h = _doc_height(impl_session)
@@ -2697,12 +3120,17 @@ def run_width(
     ]
 
     hidden = install_gpu_toggle(ref_session, gpu_selectors) and install_gpu_toggle(impl_session, [])
-    checks = [] if band else run_page_checks(
+    checks = [] if band or offsets_override is not None else run_page_checks(
         ref_session, impl_session, width=width, ref_root=ref_root, recon=recon,
         source_root=source_root,
+        primary_width=primary_width,
     )
+    if entry is not None:
+        checks.append(entry)
     total_h = max(ref_h, impl_h)
-    if measurement_issues or not math.isfinite(total_h):
+    if offsets_override is not None:
+        offsets = list(offsets_override)
+    elif measurement_issues or not math.isfinite(total_h):
         offsets = [0]
     else:
         offsets = list(range(0, max(int(total_h), 1), DEFAULT_VIEWPORT_HEIGHT)) or [0]
@@ -2710,6 +3138,7 @@ def run_width(
     scroll_issue: str | None = "; ".join(measurement_issues) or None
     scroll_issue_code: str | None = None
     slice_dir = ref_root / "slices" / str(width)
+    scroll_observations: list[dict[str, Any]] = []
     for offset in offsets:
         _scroll_to(ref_session, offset)
         _scroll_to(impl_session, offset)
@@ -2719,15 +3148,55 @@ def run_width(
             wait_slice_settled(ref_session, settle_dir / "ref", hide_gpu=hidden),
             wait_slice_settled(impl_session, settle_dir / "impl", hide_gpu=hidden),
         )
-        if offset > 0:
+        actual_offsets: dict[str, float] = {}
+        settled_heights: dict[str, float] = {}
+        anchored_offsets: dict[str, float] = {}
+        if offsets_override is not None or os.getenv(autoplay.ENV):
+            for label, session_name, height in (
+                ("ref", ref_session, ref_h), ("impl", impl_session, impl_h),
+            ):
+                actual = _scroll_position(session_name)
+                # Scroll anchoring can move an already-settled page when a
+                # lazy region grows. Revisit once only for measured reflow.
+                live_height = _doc_height(session_name)
+                expected = min(offset, max(0.0, live_height - DEFAULT_VIEWPORT_HEIGHT))
+                if (math.isfinite(live_height) and live_height > 0 and math.isfinite(actual)
+                        and abs(live_height - height) > 2 and abs(actual - expected) > 2):
+                    anchored_offsets[label] = actual
+                    _scroll_to(session_name, offset)
+                    waited += wait_slice_settled(session_name, settle_dir / label, hide_gpu=hidden)
+                    actual = _scroll_position(session_name)
+                    live_height = _doc_height(session_name)
+                    expected = min(offset, max(0.0, live_height - DEFAULT_VIEWPORT_HEIGHT))
+                actual_offsets[label] = actual
+                settled_heights[label] = live_height
+                if not math.isfinite(actual) or abs(actual - expected) > 2:
+                    scroll_issue = f"{label} requested offset {offset}, expected {expected}, observed {actual}"
+            if not all(math.isfinite(h) and h > 0 for h in settled_heights.values()):
+                scroll_issue = f"unavailable settled document height at {offset}"
+            elif not heights_match(settled_heights["ref"], settled_heights["impl"]):
+                scroll_issue = f"settled document heights differ at {offset}: {settled_heights}"
+            if scroll_issue:
+                break
+        if offsets_override is None and not os.getenv(autoplay.ENV):
             for label, session_name, height in (("reference", ref_session, ref_h), ("implementation", impl_session, impl_h)):
                 expected = min(offset, max(0.0, height - DEFAULT_VIEWPORT_HEIGHT))
-                if expected > 1 and _scroll_position(session_name) < expected * 0.5:
+                observed = _scroll_position(session_name)
+                readable = math.isfinite(observed)
+                scroll_observations.append({
+                    "side": label, "requestedOffset": offset, "expectedOffset": expected,
+                    "observedOffset": observed if readable else None,
+                })
+                if scroll_issue is not None:
+                    continue
+                if not readable:
+                    scroll_issue = f"{label} scroll offset unavailable for request {offset}, expected {expected}"
+                elif abs(observed - expected) > 2:
                     scroll_issue = (
-                        f"{label} did not reach requested scroll offset {offset}; "
+                        f"{label} did not reach requested scroll offset {offset}, "
+                        f"expected {expected}, observed {observed}; "
                         "whole-page slices are unmeasurable with this scroll driver"
                     )
-                    break
             if scroll_issue:
                 break
         row = capture_and_compare_slice(
@@ -2747,10 +3216,22 @@ def run_width(
             recapture_settle_ms=recapture_settle_ms,
         )
         row["offset"] = offset
+        if os.getenv(autoplay.ENV):
+            row["autoplay"] = {
+                path.name: json.loads(path.read_text(encoding="utf-8"))
+                for layer in ("raw", "dom")
+                for path in sorted(slice_dir.glob(f"{layer}-{offset:06d}.*.json"))
+                if path.name.endswith((".ref.json", ".impl.json"))
+            }
+        if actual_offsets:
+            row["actualOffsets"] = actual_offsets
+            row["settledDocHeights"] = settled_heights
+            if anchored_offsets:
+                row["beforeReflowCorrection"] = anchored_offsets
         row["settleSeconds"] = round(waited, 2)
         slices.append(row)
 
-    if scroll_issue is None:
+    if scroll_issue is None and offsets_override is None:
         scroll_issue_code, scroll_issue = repeated_slice_issue(slices, ref_h)
 
     # Per-load randomness and time-based animation are invisible to the
@@ -2759,7 +3240,7 @@ def run_width(
     reload_stats: dict[str, Any] = {}
     if scroll_issue is None and variant is None:
         run_independent_calibration(
-            ref_session, slices, stats=reload_stats, width=width, slice_dir=slice_dir, ref_root=ref_root,
+            ref_session, slices, stats=reload_stats, entry=entry, width=width, slice_dir=slice_dir, ref_root=ref_root,
             gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms,
             slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
         )
@@ -2767,7 +3248,7 @@ def run_width(
         run_rendered_reload_calibration(
             ref_session, slices, width=width, slice_dir=slice_dir, ref_root=ref_root,
             gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms,
-            stats=reload_stats,
+            stats=reload_stats, entry=entry,
         )
 
     # Stochastic widths: reload ALL remaining slices once more and judge the
@@ -2782,7 +3263,7 @@ def run_width(
             for row, frames in zip(extra, capture_reload_frames(
                 ref_session, extra, requested=reload_sample_count(), width=width, slice_dir=slice_dir,
                 ref_root=ref_root, gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms,
-                stats=extra_stats, tag_prefix="ref-envelope",
+                stats=extra_stats, tag_prefix="ref-envelope", entry=entry,
             ), strict=True):
                 if frames:
                     record_envelope_reloads(row, frames)
@@ -2798,7 +3279,7 @@ def run_width(
             for row, frames in zip(clone_rows, capture_reload_frames(
                 impl_session, clone_rows, requested=reload_sample_count(), width=width, slice_dir=slice_dir,
                 ref_root=ref_root, gpu_selectors=[], hidden=hidden, intro_settle_ms=intro_settle_ms,
-                stats=clone_stats, tag_prefix="impl-envelope",
+                stats=clone_stats, tag_prefix="impl-envelope", entry=entry,
             ), strict=True):
                 if frames:
                     record_clone_reloads(row, frames)
@@ -2859,6 +3340,7 @@ def run_width(
         "scrollIssue": scroll_issue,
         "scrollIssueCode": scroll_issue_code,
         "scrollDriver": scroll_drivers,
+        "scrollObservations": scroll_observations,
         "scrollCoverage": scroll_coverage,
         "sectionQuick": section_quick,
         "pass": width_pass,
@@ -2868,17 +3350,6 @@ def run_width(
 # --------------------------------------------------------------------------
 # report assembly
 # --------------------------------------------------------------------------
-
-
-def failed_reference_calibration(row: dict[str, Any]) -> dict[str, Any] | None:
-    """Return the DOM or rendered-layer calibration that invalidated a slice."""
-    rendered = row.get("rendered")
-    calibrations = (row.get("selfCalibration"), rendered.get("selfCalibration") if isinstance(rendered, dict) else None)
-    return next(
-        (calibration for calibration in calibrations
-         if isinstance(calibration, dict) and calibration.get("pass") is False),
-        None,
-    )
 
 
 def slice_measurement_status(row: dict[str, Any]) -> str:
@@ -3109,6 +3580,12 @@ def refresh_completion(
     ``graded_by`` is the stamp of the code doing the grading (a QA run passes its own); default is the code on disk now.
     """
     completion = motion_receipts.final_completion(report, ref_dir, impl_root)
+    if (report.get("scope") or {}).get("diagnosticOnly") is True:
+        completion = {
+            **completion, "tier": checker_limits.TIER_INCOMPLETE,
+            "incompleteReasons": [*(completion.get("incompleteReasons") or []),
+                                  "URL-only diagnostic lacks implementation source binding"],
+        }
     # gradedBy: the code that derived this tier now; report["checker"] (the capture stamp) is left alone.
     report["completion"] = {**completion, "gradedBy": graded_by or build_stamp.checker_stamp()}
     noise = report.get("noiseBound")
@@ -3147,6 +3624,11 @@ def build_markdown(report: dict[str, Any]) -> str:
     lines.append(f"overall: {report.get('verdict') or ('PASS' if report.get('pass') else 'FAIL')}")
     lines.extend(build_stamp.checker_lines(report))
     lines.extend(completion_lines(report.get("completion")))
+    lines.append(motion_inventory.disclosure(report))
+    if isinstance(report.get("experience"), dict):
+        from ui_clone.fast import experience
+
+        lines.extend(experience.lines(report["experience"]))
     machine_line = machine.markdown_line(report.get("machine"))
     if machine_line:
         lines.append(machine_line)
@@ -3180,7 +3662,9 @@ def build_markdown(report: dict[str, Any]) -> str:
     if isinstance(scope, dict):
         eligible = scope.get("acceptanceEligible") is True
         lines.append(
-            f"scope: {scope.get('mode', 'unknown')}; acceptanceEligible: {str(eligible).lower()}"
+            f"scope: {scope.get('mode', 'unknown')}; acceptanceEligible: {str(eligible).lower()}; "
+            f"acceptanceScope: {scope.get('acceptanceScope', 'legacy-responsive')}; "
+            f"required widths: {scope.get('requiredWidths', 'legacy six-width')}"
         )
         lines.append(
             "Fast QA covers sampled rendered widths and short GPU liveness; "
@@ -3197,14 +3681,21 @@ def build_markdown(report: dict[str, Any]) -> str:
         lines.append("")
     strategy = report.get("domStrategy") or {}
     if strategy.get("strategy") == "captured-markup":
-        lines.append(
-            "DOM strategy: captured markup — the original's post-hydration markup is injected "
-            f"as a string ({', '.join(strategy.get('injectedBy', []))}); report it as captured markup, "
-            "not as a component rebuild."
-        )
+        sources = ", ".join(strategy.get("markup", []))
+        injectors = ", ".join(strategy.get("injectedBy", []))
+        detail = f" in {sources}" if sources else ""
+        if injectors:
+            detail += f" with injection in {injectors}"
+        lines.append(f"DOM strategy: captured markup{detail}")
+    elif strategy.get("strategy") == "unknown" and strategy.get("builtMarkup"):
+        lines.append("DOM strategy: unknown — rendered HTML in the build alone cannot establish its source.")
     elif strategy.get("strategy"):
         lines.append(f"DOM strategy: {strategy['strategy']}")
     lines.append("")
+    lines.extend(fidelity.markdown(fidelity.summarize(report)))
+    if isinstance(report.get("gpuTrack"), dict):
+        lines.extend(gpu_track.markdown(report["gpuTrack"]))
+        lines.append("")
     for width_key, width_report in report.get("widths", {}).items():
         status = (
             "PASS" if width_report.get("pass")
@@ -3216,6 +3707,13 @@ def build_markdown(report: dict[str, Any]) -> str:
             f"(docHeight ref={width_report.get('docHeightRef'):.0f} "
             f"impl={width_report.get('docHeightImpl'):.0f})"
         )
+        slices = width_report.get("slices", [])
+        pairs = [(row.get("rendered") or row).get("rgbComparison") for row in slices]
+        if any(pairs):
+            exact = sum(1 for pair in pairs if pair and pair.get("identical") is True)
+            measured = sum(1 for pair in pairs if pair and pair.get("status") == "compared")
+            lines.append(f"RGB-identical capture pairs: {exact}/{len(slices)} "
+                         f"({measured} same-size comparisons, before masking or resizing)")
         envelope = width_report.get("envelope")
         if isinstance(envelope, dict):
             quant = envelope.get("quantiles") or {}
@@ -3404,6 +3902,7 @@ def build_report(
         "pass": overall_pass,
     }
     report["worstSlices"] = worst_slices(width_reports)
+    report["gpuTrack"] = gpu_track.build_track(recon, report)
     report["completion"] = checker_limits.with_motion(
         checker_limits.completion_tier(report),
         motion_receipts.motion_coverage(ref_dir) if ref_dir is not None else None,
@@ -3412,6 +3911,9 @@ def build_report(
         report["verdict"] = checker_limits.TIER_LIMITS
     elif report["completion"]["tier"] == checker_limits.TIER_INCOMPLETE and report["verdict"] == "PASS":
         report["verdict"] = checker_limits.TIER_INCOMPLETE
+    if ref_dir is not None:
+        report["motionReview"] = motion_inventory.review(ref_dir, report)
+    report["fidelity"] = fidelity.summarize(report)
     return report
 
 
@@ -3426,18 +3928,29 @@ def _parse_widths(raw: str | None) -> list[int] | None:
     return [int(part.strip()) for part in raw.split(",") if part.strip()]
 
 
-def _resolve_band_widths(raw: str | None, widths_raw: str | None) -> list[int] | None:
-    """Keep the six-width final sweep while making targeted retries targeted.
+def acceptance_widths(scope: str, required_widths: list[int] | None = None) -> tuple[list[int], list[int]]:
+    """Resolve the declared completion contract independently of iteration widths."""
+    if scope == "desktop":
+        if required_widths is not None:
+            raise ValueError("--required-widths requires --scope custom")
+        return list(DEFAULT_WIDTHS), []
+    if scope == "responsive":
+        if required_widths is not None:
+            raise ValueError("--required-widths requires --scope custom")
+        return list(RESPONSIVE_WIDTHS), list(DEFAULT_BAND_WIDTHS)
+    if scope == "custom" and required_widths and all(w > 0 for w in required_widths):
+        return list(dict.fromkeys(required_widths)), []
+    raise ValueError("--scope custom requires positive --required-widths")
 
-    Before this distinction, ``--widths 390`` silently also ran all three
-    desktop bands because ``--band-widths`` had a parser-level default. That
-    made the documented one-width repair loop almost as expensive as a full
-    rerun. An explicit ``--band-widths`` always wins.
-    """
+
+def _resolve_band_widths(
+    raw: str | None, widths_raw: str | None, scope: str = "desktop",
+) -> list[int] | None:
+    """Only responsive acceptance adds implicit DOM-only desktop bands."""
     if raw is None:
-        # An explicit --widths equal to the canonical set is still the full
-        # sweep, so it keeps the default bands and stays acceptance-eligible.
-        if widths_raw and set(_parse_widths(widths_raw) or []) != set(DEFAULT_WIDTHS):
+        if scope != "responsive":
+            return None
+        if widths_raw and set(_parse_widths(widths_raw) or []) != set(RESPONSIVE_WIDTHS):
             return None
         return list(DEFAULT_BAND_WIDTHS)
     if raw in ("", "none"):
@@ -3452,13 +3965,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("component")
     parser.add_argument("session")
     parser.add_argument("--ref-root", default="tmp/ref")
-    parser.add_argument("--widths", default=None)
+    parser.add_argument("--entry-selector", help="CSS selector of a safe, non-submitting entry button on both pages")
+    parser.add_argument("--scope", choices=("desktop", "responsive", "custom"), default="desktop",
+                        help="completion scope (default: desktop at 1440px); responsive requires all six widths")
+    parser.add_argument("--required-widths", default=None,
+                        help="comma-separated fully rendered acceptance widths for --scope custom")
+    parser.add_argument("--widths", default=None, help="iteration widths; cannot narrow the declared completion scope")
     parser.add_argument(
         "--band-widths",
         default=None,
         help=(
             "extra desktop-band widths checked for heights and the DOM layer only; "
-            "defaults to 1024,1280,1600 for a full sweep and none when --widths targets an iteration"
+            "defaults to 1024,1280,1600 for --scope responsive and none for desktop or targeted iterations"
         ),
     )
     parser.add_argument("--slice-threshold", type=float, default=DEFAULT_SLICE_THRESHOLD)
@@ -3516,12 +4034,25 @@ def _contains_large_html_string(value: Any, *, html_key: bool = False) -> bool:
     return False
 
 
+def _substantial_html_body(path: Path) -> bool:
+    """Ignore scripts, styles and comments in otherwise empty application shells."""
+    if not path.is_file() or path.stat().st_size < CAPTURED_MARKUP_MIN_BYTES:
+        return False
+    html = path.read_text(encoding="utf-8", errors="replace")
+    cleaned = re.sub(
+        r"<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>",
+        "", html, flags=re.IGNORECASE | re.DOTALL,
+    )
+    body = re.search(r"<body\b[^>]*>(.*?)</body\s*>", cleaned, re.IGNORECASE | re.DOTALL)
+    return bool(body and len(_HTML_TAG_RE.findall(body.group(1))) >= 20)
+
+
 def detect_dom_strategy(impl_root: Path | None) -> dict[str, Any]:
     """Label how the clone renders its DOM.
 
-    `captured-markup`: a substantial HTML file or JSON string injected by
-    source code. `components`: no string injection found. `unknown`: no source
-    root or an injection whose payload cannot be classified statically.
+    `captured-markup`: substantial entry markup or HTML injected by source
+    code. `components`: no such evidence found. `unknown`: missing source,
+    an ambiguous injection, or substantial markup only in build output.
     """
     if impl_root is None or not impl_root.is_dir():
         return {"strategy": "unknown"}
@@ -3535,17 +4066,7 @@ def detect_dom_strategy(impl_root: Path | None) -> dict[str, Any]:
     # most of the file's bytes. Count actual body tags after removing those
     # blocks so a large but otherwise empty app shell stays "components".
     root_index = impl_root / "index.html"
-    root_markup: list[Path] = []
-    if root_index.is_file() and root_index.stat().st_size >= CAPTURED_MARKUP_MIN_BYTES:
-        index_html = root_index.read_text(encoding="utf-8", errors="replace")
-        body = re.search(r"<body\b[^>]*>(.*?)</body\s*>", index_html, re.IGNORECASE | re.DOTALL)
-        if body:
-            visible_body = re.sub(
-                r"<(?:script|style)\b[^>]*>.*?</(?:script|style)\s*>",
-                "", body.group(1), flags=re.IGNORECASE | re.DOTALL,
-            )
-            if len(_HTML_TAG_RE.findall(visible_body)) >= 20:
-                root_markup.append(root_index)
+    root_markup = [root_index] if _substantial_html_body(root_index) else []
     injectors: list[str] = []
     for path in src.rglob("*"):
         if path.suffix not in _SOURCE_SUFFIXES or "node_modules" in path.parts or not path.is_file():
@@ -3554,10 +4075,14 @@ def detect_dom_strategy(impl_root: Path | None) -> dict[str, Any]:
         if _unclassified_injection(text):
             injectors.append(str(path.relative_to(impl_root)))
     if not injectors and not root_markup:
+        # A bundler can prerender components or attach behavior to a capture.
+        # The output alone cannot distinguish those cases.
+        if _substantial_html_body(impl_root / "dist" / "index.html"):
+            return {"strategy": "unknown", "builtMarkup": ["dist/index.html"]}
         return {"strategy": "components"}
     large_html = [
         path for root in markup_roots for path in root.rglob("*.html")
-        if "node_modules" not in path.parts and path.stat().st_size >= CAPTURED_MARKUP_MIN_BYTES
+        if "node_modules" not in path.parts and path not in root_markup and path.stat().st_size >= CAPTURED_MARKUP_MIN_BYTES
     ]
     large_json: list[Path] = []
     for root in markup_roots:
@@ -3584,13 +4109,14 @@ def detect_dom_strategy(impl_root: Path | None) -> dict[str, Any]:
     return {"strategy": "unknown", "injectedBy": injectors}
 
 
-LIVE_GPU_TYPES = frozenset({"WEBGL1", "WEBGL2", "WEBGPU"})
+LIVE_GPU_TYPES = gpu_track.LIVE_CONTEXTS
 GPU_OVERLAP_MIN = 0.3
 
 
 def impl_gpu_surfaces(
     session: str, impl_url: str, init_wrapper: Path, settle_ms: int | None,
     *, scroll_y: float = 0.0, target_rect: dict[str, Any] | None = None,
+    viewport_width: int = REFERENCE_BBOX_WIDTH,
 ) -> list[dict[str, Any]] | None:
     """Surface map of the clone at the reference capture offset.
 
@@ -3602,9 +4128,11 @@ def impl_gpu_surfaces(
         _run_agent_browser(
             ["agent-browser", "--session", session, "--init-script", str(init_wrapper), "open", impl_url]
         )
-        _set_viewport(session, REFERENCE_BBOX_WIDTH, DEFAULT_VIEWPORT_HEIGHT)
+        _set_viewport(session, viewport_width, DEFAULT_VIEWPORT_HEIGHT)
         _reload(session)
-        time.sleep(min(settle_ms or 2_000, 15_000) / 1000.0)
+        with tempfile.TemporaryDirectory(prefix="ui-clone-gpu-ready-") as settle_dir:
+            if wait_intro_settle(session, Path(settle_dir), settle_ms) is False:
+                return None
         _scroll_to(session, scroll_y)
         time.sleep(0.3)
         deadline = time.monotonic() + GPU_LIVENESS_CONTEXT_WAIT_S
@@ -3612,6 +4140,9 @@ def impl_gpu_surfaces(
             data = _unwrap_eval_json(_eval_text(session, "(() => JSON.stringify(surfaceMap()))()"))
             surfaces = data.get("surfaces") if isinstance(data, dict) else None
             rows = [row for row in surfaces if isinstance(row, dict)] if isinstance(surfaces, list) else []
+            if isinstance(data, dict) and isinstance(data.get("captureState"), dict):
+                for row in rows:
+                    row["captureState"] = data["captureState"]
             if target_rect is None or gpu_liveness(
                 {"contextType": "WEBGL2"}, rows, live_reference_rect=target_rect,
             )[0] or time.monotonic() >= deadline:
@@ -3631,10 +4162,11 @@ def _overlap_fraction(a: tuple[float, float, float, float], b: tuple[float, floa
     return (ix * iy) / smaller if smaller > 0 else 0.0
 
 
-def gpu_liveness(
+def _gpu_liveness_match(
     ref_surface: dict[str, Any], impl_surfaces: list[dict[str, Any]],
     *, live_reference_rect: dict[str, Any] | None = None,
-) -> tuple[bool, str]:
+    validated_reference_aliases: list[str] | None = None,
+) -> tuple[bool, str, dict[str, Any] | None]:
     """Does the clone run a live WebGL/WebGPU context where the reference does?
 
     A static image, CSS gradient, or dead captured canvas can pass frame
@@ -3642,7 +4174,7 @@ def gpu_liveness(
     sphere), so a live-context surface needs a live context in the clone.
     """
     if ref_surface.get("contextType") not in LIVE_GPU_TYPES:
-        return True, "reference surface is not a WebGL/WebGPU context"
+        return True, "reference surface is not a WebGL/WebGPU context", None
     bbox = live_reference_rect if live_reference_rect is not None else (
         ref_surface["bbox"] if isinstance(ref_surface.get("bbox"), dict) else {}
     )
@@ -3651,8 +4183,32 @@ def gpu_liveness(
     )
     selector = ref_surface.get("selector")
     identified = [row for row in impl_surfaces if selector and row.get("selector") == selector]
+    if len(identified) > 1:
+        return False, "ambiguous implementation surface identity: multiple canvases have the reference selector", None
+    # Structural paths locate within one document, not across independently
+    # authored DOM trees. Stored recon aliases are never considered validated.
+    structural = isinstance(selector, str) and (selector == "canvas" or ">" in selector or ":nth-" in selector)
+    if structural or validated_reference_aliases is not None:
+        identified = []
+    if validated_reference_aliases:
+        aliases = set(validated_reference_aliases)
+        for row in impl_surfaces:
+            observations = row.get("semanticAliasMatches")
+            observations = observations if isinstance(observations, list) else []
+            matching = [entry for entry in observations if isinstance(entry, dict) and entry.get("selector") in aliases]
+            if any(entry.get("count") != 1 for entry in matching):
+                return False, "ambiguous implementation semantic alias: selector has multiple matches", None
+            row_aliases = row.get("semanticAliases")
+            row_aliases = row_aliases if isinstance(row_aliases, list) else []
+            if matching or any(isinstance(alias, str) and alias in aliases for alias in row_aliases):
+                identified.append(row)
+        if len(identified) > 1:
+            return False, "ambiguous implementation semantic aliases: conflicting aliases identify different canvases", None
+        if not identified:
+            return False, "validated reference semantic aliases do not identify an implementation canvas", None
     candidates = identified or impl_surfaces
     seen: list[str] = []
+    overlapping: list[dict[str, Any]] = []
     live_elsewhere: list[tuple[float, float, str]] = []
     for surface in candidates:
         rect = surface["rect"] if isinstance(surface.get("rect"), dict) else {}
@@ -3671,20 +4227,67 @@ def gpu_liveness(
                 live_elsewhere.append((impl_rect[0] - ref_rect[0], impl_rect[1] - ref_rect[1], kind))
             continue
         seen.append(kind)
-        if kind in LIVE_GPU_TYPES:
-            return True, f"clone renders {kind} over this region"
+        overlapping.append(surface)
+    # A region shared by several canvases cannot identify which renderer owns
+    # the reference effect. Do not choose whichever candidate happens to be live.
+    if len(seen) > 1:
+        return False, "ambiguous implementation surface geometry: multiple canvases overlap the reference region", None
+    if len(seen) == 1 and seen[0] in LIVE_GPU_TYPES:
+        return True, f"clone renders {seen[0]} over this region", overlapping[0]
     if live_elsewhere and not seen:
         dx, dy, kind = min(live_elsewhere, key=lambda row: abs(row[0]) + abs(row[1]))
         return False, (
             f"clone has a live {kind} canvas, but none overlaps the reference region at the matched scroll "
             f"position (nearest viewport origin offset x={dx:+.0f}px, y={dy:+.0f}px); check layout and pin state"
-        )
+        ), None
     found = ", ".join(sorted(set(seen))) or "no canvas"
     return False, (
         f"clone has {found} over this region but no live WebGL/WebGPU context: a static image, CSS "
         "gradient, or dead captured canvas stands in for the reference shader; rebuild it on the GPU "
         "track or report it as an approximation"
+    ), None
+
+
+def gpu_liveness(
+    ref_surface: dict[str, Any], impl_surfaces: list[dict[str, Any]],
+    *, live_reference_rect: dict[str, Any] | None = None,
+    validated_reference_aliases: list[str] | None = None,
+) -> tuple[bool, str]:
+    live, reason, _ = _gpu_liveness_match(
+        ref_surface, impl_surfaces, live_reference_rect=live_reference_rect,
+        validated_reference_aliases=validated_reference_aliases,
     )
+    return live, reason
+
+
+def _record_gpu_assignment(
+    result: dict[str, Any], candidate: dict[str, Any], *, viewport_width: int,
+    capture_scroll_y: float, assignments: dict[tuple[Any, ...], dict[str, Any]],
+) -> None:
+    """Reject many-to-one correspondence at the same physical capture state."""
+    locator = candidate.get("selector")
+    result["matchedImplementation"] = {
+        "id": candidate.get("id"), "selector": locator, "contextType": candidate.get("surface"),
+        "rect": candidate.get("rect"), "viewportWidth": viewport_width, "captureScrollY": capture_scroll_y,
+    }
+    if not isinstance(locator, str) or not locator:
+        result.update(verdict="incomplete", implLive=None, reason="matched implementation canvas lacks a unique locator")
+        return
+    state = candidate.get("captureState")
+    state = state if isinstance(state, dict) else {}
+    physical = [state.get(name) for name in ("width", "height", "scrollX", "scrollY")]
+    if not all(isinstance(value, int | float) and math.isfinite(float(value)) for value in physical):
+        result.update(verdict="incomplete", implLive=None, reason="implementation capture state unavailable for GPU correspondence")
+        return
+    result["matchedImplementation"]["captureState"] = state
+    key = (viewport_width, capture_scroll_y, *physical, locator)
+    prior = assignments.get(key)
+    if prior is not None and prior is not result:
+        for row in (prior, result):
+            row.update(verdict="incomplete", implLive=None,
+                       reason="ambiguous GPU correspondence: distinct reference surfaces map to one implementation canvas at the same capture state")
+    else:
+        assignments[key] = result
 
 
 def run_qa(
@@ -3700,8 +4303,16 @@ def run_qa(
     impl_root: Path | None = None,
     band_widths: list[int] | None = None,
     jobs: int = 2,
+    scope: str = "desktop",
+    required_widths: list[int] | None = None,
+    diagnostic_only: bool = False,
+    entry_selector: str | None = None,
 ) -> int:
     validate_component(component)
+    if entry_selector is not None and (not entry_selector.strip() or entry_selector.startswith("-")
+                                       or len(entry_selector) > 512):
+        raise ValueError("expected an explicit entry button CSS selector")
+    required_rendered, required_bands = acceptance_widths(scope, required_widths)
     NAVIGATION_EVENTS.clear()
     GPU_TOGGLE_LOSSES.clear()
     _GPU_TOGGLE_SELECTORS.clear()
@@ -3713,11 +4324,13 @@ def run_qa(
     artifact_root = out_root / "qa-attempts" / attempt_id
     artifact_root.mkdir(parents=True)
     recon = load_recon(out_root)
-    widths = resolve_widths(recon, widths_override)
+    widths = resolve_widths(recon, widths_override or required_rendered)
+    if any(width <= 0 for width in widths + list(band_widths or [])):
+        raise ValueError("QA widths must be positive")
     sweep_widths = set(widths) | set(band_widths or [])
-    # Eligibility is judged on the effective width set, not on how it was
-    # requested; a genuinely reduced set stays iteration-only.
-    acceptance_eligible = (set(DEFAULT_WIDTHS) | set(DEFAULT_BAND_WIDTHS)).issubset(sweep_widths)
+    acceptance_eligible = (
+        not diagnostic_only and set(required_rendered).issubset(widths) and set(required_bands).issubset(sweep_widths)
+    )
     stem = "fast-qa" if acceptance_eligible else "fast-qa-iteration"
     # Invalidate the previous report for this stem so a crashed run can never
     # leave a stale PASS behind.
@@ -3784,18 +4397,26 @@ def run_qa(
         report["domStrategy"] = detect_dom_strategy(impl_root)
         report["scope"] = {
             "mode": "final" if acceptance_eligible else "iteration",
+            "acceptanceScope": scope,
+            "requiredWidths": required_rendered + required_bands,
+            "requiredRenderedWidths": required_rendered,
+            "requiredBandWidths": required_bands,
+            "primaryWidth": required_rendered[0],
             "acceptanceEligible": acceptance_eligible,
+            **({"diagnosticOnly": True} if diagnostic_only else {}),
             "wholeCloneCertified": False,
             "requiresSeparateChecks": ["full-motion", "interaction", "routes"],
             "requestedWidths": widths,
             "executedWidths": [int(width) for width in width_reports],
             "bandWidths": list(band_widths or []),
             "artifactRoot": str(artifact_root),
+            **({"entrySelector": entry_selector} if entry_selector is not None else {}),
         }
         refresh_completion(report, out_root, impl_root, graded_by)
         apply_completion_scope(report)
         if crash_error:
             report["scope"]["error"] = crash_error[0]
+        report["fidelity"] = fidelity.summarize(report)
         report_json = json.dumps(report, indent=2) + "\n"
         report_md = build_markdown(report)
         for report_root in (artifact_root, out_root):
@@ -3821,6 +4442,7 @@ def run_qa(
             artifact_root,
             impl_root=impl_root,
             intro_settle_ms=intro_settle_ms,
+            required_widths=required_rendered,
         )
         status = "PASS" if health["pass"] else "FAIL"
         print(f"health {status}: " + ", ".join(f"{c['name']}={'ok' if c['pass'] else 'FAIL'}" for c in health["checks"]))
@@ -3855,6 +4477,8 @@ def run_qa(
                     band=band,
                     source_root=out_root,
                     stochastic_source=source_evidence,
+                    primary_width=required_rendered[0],
+                    entry_selector=entry_selector,
                 )
                 width_report["band"] = band
                 return width, width_report
@@ -3869,6 +4493,13 @@ def run_qa(
             with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as executor:
                 completed = list(executor.map(run_one, sweep))
         width_reports.update({str(width): report for width, report in completed})
+        if entry_selector is not None and not any(
+            check.get("name") == "entry-button" and check.get("activated") is True
+            for report in width_reports.values() for check in report.get("checks", [])
+        ):
+            health["checks"].append({"name": "entry-button", "pass": False, "unmeasurable": True,
+                                     "detail": "declared entry button was never activated on both pages"})
+            health["pass"] = False
         for width, _band in sweep:
             width_report = width_reports[str(width)]
             status = (
@@ -3909,37 +4540,57 @@ def run_qa(
                         intro_settle_ms=intro_settle_ms,
                         align_variants=has_reference_variants(recon),
                         surface_index=surface_index,
+                        reference_width=required_rendered[0],
                     )
                 )
             ref_surfaces = [row for row in recon["gpuSurfaces"] if isinstance(row, dict)]
+            assignments: dict[tuple[Any, ...], dict[str, Any]] = {}
             for surface_index, (surface, result) in enumerate(zip(ref_surfaces, gpu_results, strict=True)):
+                context = surface.get("contextType")
+                required = isinstance(context, str) and context in LIVE_GPU_TYPES
+                raster = isinstance(context, str) and context in gpu_track.RASTER_CONTEXTS
+                result["implLiveRequired"] = True if required else False if raster else None
+                result["implLive"] = None
                 if result.get("verdict") == "incomplete":
-                    result["implLive"] = None
                     continue
                 live_rect = result.get("liveReferenceRect")
                 capture_scroll_y = result.get("captureScrollY")
                 if not isinstance(live_rect, dict) or not isinstance(capture_scroll_y, int | float):
-                    result["implLive"] = None
                     if result.get("verdict") != "fail":
                         result["verdict"] = "incomplete"
                         result["reason"] = "reference GPU capture position was not measured"
+                    continue
+                # A 2D/video frame comparison cannot establish a live GL context.
+                # Keep its measured verdict without opening a redundant browser.
+                if not required:
+                    if not raster and result.get("verdict") == "pass":
+                        result.update(verdict="incomplete", reason="reference GPU context type unknown")
                     continue
                 if wrapper.is_file():
                     impl_surfaces = impl_gpu_surfaces(
                         f"{session}-impl-gpu-{surface_index}", impl_url, wrapper, intro_settle_ms,
                         scroll_y=float(capture_scroll_y), target_rect=live_rect,
+                        viewport_width=required_rendered[0],
                     )
                     if impl_surfaces is None:
                         liveness_problem = "clone GPU liveness probe failed or returned unusable data"
                 else:
                     impl_surfaces = None
                 if impl_surfaces is not None:
-                    live, why = gpu_liveness(surface, impl_surfaces, live_reference_rect=live_rect)
+                    live, why, candidate = _gpu_liveness_match(
+                        surface, impl_surfaces, live_reference_rect=live_rect,
+                        validated_reference_aliases=result.get("validatedReferenceAliases"),
+                    )
                     result["implLive"] = live
                     if not live:
                         result["verdict"] = "fail"
                         result["reason"] = why
-                elif surface.get("contextType") in LIVE_GPU_TYPES:
+                    elif candidate is not None:
+                        _record_gpu_assignment(
+                            result, candidate, viewport_width=required_rendered[0],
+                            capture_scroll_y=float(capture_scroll_y), assignments=assignments,
+                        )
+                else:
                     result["implLive"] = False
                     result["verdict"] = "fail"
                     result["reason"] = liveness_problem or "clone GPU liveness was not measured"
@@ -3965,7 +4616,11 @@ def run_qa(
             "not a pass" + ("" if report["scope"]["acceptanceEligible"] else ", not acceptance-eligible"),
             file=sys.stderr,
         )
-    print(f"qa: completion {report['completion']['tier']}", file=sys.stderr)
+    if diagnostic_only:
+        print("qa: URL-only diagnostic. Completion requires --impl-root and separate checks.", file=sys.stderr)
+    else:
+        print(f"qa: completion {report['completion']['tier']}", file=sys.stderr)
+        print(motion_inventory.disclosure(report), file=sys.stderr)
 
     if report["stochastic"]["widths"]:
         print(
@@ -4005,8 +4660,11 @@ def main(argv: list[str] | None = None) -> int:
             slice_threshold=parsed.slice_threshold,
             ssim_threshold=parsed.ssim_threshold,
             impl_root=Path(parsed.impl_root) if parsed.impl_root else None,
-            band_widths=_resolve_band_widths(parsed.band_widths, parsed.widths),
+            band_widths=_resolve_band_widths(parsed.band_widths, parsed.widths, parsed.scope),
+            scope=parsed.scope,
+            required_widths=_parse_widths(parsed.required_widths),
             jobs=parsed.jobs,
+            entry_selector=parsed.entry_selector,
         )
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"qa: environment error: {exc}", file=sys.stderr)

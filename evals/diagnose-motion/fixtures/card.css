@@ -1,0 +1,7 @@
+body{margin:0;padding:80px;background:#f5f1ee;color:#242926;font:18px system-ui}
+main{width:320px;background:white;padding:32px;border:1px solid #adbbb1}
+button{font:inherit;border:1px solid currentColor;border-radius:22px;padding:8px 16px;background:white;color:#215c46}
+#details{opacity:0;transform:translateY(40px);transition:opacity 400ms linear,transform 400ms linear}
+main:has(input:checked) #details{opacity:1;transform:translateY(0);transition-delay:var(--wait)}
+input{position:absolute;opacity:0}label{cursor:pointer;text-decoration:underline}
+input:focus-visible+label{outline:2px solid #215c46}

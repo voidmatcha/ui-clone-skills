@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # layout-health-check.sh — Structural layout comparison before pixel comparison
 # Catches: empty sections, collapsed text, zero-dimension elements, height ratios,
-# desktop horizontal overflow
+# desktop horizontal overflow. Responsive display differences are advisory.
 #
 # Usage: bash layout-health-check.sh <session> <orig-url> <impl-url> [outdir]
-# Exit: 0 = healthy, 1 = issues found
+# Exit: 0 = no critical issues, 1 = issues found, 2 = unavailable capture
 
 set -uo pipefail
 
@@ -36,6 +36,30 @@ EXTRACT_JS='(() => {
   const scrollWidth = Math.max(document.documentElement.scrollWidth, body ? body.scrollWidth : 0);
   const overflowPx = Math.max(0, scrollWidth - viewportWidth);
 
+  // Count declarations on the element itself. A zero box alone can be
+  // caused by a hidden ancestor, a transform or a loading state.
+  const groups = new Map();
+  let displayGroupsClipped = false;
+  const shown = /^(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|table|contents)$/;
+  for (const el of document.querySelectorAll("[class*=hidden]")) {
+    const classes = [...new Set(el.classList)].sort();
+    const tokens = classes.map(c => c.split(":").pop().replace(/^!|!$/g, ""));
+    if (!tokens.includes("hidden") || !tokens.some(t => shown.test(t)) ||
+        !classes.some((c, i) => c.includes(":") && (tokens[i] === "hidden" || shown.test(tokens[i])))) continue;
+    const tag = el.tagName;
+    const key = JSON.stringify([tag, classes]);
+    if (!groups.has(key)) {
+      if (groups.size >= 256 || key.length > 2048) {
+        displayGroupsClipped = true;
+        continue;
+      }
+      groups.set(key, { tag, classes, count: 0, none: 0 });
+    }
+    const group = groups.get(key);
+    group.count++;
+    if (getComputedStyle(el).display === "none") group.none++;
+  }
+
   const labelFor = (el) => {
     const tag = el.tagName ? el.tagName.toLowerCase() : "element";
     const id = el.id ? "#" + el.id : "";
@@ -43,10 +67,40 @@ EXTRACT_JS='(() => {
     const classes = rawClass.trim().split(/\s+/).filter(Boolean).slice(0, 3).map(c => "." + c).join("");
     return (tag + id + classes).slice(0, 100);
   };
+  // Removing an element with no box can make the next flex item match
+  // :first-child. Record the position, never the removed source or text.
+  const starts = new Map();
+  let flexStartsClipped = false;
+  const identity = el => [el.tagName, el.id || "", [...new Set(el.classList)].sort()];
+  const recordStart = parent => {
+    let child = parent.firstElementChild;
+    let hiddenBefore = 0;
+    while (child && ["SCRIPT", "LINK", "STYLE", "TEMPLATE"].includes(child.tagName) &&
+           !child.getClientRects().length) {
+      if (getComputedStyle(child).display !== "none" || hiddenBefore === null || hiddenBefore >= 32) hiddenBefore = null;
+      else hiddenBefore++;
+      child = child.nextElementSibling;
+    }
+    if (!child) return;
+    const key = JSON.stringify([identity(parent), identity(child)]);
+    if (starts.has(key)) {
+      starts.get(key).count++;
+      return;
+    }
+    if (starts.size >= 512 || key.length > 1024) {
+      flexStartsClipped = true;
+      return;
+    }
+    starts.set(key, {
+      key, count: 1, first: child === parent.firstElementChild, hiddenBefore,
+      flex: getComputedStyle(child).flex, height: Math.round(child.getBoundingClientRect().height),
+    });
+  };
   const overflowOffenders = [...document.body.querySelectorAll("*")]
     .map(el => {
       const rect = el.getBoundingClientRect();
       const cs = getComputedStyle(el);
+      if (cs.display === "flex" || cs.display === "inline-flex") recordStart(el);
       return {
         selector: labelFor(el),
         right: Math.round(rect.right),
@@ -110,6 +164,10 @@ EXTRACT_JS='(() => {
     scrollWidth,
     overflowPx,
     overflowOffenders,
+    displayGroups: [...groups.values()],
+    displayGroupsClipped,
+    flexStarts: [...starts.values()],
+    flexStartsClipped,
     sectionCount: sections.length,
     sections: sectionData
   });
@@ -120,35 +178,75 @@ echo "Original: $ORIG_URL"
 echo "Implementation: $IMPL_URL"
 echo ""
 
-# Extract from original
+# agent-browser may return a JSON object or a JSON-encoded string.
+# Decode the wrapper without rewriting escaped CSS tokens.
+capture_layout() {
+  local session="$1" url="$2" dest="$3" data
+  agent-browser --session "$session" close 2>/dev/null || true
+  agent-browser --session "$session" open "$url" || return 2
+  agent-browser --session "$session" set viewport "$VIEW_W" "$VIEW_H" || return 2
+  agent-browser --session "$session" wait 5000 || return 2
+  data=$(agent-browser --session "$session" eval "$EXTRACT_JS" | node -e '
+    try {
+      let value = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+      if (typeof value === "string") value = JSON.parse(value);
+      if (!Array.isArray(value.sections) || !Array.isArray(value.displayGroups) || !Array.isArray(value.flexStarts) ||
+          !Number.isFinite(value.totalHeight)) throw Error();
+      console.log(JSON.stringify(value));
+    } catch {
+      console.error("Invalid layout capture");
+      process.exit(2);
+    }
+  ') || return 2
+  printf '%s\n' "$data" > "$dest" || return 2
+}
+
 echo "▸ Analyzing original..."
-agent-browser --session "${SESSION}-ref" close 2>/dev/null
-agent-browser --session "${SESSION}-ref" open "$ORIG_URL" 2>/dev/null
-agent-browser --session "${SESSION}-ref" set viewport $VIEW_W $VIEW_H 2>/dev/null
-agent-browser --session "${SESSION}-ref" wait 5000 2>/dev/null
-ORIG_RAW=$(agent-browser --session "${SESSION}-ref" eval "$EXTRACT_JS" 2>/dev/null)
-# agent-browser wraps output in quotes and escapes inner quotes — unwrap
-ORIG_DATA=$(echo "$ORIG_RAW" | sed 's/^"//;s/"$//' | sed 's/\\"/"/g' | sed 's/\\n/\n/g' | sed 's/\\\\/\\/g')
-
-# Extract from implementation
+capture_layout "${SESSION}-ref" "$ORIG_URL" "$OUTDIR/orig-layout.json" || exit 2
 echo "▸ Analyzing implementation..."
-agent-browser --session "${SESSION}-impl" close 2>/dev/null
-agent-browser --session "${SESSION}-impl" open "$IMPL_URL" 2>/dev/null
-agent-browser --session "${SESSION}-impl" set viewport $VIEW_W $VIEW_H 2>/dev/null
-agent-browser --session "${SESSION}-impl" wait 5000 2>/dev/null
-IMPL_RAW=$(agent-browser --session "${SESSION}-impl" eval "$EXTRACT_JS" 2>/dev/null)
-IMPL_DATA=$(echo "$IMPL_RAW" | sed 's/^"//;s/"$//' | sed 's/\\"/"/g' | sed 's/\\n/\n/g' | sed 's/\\\\/\\/g')
+capture_layout "${SESSION}-impl" "$IMPL_URL" "$OUTDIR/impl-layout.json" || exit 2
 
-# Save raw data
-echo "$ORIG_DATA" > "$OUTDIR/orig-layout.json"
-echo "$IMPL_DATA" > "$OUTDIR/impl-layout.json"
-
-# Parse and compare using node
-node -e "
-const orig = JSON.parse(process.argv[1]);
-const impl = JSON.parse(process.argv[2]);
+node - "$OUTDIR" <<'COMPARE'
+const fs = require('node:fs');
+const path = require('node:path');
+const read = file => JSON.parse(fs.readFileSync(path.join(process.argv[2], file), 'utf8'));
+const orig = read('orig-layout.json');
+const impl = read('impl-layout.json');
 
 let issues = 0;
+
+// The same responsive classes may recur on multiple siblings. Compare
+// counts rather than assuming their DOM order identifies the same element.
+if (orig.viewportWidth !== impl.viewportWidth || orig.viewportHeight !== impl.viewportHeight) {
+  console.log('Display comparison unavailable at different viewport sizes.');
+} else {
+  const identity = g => JSON.stringify([g.tag, g.classes]);
+  const before = new Map(orig.displayGroups.map(g => [identity(g), g]));
+  let differences = 0;
+  for (const g of impl.displayGroups) {
+    const ref = before.get(identity(g));
+    if (!ref || ref.count !== g.count || ref.none === g.none) continue;
+    if (++differences <= 8) {
+      const label = JSON.stringify(g.classes.join(' ')).slice(0, 160);
+      console.log('RESPONSIVE DISPLAY ' + g.tag + ' ' + label + ' display:none ' +
+        ref.none + '/' + ref.count + ' → ' + g.none + '/' + g.count);
+    }
+  }
+  if (differences) console.log(differences + ' differing display groups. Check the active breakpoint, state and utility stylesheet order.');
+  if (orig.displayGroupsClipped || impl.displayGroupsClipped) console.log('Display group sample truncated.');
+  const starts = new Map(orig.flexStarts.map(s => [s.key, s]));
+  let shifts = 0;
+  for (const item of impl.flexStarts) {
+    const ref = starts.get(item.key);
+    if (!ref || ref.count !== 1 || item.count !== 1 || ref.first || !item.first) continue;
+    if (ref.height === item.height && ref.flex === item.flex) continue;
+    if (++shifts <= 8) {
+      console.log('FIRST-CHILD SHIFT ' + item.key.slice(0, 160) + ' ' + ref.height + 'px → ' + item.height +
+        'px, flex ' + ref.flex + ' → ' + item.flex + '. Inspect :first-child after removing nonvisual siblings.');
+    }
+  }
+  if (orig.flexStartsClipped || impl.flexStartsClipped) console.log('Flex start sample truncated.');
+}
 
 // 1. Total page height ratio
 const ratio = impl.totalHeight / orig.totalHeight;
@@ -267,4 +365,4 @@ if (issues > 0) {
 } else {
   console.log('✅ Layout check passed');
 }
-" "$ORIG_DATA" "$IMPL_DATA"
+COMPARE

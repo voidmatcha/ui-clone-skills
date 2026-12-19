@@ -61,9 +61,38 @@ trap cleanup EXIT INT TERM
 agent-browser --session "$SESSION" open "$URL" >/dev/null
 agent-browser --session "$SESSION" set viewport 1440 900 >/dev/null
 agent-browser --session "$SESSION" reload >/dev/null
-agent-browser --session "$SESSION" eval '(() => { window.scrollTo(0, document.documentElement.scrollHeight); return document.documentElement.scrollHeight; })()' >/dev/null
-sleep "${UI_CLONE_COMPONENT_SETTLE_SECONDS:-2}"
-agent-browser --session "$SESSION" eval '(() => { window.scrollTo(0, 0); return 0; })()' >/dev/null
+PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BIN" - "$SESSION" "$REF_DIR" <<'PY'
+import math
+import os
+import sys
+import time
+from pathlib import Path
+
+from ui_clone.fast import qa
+
+session, ref_dir = sys.argv[1], Path(sys.argv[2])
+settle_seconds = float(os.environ.get("UI_CLONE_COMPONENT_SETTLE_SECONDS", "2"))
+if not math.isfinite(settle_seconds) or not 0 <= settle_seconds <= 15:
+    raise SystemExit("extract-components: scroll settle seconds must be between 0 and 15")
+intro_ms = qa.resolve_intro_settle_ms(qa.load_recon(ref_dir))
+if not qa.wait_intro_settle(session, ref_dir / "_component-settle", intro_ms):
+    raise SystemExit("extract-components: intro did not settle; refusing to capture transient DOM")
+
+# These helpers share scroll_driver's native, element, Lenis and Locomotive
+# selection. Native window.scrollTo alone cannot settle virtual scrollers.
+height = qa._doc_height(session)
+if not math.isfinite(height) or height <= 0:
+    raise SystemExit("extract-components: could not measure the active scroll driver")
+for offset in (max(0, height - qa.DEFAULT_VIEWPORT_HEIGHT), 0):
+    qa._scroll_to(session, offset)
+    time.sleep(settle_seconds)
+    position = qa._unwrap_eval_json(qa._eval_text(session, qa.scroll_driver.position_script()))
+    if (
+        isinstance(position, bool) or not isinstance(position, (int, float))
+        or not math.isfinite(position) or abs(position - offset) > 2
+    ):
+        raise SystemExit(f"extract-components: scroll driver did not reach {offset}; refusing transient DOM")
+PY
 
 # Capture authored stylesheets before scaffold generation. The transpiler uses
 # ref/css as proof that responsive and stateful properties are owned by the

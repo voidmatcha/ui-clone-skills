@@ -1,0 +1,4 @@
+{
+  "description": "Decode a responsive event disclosure with delayed opening, distinct property timings and asymmetric return from a running local URL.",
+  "include": ["./fixtures"]
+}

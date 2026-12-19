@@ -405,7 +405,7 @@ json.dump(d, open(sys.argv[2], 'w'), indent=2, ensure_ascii=False)
 fi
 rm -f "$TMP_OUT"
 
-SECTION_COUNT=$(python3 -c "import sys; 
+SECTION_COUNT=$(python3 -c "import sys;
 import json
 d = json.load(open(sys.argv[1]))
 print(len(d.get('sections', [])))

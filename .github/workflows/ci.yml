@@ -62,7 +62,10 @@ jobs:
       - name: Install node dependencies
         run: npm ci
 
-      # Scoped to the replay-track file: it drives playwright-core directly,
+      - name: Serial Chromium motion regressions
+        run: bash scripts/ci/ci-local.sh --motion
+
+      # The remaining integration check drives playwright-core directly,
       # while every other tests/integration/ module needs `agent-browser`,
       # which this runner does not install. The recorder launches
       # `channel: "chrome"`, which ubuntu-latest already provides.

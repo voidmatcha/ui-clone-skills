@@ -374,6 +374,93 @@
   let settledEndScrollHeight = null;
   let captureSequence = 0;
 
+  // Read numeric percentages before outerHTML serialization rounds their text.
+  const inlinePercentageGeometry = () => {
+    const properties = [
+      "left", "right", "top", "bottom", "width", "height", "min-width", "max-width",
+      "min-height", "max-height", "margin-left", "margin-right", "margin-top", "margin-bottom",
+      "padding-left", "padding-right", "padding-top", "padding-bottom", "flex-basis", "gap",
+      "row-gap", "column-gap", "inset-inline-start", "inset-inline-end", "inset-block-start",
+      "inset-block-end", "inline-size", "block-size", "min-inline-size", "max-inline-size",
+      "min-block-size", "max-block-size",
+    ];
+    const supported = !!(root.attributeStyleMap && typeof root.attributeStyleMap.get === "function");
+    const result = { supported, entries: [], readErrors: 0 };
+    if (!supported) return result;
+    for (const el of [root, ...root.querySelectorAll("[style]")]) {
+      const map = el.attributeStyleMap;
+      if (!map || typeof map.get !== "function") { result.readErrors += 1; continue; }
+      const values = {};
+      for (const property of properties) {
+        try {
+          const value = map.get(property);
+          if (value && value.unit === "percent" && Number.isFinite(value.value)) {
+            values[property] = { value: value.value, unit: value.unit };
+          }
+        } catch (_) { result.readErrors += 1; }
+      }
+      if (!Object.keys(values).length) continue;
+      const nodePath = [];
+      let node = el;
+      while (node !== root && node.parentNode) {
+        nodePath.unshift(Array.prototype.indexOf.call(node.parentNode.childNodes, node));
+        node = node.parentNode;
+      }
+      if (node !== root || nodePath.includes(-1)) { result.readErrors += 1; continue; }
+      result.entries.push({
+        nodePath, tagName: el.tagName, id: el.getAttribute("id"),
+        className: el.getAttribute("class"), styleAttribute: el.getAttribute("style"),
+        properties: values,
+      });
+    }
+    return result;
+  };
+
+  // outerHTML joins adjacent Text nodes. Preserve shaping boundaries without
+  // wrapping text, modifying the live tree, or relying on merged node indexes.
+  const adjacentTextRuns = () => {
+    const result = { supported: false, truncated: false, entries: [] };
+    if (typeof document.createTreeWalker !== "function") return result;
+    result.supported = true;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let remaining = 65536;
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      if (text.previousSibling?.nodeType === 3 || text.nextSibling?.nodeType !== 3) continue;
+      const parent = text.parentElement;
+      if (!parent || parent.closest("script, style, noscript, template")) continue;
+      const parts = [];
+      let textLength = 0;
+      for (let node = text; node?.nodeType === 3; node = node.nextSibling) {
+        textLength += node.length;
+        if (parts.length >= 256 || textLength > remaining) {
+          result.truncated = true;
+          return result;
+        }
+        parts.push(node.data);
+      }
+      // Empty-only groups leave no serialized node to check against.
+      if (!textLength) { result.truncated = true; break; }
+      const parentPath = [];
+      for (let el = parent; el !== root; el = el.parentElement) {
+        parentPath.unshift(Array.prototype.indexOf.call(el.parentElement.children, el));
+      }
+      // Each gap between non-text children has at most one contiguous run.
+      let gap = 0;
+      for (let node = text.previousSibling; node; node = node.previousSibling) {
+        if (node.nodeType !== 3) gap += 1;
+      }
+      const entry = { parentPath, tagName: parent.tagName, id: parent.getAttribute("id"),
+        className: parent.getAttribute("class"), gap, parts };
+      remaining -= JSON.stringify(entry).length + 1;
+      if (remaining < 0 || result.entries.length >= 256) {
+        result.truncated = true;
+        break;
+      }
+      result.entries.push(entry);
+    }
+    return result;
+  };
+
   const snapshotAt = (pct, maxScrollable, traversalDirection = "forward") => {
     captureSequence += 1;
     return {
@@ -385,6 +472,8 @@
       observedMaxScrollable: Math.max(0, root.scrollHeight - viewportHeight),
       traversalDirection,
       captureSequence,
+      inlinePercentageGeometry: inlinePercentageGeometry(),
+      adjacentTextRuns: adjacentTextRuns(),
       outerHTML: root.outerHTML,
       visibleSections: visibleSections(),
       compositeDigest: visualDigest(),

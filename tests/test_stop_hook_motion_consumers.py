@@ -66,9 +66,13 @@ def test_generated_stamp_survives_touch_and_seconds_precision(tmp_path: Path) ->
 def test_nonapplicable_stale_hover_does_not_block(tmp_path: Path) -> None:
     ref = _result(tmp_path, 'hover-state-result.txt', '# generated: 2026-01-01T00:00:00Z\n✅ no hover targets\n')
     os.utime(ref / 'transitions/hover-state-result.txt', (1, 1))
-    coverage = mr.motion_coverage(ref, not_before=2)
-    assert coverage['families']['hover']['status'] == 'pass'
+    stamp = mr._epoch('2026-01-01T00:00:00Z')
+    assert stamp is not None
+    coverage = mr.motion_coverage(ref, not_before=stamp + 1)
+    assert 'hover' not in coverage['families']
     assert coverage['unresolved'] == []
+    assert coverage['evaluated'] == []
+    assert 'hover pass' not in coverage['text']
 
 
 def test_incomplete_hover_routes_a_rerun(tmp_path: Path) -> None:
@@ -86,12 +90,15 @@ def test_archived_hover_verdict_rows(tmp_path: Path, name: str, text: str, statu
     assert mr.motion_coverage(ref)["families"]["hover"]["status"] == status, name
 
 
-def test_completion_cli_returns_zero_on_pass(tmp_path: Path) -> None:
+def test_completion_cli_rejects_summary_only_pass(tmp_path: Path) -> None:
     from ui_clone.fast import completion
     ref = tmp_path / 'ref'
     ref.mkdir()
     (ref / 'fast-qa.json').write_text(json.dumps({'pass': True}))
-    assert completion.main(["ref", "--ref-root", str(tmp_path)]) == 0
+    assert completion.main(["ref", "--ref-root", str(tmp_path)]) == 1
+    stored = json.loads((ref / 'fast-qa.json').read_text())
+    assert stored['completion']['tier'] == 'INCOMPLETE'
+    assert stored['acceptance']['accepted'] is False
 
 
 def test_click_incomplete_discovery_overrides_setup_unmeasurable(tmp_path: Path) -> None:

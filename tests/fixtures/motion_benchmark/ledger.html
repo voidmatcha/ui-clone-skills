@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Studio Ledger</title>
+<style>
+*{box-sizing:border-box}html{scroll-behavior:auto}body{margin:0;min-height:2400px;background:#f4f0e8;color:#263631;font:16px Arial,sans-serif}
+header{height:96px;padding:30px 7vw;border-bottom:1px solid #c5cdc5;display:flex;justify-content:space-between;background:#f4f0e8}
+main{padding:72px 7vw}h1{font-size:64px;max-width:700px;margin:0 0 24px;letter-spacing:-3px}p{max-width:480px;line-height:1.6}.cards{display:flex;gap:24px;margin-top:50px}.card{height:220px;width:260px;padding:28px;background:#d7dfd1;border-radius:12px}.card:nth-child(2){background:#e8d4bb}.card:nth-child(3){background:#d2dce4}.card h2{margin:0 0 70px}.counter{font-size:36px}
+#status-note{position:fixed;top:126px;right:7vw;width:210px;height:48px;padding:15px;background:rgb(38,54,49);color:#fff;opacity:1;transform:translateX(0px);transition:transform 640ms cubic-bezier(.35,.1,.65,.9);}
+body.has-scrolled #status-note{transform:translateX(96px)}
+footer{padding:50px 7vw;margin-top:680px;border-top:1px solid #c5cdc5}
+</style>
+<header><strong>Studio Ledger</strong><span>Field notes · December 2026</span></header>
+<main><h1>Small observations, lasting decisions.</h1><p>A working archive of materials, motion and everyday interfaces. Scroll to review the collection.</p><div class="cards"><article class="card"><h2>Materials</h2><span class="counter">18</span></article><article class="card"><h2>Prototypes</h2><span class="counter">07</span></article><article class="card"><h2>Field notes</h2><span class="counter">42</span></article></div></main>
+<div id="status-note">Collection in view</div><footer>Studio Ledger / Local motion study</footer>
+<script>(()=>{const update=()=>document.body.classList.toggle('has-scrolled', window.scrollY>=140);window.addEventListener('scroll',update,{passive:true});update()})()</script></html>

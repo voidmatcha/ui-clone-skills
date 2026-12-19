@@ -49,11 +49,18 @@ analyze_timing() {
   local frames=("$dir"/*.png)
   local prev=""
   local changes=()
+  # Bash 3.2 treats an empty array as unset under nounset. awk skips blanks.
+  local small_samples=("")
+  local small_floor small_intervals
+  local previous_idx=0
   local first_idx=""
   local last_idx=""
   local threshold="${FRAME_CHANGE_AE_THRESHOLD:-}"
   local cluster_gap="${FRAME_CHANGE_CLUSTER_GAP_FRAMES:-0}"
-  local cluster_closed=0
+  local cluster_number=0
+  local cluster_count=0
+  local cluster_last=0
+  local admitted_subsequent=0
   local ignored_late=0
   local f fname frame_idx
 
@@ -80,6 +87,11 @@ analyze_timing() {
     [[ "$threshold" -gt 5000 ]] && threshold=5000
   fi
 
+  # Separately surface small moving edges in a crop. Use the existing RGB
+  # noise mask at 1/100 of the area threshold, with a four-pixel minimum.
+  # These intervals are inspection hints only. Never align to them.
+  small_floor=$(((threshold + 99) / 100))
+  if [[ "$small_floor" -lt 4 ]]; then small_floor=4; fi
   for f in "${frames[@]}"; do
     fname="${f##*/}"
     frame_idx=0
@@ -89,34 +101,89 @@ analyze_timing() {
     if [[ -n "$prev" && "$frame_idx" -ge "$search_start" ]]; then
       CHANGED_PIXELS=$(_frame_changed_pixel_count "$prev" "$f")
       CHANGED_PIXELS="${CHANGED_PIXELS:-0}"
+      if [[ "$frame_idx" -eq $((previous_idx + 1)) ]]; then
+        small_samples+=("$frame_idx $CHANGED_PIXELS")
+      fi
       if [[ "$CHANGED_PIXELS" -gt "$threshold" ]]; then
         changes+=("$fname:changed=$CHANGED_PIXELS")
         if [[ -z "$first_idx" ]]; then
           first_idx="$frame_idx"
           last_idx="$frame_idx"
+          cluster_number=1
+          cluster_count=1
         elif [[ "$cluster_gap" =~ ^[0-9]+$ ]] \
           && [[ "$cluster_gap" -gt 0 ]] \
-          && [[ "$cluster_closed" -eq 0 ]] \
-          && [[ $((frame_idx - last_idx)) -gt "$cluster_gap" ]]; then
-          cluster_closed=1
-          ignored_late=$((ignored_late + 1))
-        elif [[ "$cluster_closed" -eq 1 ]]; then
-          ignored_late=$((ignored_late + 1))
+          && [[ $((frame_idx - cluster_last)) -gt "$cluster_gap" ]]; then
+          if [[ "$cluster_number" -gt 1 && "$cluster_count" -lt 3 ]]; then
+            ignored_late=$((ignored_late + cluster_count))
+          fi
+          cluster_number=$((cluster_number + 1))
+          cluster_count=1
         else
-          last_idx="$frame_idx"
+          cluster_count=$((cluster_count + 1))
+          # A settled gap is not the end of every later stage. Keep a later
+          # cluster once it has more than the two edges of an isolated flash.
+          # This admits sustained motion, not a claim that it is a transition:
+          # an ambient sequence must not silently collapse the measured arc.
+          if [[ "$cluster_number" -eq 1 || "$cluster_count" -ge 3 ]]; then
+            last_idx="$frame_idx"
+            if [[ "$cluster_number" -gt 1 && "$cluster_count" -eq 3 ]]; then
+              admitted_subsequent=$((admitted_subsequent + 1))
+            fi
+          fi
         fi
+        cluster_last="$frame_idx"
       fi
     fi
+    previous_idx=$frame_idx
     prev="$f"
   done
 
+  if [[ "$cluster_number" -gt 1 && "$cluster_count" -lt 3 ]]; then
+    ignored_late=$((ignored_late + cluster_count))
+  fi
+
   printf '%s\n' "${first_idx:-1}" > "$dir/.first-change"
   printf '%s\n' "${last_idx:-1}" > "$dir/.last-change"
+  # Counts make the arc interpretation inspectable without promoting a late
+  # cluster to transition evidence. Existing pixel and gap thresholds stay put.
+  # Three changed samples reject an isolated flash and its return edge.
+  # Allow two repeated frames for rounded positions, but never bridge a
+  # missing frame. Keep pauses explicit to avoid merging unrelated motion.
+  small_intervals=$(printf '%s\n' "${small_samples[@]}" | awk -v floor_px="$small_floor" '
+    function flush_interval() {
+      if (points >= 3) {
+        printf "%s{\"firstChange\":%d,\"lastChange\":%d,\"changePoints\":%d}", sep, first, last, points
+        sep = ","
+      }
+      points = 0
+    }
+    NF == 2 {
+      if (points && ($1 != prev + 1 || $1 - last > 3)) flush_interval()
+      prev = $1
+      if ($2 >= floor_px) {
+        if (!points) first = $1
+        last = $1
+        points++
+      }
+    }
+    END { flush_interval() }
+  ')
+  printf '{"policy":"sustained-subsequent-clusters-v1","changePoints":%s,"admittedSubsequentClusters":%s,"ignoredIsolatedPoints":%s,"firstChange":%s,"lastChange":%s,"fineMotion":{"diagnosticOnly":true,"minChangedPixels":%s,"intervals":[%s]}}\n' \
+    "${#changes[@]}" "$admitted_subsequent" "$ignored_late" \
+    "${first_idx:-1}" "${last_idx:-1}" "$small_floor" "$small_intervals" > "$dir/.timing-clusters.json"
+
+  if [[ -z "$first_idx" && -n "$small_intervals" ]]; then
+    echo "  Small-area activity below alignment threshold. Inspect $dir/.timing-clusters.json (diagnostic only)."
+  fi
 
   echo "  $label: ${#changes[@]} change points detected (changed-pixel threshold: $threshold)"
   if [[ ${#changes[@]} -gt 0 ]]; then
     echo "    First change: ${changes[0]}"
     echo "    Last change: ${changes[${#changes[@]}-1]}"
+    if [[ "$admitted_subsequent" -gt 0 ]]; then
+      echo "    Timing clusters: admitted $admitted_subsequent subsequent sustained-motion cluster(s); transition causality unverified"
+    fi
     if [[ "$ignored_late" -gt 0 ]]; then
       echo "    Timing cluster: ignored $ignored_late late isolated change point(s) after a ${cluster_gap}-frame settled gap"
     fi

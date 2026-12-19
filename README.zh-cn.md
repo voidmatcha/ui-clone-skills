@@ -1,7 +1,7 @@
 <h1 align="center">UI Clone Skills</h1>
 
 <p align="center">
-  <strong>复刻网站的动态表现，而不只是静态外观。</strong>
+  <strong>用 React + Tailwind 重建在线网站，并比较其动效。</strong>
 </p>
 
 <p align="center">
@@ -17,170 +17,156 @@
   <a href="README.md">🇺🇸 English</a> | <a href="README.ko.md">🇰🇷 한국어</a> | <a href="README.ja.md">🇯🇵 日本語</a> | <strong>🇨🇳 简体中文</strong>
 </p>
 
-<!-- README-CANONICAL-REVISION: sha256=3f989495d4413a650ab884e07d771abc3e264864222d916b40ed0537def7c92c; bytes=exact-README.md-UTF-8; translation-quality=not-attested -->
+<!-- README-CANONICAL-REVISION: sha256=b97bec0068ec896a3892967e7721d9d731c390f6e67a587a0fae3c9ca8c1166a; bytes=exact-README.md-UTF-8; translation-quality=not-attested -->
 
-`ui-clone-skills` 将一个真实网站转化为有证据支撑的 React + Tailwind 实现。它会捕获浏览器实际渲染的页面，下载真实的 CSS 和资源，读取响应式样式与计算样式，从 JavaScript bundle 中还原动画参数，并在不同视口和交互状态下验证结果。
+**UI Clone Skills**（`ui-clone-skills`）为 Claude Code 和 Codex 提供三个 Agent Skills，用于网站复刻和视觉回归测试。从一个在线 URL 开始，捕获渲染后的页面，用 React + Tailwind 重建网站，或将现有实现与原站比较。
 
-这是面向动态网页的运动取证工具。对于那些截图转代码模型会遗漏关键细节的页面，它尤其适用：GSAP 时间线、Framer Motion 弹簧动画、Webflow IX2 交互、Lenis 平滑滚动、Lottie 播放、悬停状态、滚动显现、粘性区块以及响应式过渡。
-
-| 输入一个真实 URL | 流水线执行的工作 | 最终产物 |
-| --- | --- | --- |
-| **捕获** | 记录桌面端、平板端、移动端以及滚动、悬停、点击和过渡的证据 | 参考帧、视频、DOM 映射和区块映射 |
-| **解码** | 提取样式表、计算值、资源、字体、bundle 和运动参数 | `transition-spec.json`、运行时证据、实测布局数据 |
-| **重建** | 根据观测到的结构和数值构建，而不是凭空设计外观 | React/TSX、Tailwind、保留的 CSS、本地资源 |
-| **验证** | 通过布局、绝对误差（AE）、结构相似性（SSIM）和运动检查对比参考页面与实现 | 可复现的通过/失败证据和限定范围的修复 |
-
-## 立即试用
-
-安装插件，然后向你的编码智能体提供一个真实 URL、目标范围和输出目录：
-
-```text
-Clone the full page at https://example.com into React + Tailwind.
-Preserve its responsive layout, scroll reveals, and hover motion. Output to ./out/.
-```
-
-从 `ui-reverse-engineering` 开始。它会执行以测量为中心的侦察，将每个区块分配到 DOM 或 GPU 路径，根据所得规格进行构建，并在最后统一验证一次，同时保留仍可使用的证据。
-
-## 它有何不同
-
-截图转代码工具会根据一帧或多帧像素推测实现方式。`ui-clone-skills` 能检查这些像素背后的真实在线源代码，再测试重建页面的行为是否一致。
-
-| 常见的视觉生成器 | `ui-clone-skills` |
-| --- | --- |
-| 根据截图近似还原布局 | 下载 CSS 并测量实际渲染的 DOM |
-| 猜测缓动、时长和触发时机 | 从 CSS 和 JavaScript bundle 中提取数值 |
-| 只重建可见的桌面端画面 | 捕获桌面端、平板端、移动端和不同滚动位置 |
-| 将运动效果视为后期添加的润色 | 在实现之前生成一份共享的运动规范 |
-| 页面能够构建或看起来像就停止 | 必须提供渲染、结构、资源和运动证据 |
-
-目标不是做出一个看似合理的仿制品，而是得到一个可将可见资源、DOM 结构、响应式行为和运动效果与参考页面逐项对比的复刻实现。
-
-## 与其他开源工具相比有何不同
-
-开源网站重建工具使用的证据和最终产物各不相同。请根据你需要的结果选择：
-
-| 项目 | 最适合的用途 | 与 `ui-clone-skills` 的边界 |
-| --- | --- | --- |
-| [Screenshot to Code](https://github.com/abi/screenshot-to-code) | 将截图、模型稿、Figma 设计或屏幕录制转换为 HTML、React 或 Vue | 从视觉输入生成代码；`ui-clone-skills` 从真实 URL 开始，检查 CSS、bundle、运行时状态和交互证据 |
-| [AI Website Cloner Template](https://github.com/JCodesMore/ai-website-cloner-template) | 通过计算样式研究、交互扫描、真实资源和并行构建智能体创建 Next.js 复刻 | 在本组比较中最为接近；`ui-clone-skills` 还加入可复用的捕获、诊断与审计工作流、从 bundle 提取的运动规范，以及确定性的视觉与运动检查 |
-| [Open Lovable](https://github.com/firecrawl/open-lovable) | 使用聊天应用和 Firecrawl 将网站重建为 React 应用 | 侧重应用生成体验；`ui-clone-skills` 侧重智能体流水线中的取证产物和实测一致性 |
-| [GoClone](https://github.com/goclone-dev/goclone) | 下载 HTML、CSS、JavaScript、图片和链接，生成可浏览的静态镜像 | 为离线浏览保留网站文件；`ui-clone-skills` 生成 React + Tailwind 实现，并测试响应式与交互行为 |
-
-如果 JavaScript bundle 中隐藏的动画参数很重要，需要审计现有实现，或必须通过可复现测量而非构建成功和人工抽查来证明完成，请选择 `ui-clone-skills`。
-
-<a id="what-it-recovers"></a>
-
-## 它能还原什么
-
-- **真实视觉数值：** 字体排印、间距、颜色、边框、变换、断点、CSS 自定义属性和原始类名
-- **响应式结构：** 随视口变化的布局、流式 `vw`/`rem` 行为、粘性定位、网格位置和移动端重排
-- **运动参数：** GSAP 与 ScrollTrigger 时间线、Framer Motion 弹簧参数、anime.js 时序、Webflow IX2 交互、Lenis 与 Locomotive 滚动设置、CSS 关键帧以及 Web Animations API 状态
-- **交互状态：** 滚动显现与滚动同步动画、悬停和点击过渡、预加载器、页面过渡、轮播、标签页、菜单和定时序列
-- **媒体与场景：** 图片、字体、视频、Lottie、Rive、Spline、canvas 和 WebGL 引用，并在可用时记录播放或交互证据
-- **混淆后的输出：** 当 Tailwind、CSS Modules、CSS-in-JS 或压缩后的 bundle 隐藏作者编写的数值时，提取计算样式
-
-提取引擎会写入共享产物，尤其是 `transition-spec.json`，让实现和验证使用同一份观测契约，而不是各自独立猜测。
-
-## 会真正判定失败的验证
-
-构建成功、HTTP 200、页面标题一致或截图看起来可信，都不代表任务完成。流水线会根据页面特性，使用相应证据检查实际渲染结果：
-
-- 布局健康度以及 DOM/区块结构
-- 文本、字体、可见资源和响应式一致性
-- 绝对误差（AE）、SSIM 和区块级视觉对比
-- 滚动终点、显现触发、悬停、点击和过渡状态对比
-- 对捕获的滚动、悬停、点击和过渡状态进行成对运动对比
-- 对使用中的关键帧、滚动显现、悬停状态和实时 GPU 表面执行运行时检查
-
-常规对比使用确定性脚本，而不是让模型判断每一张截图。只有在指标和计算样式无法解释差异时，才会直接检查图像。
+[安装](#install) · [试用 CLI](#try-it) · [比较滚动动画](docs/motion.md) · [验证结果](#measured-results) · [常见问题](README_detail/faq.md)
 
 <a id="skills"></a>
 
-## 技能
-
-| 你的需求 | 使用 | 负责产出的结果 |
+| 你想完成什么任务？ | 从这里开始 | 可以得到什么 |
 | --- | --- | --- |
-| 重建真实网站或继续已有运行 | **`ui-reverse-engineering`** | 一条由证据驱动的网站到 React 流水线，贯穿捕获、提取、生成和验证 |
-| 捕获参考行为 | **`ui-capture`** | 截图，以及滚动、悬停、点击、过渡和可选的实现证据 |
-| 诊断复刻结果为何存在差异 | **`visual-debug`** | AE/SSIM、计算样式、结构和运动层面的发现，以及具体修复方案 |
+| 复刻或分析在线网站 | [`ui-reverse-engineering`](skills/ui-reverse-engineering/SKILL.md) | React 复刻页面及验证结果，或指定的 CSS、资源和动画时序 |
+| 记录首屏动画、悬停效果或滚动显现 | [`ui-capture`](skills/ui-capture/SKILL.md) | 指定状态的参考截图、视频和交互证据 |
+| 查明复刻页面在外观或运动上的差异 | [`visual-debug`](skills/visual-debug/SKILL.md) | 像素、布局、计算样式和动效的差异，以及验证修复的步骤 |
 
-默认从 `ui-reverse-engineering` 进入。仅需要新的参考证据时，直接调用 `ui-capture`。如果参考产物和实现产物都已存在，而任务是解释两者差异，则调用 `visual-debug`。
+<a id="why-it-is-different"></a>
 
-Claude Code 和 Codex 都会公开相同的三个技能。两个宿主适配器共享相同的脚本、产物和默认侦察、构建、QA 流程。
+## 为什么两个时长相同的动画看起来仍然不同？
 
-## 适用场景
+在一次[本地测试](docs/motion-pilot.md)中，两个标签都在 **500 ms 内垂直移动 80 px**。运动到一半时，参考标签移动了 **25.23 px**，候选标签移动了 **40 px**。这 **14.77 px** 的差距来自不同的缓动曲线。只比较起始帧和结束帧会漏掉这个差异。
 
-| 你的来源 | 最佳选择 |
-| --- | --- |
-| 包含真实 CSS、资源、响应式行为和运动效果的**真实 URL** | **`ui-clone-skills`** |
-| **Figma 文件** | Builder.io、Anima、Plasmic 或其他 Figma 实现工具 |
-| **只有截图** | screenshot-to-code 或 v0 等截图转代码工具 |
-| **只有文字描述** | v0、Lovable 或 Bolt 等设计生成器 |
-| 只需要**静态镜像**的真实 URL | `wget --mirror` 或 HTTrack |
+[![250 ms 时，参考标签垂直移动了 25.23 px，候选标签移动了 40 px。两者都在 500 ms 时到达 80 px。](docs/motion-example.svg)](docs/motion-demo.html)
 
-请勿使用它创造全新设计、绕过访问控制，或在未经许可的情况下发布受保护的第三方设计。当页面可以在真实浏览器中访问，并且目标是学习、原型设计、内部工具开发，或重建你有权复刻的网站时，它的效果最佳。
+[下载交互报告](docs/motion-demo.html)并在本地打开，查看 21 个采样点。使用内置夹具[复现实验](docs/motion-checks.md#reproduce-the-local-checks)。这个示例测量的是一个 CSS 过渡。
 
-## 安装
+<a id="measured-results"></a>
 
-运行一次安装程序。它会为你的 `PATH` 中检测到的所有受支持宿主 CLI 注册插件：
+## 哪些结果经过了验证？
+
+[2026年12月14日的本地实验](docs/motion-pilot.md)记录了下列对照实验的输入、浏览器版本、失败和复现步骤。
+
+| 测量范围 | 正常对照 | 注入变化的检出情况 |
+| --- | --- | --- |
+| 一个 CSS 滚动动作 | 3/3 匹配 | 4/4，缓动、时长、距离和动作停止 |
+| 实际输入交互 | 3/3 通过 | 3/3，悬停退出、滚动阈值和播放冻结 |
+
+这些合成对照用于检验测量工具。整站复刻准确率及相对旧版本的提升，需要另外开展配对比较实验。引用结果前，请查看[测量计数与输入哈希](docs/motion-pilot.json)。
+
+<a id="install"></a>
+
+## 安装到 Claude Code 或 Codex
+
+运行安装程序，为 `PATH` 上可用的宿主 CLI 安装插件，然后开启新会话。无需注册 MCP 服务器或集成 WebMCP。
 
 ```bash
 tmp=$(mktemp) && curl -LsSf -o "$tmp" https://raw.githubusercontent.com/voidmatcha/ui-clone-skills/main/install.sh && bash "$tmp" && rm -f "$tmp"
 ```
 
-使用 `--claude-only` 或 `--codex-only` 仅安装到一个宿主。Claude Code 会获得插件和生命周期钩子。Codex 会获得三个公开技能；默认工作流不需要项目本地钩子。
+如需从本地检出目录安装，在仓库根目录运行 `./install.sh`。使用 `--claude-only` 或 `--codex-only` 可以只安装到一个宿主。
 
-安装或更新后，请重启 Claude Code，再启动普通的 `claude` 会话。添加 `--plugin-dir` 会重复加载开发副本。安装程序会将已安装缓存与分发源文件进行比较；如果同一版本仍残留旧文件，会报告问题，而不是宣称更新成功。
+[skills.sh 安装方式](README_detail/install.md#skillmd-only-copy-no-hooks)复制所选技能。指定状态的捕获可以使用现有浏览器，已有测量的诊断可以使用保存的证据。整站重建、recon 和 CLI 动效测量还需要检出目录或插件安装中的完整运行时。参阅[运行时配置与检查](README_detail/install.md#motion-runtime-in-installed-plugins)。
 
-请参阅[安装指南](./README_detail/install.md)，了解从 checkout 安装、手动配置依赖项、宿主专用选项以及仅安装技能的方式。
+**示例提示词** · 将 URL 替换为你有权复刻的页面。
 
-## 要求
+```text
+使用 ui-reverse-engineering 将 https://example.com 重建为 React + Tailwind。
+将实现写入 ./out/。在 1440 px 下比较首次绘制、首屏动画、
+滚动显现和悬停状态。报告尚未测量的交互。
+```
 
-**已测试平台：** macOS 14+（主要平台），以及原生或通过 WSL2 运行的 Ubuntu 22.04+。不支持原生 Windows。
+<a id="try-it"></a>
 
-| 依赖项 | 用途 |
+## 从仓库检出目录试用 CLI
+
+安装 Node 20+、npm、uv 和 Chrome 后，在仓库中运行 `npm ci --ignore-scripts`。npm 发布暂停期间，请使用仓库检出目录中的版本。页面捕获和 QA 需要[完整工具链](#requirements)。
+
+| 任务 | 命令 | 首先打开的文件 |
+| --- | --- | --- |
+| 检查在线网站 | `node bin/ui-clone inspect "$REFERENCE"` | `result.json` 提供页面清单链接 |
+| 比较元素的运动 | `node bin/ui-clone motion "$REFERENCE" --selector '.site-header' --against "$CANDIDATE"` | `motion.html` 展示曲线，`motion.json` 保存观测记录 |
+| 比较两个渲染后的页面 | `node bin/ui-clone compare "$REFERENCE" "$CANDIDATE"` | `result.json` 提供视觉检查链接 |
+| 为编程智能体准备页面资料 | `node bin/ui-clone clone "$REFERENCE"` | `result.json` 描述页面交接资料 |
+
+将 `REFERENCE` 和 `CANDIDATE` 设为两个页面的 URL，并选择两边都存在的选择器。如果希望首次运行就能复现，又暂时没有自己的网站，可以使用本地[动效基准测试](scripts/verify/motion-benchmark.py)。
+
+```bash
+uv run python scripts/verify/motion-benchmark.py --out tmp/motion-controls
+```
+
+打开 `tmp/motion-controls/benchmark.html`。每次运行都使用新的输出目录。基准测试包含故意修改缓动、时长和距离的情况，以及一个静止目标。
+
+**CLI 会生成整个网站吗？** `clone` 命令为编程智能体准备证据。使用[智能体工作流](#install)编写实现。仅提供 URL 的 `compare` 运行会生成诊断报告。[CLI 规范](docs/agent-cli.md)说明了如何将验证绑定到实现源码。
+
+<a id="what-it-recovers"></a>
+<a id="how-the-pipeline-works"></a>
+
+## 智能体能从在线 URL 中还原哪些内容？
+
+- **布局与资源。** 检查渲染后的 DOM、CSS、字体排印、断点、粘性定位元素、图片、字体和媒体引用。
+- **动画。** 查找 CSS 关键帧、Web Animations、GSAP 和 ScrollTrigger 时间轴、Framer Motion 弹簧、Webflow IX2 触发器和 Lenis 滚动。记录哪些参数已经测量、哪些仍然未知。
+- **交互区域。** 跟踪菜单、预加载层和滚动联动区块。视频、Lottie、Rive、canvas 和 WebGL 可能需要单独进行播放或渲染检查。
+
+智能体使用 `python -m ui_clone.fast recon` 为每个区块选择 DOM 或 GPU 路径。它可以复用测得的 CSS 和已清理的标记，并重新实现行为代码。应明确记录这一实现方式，以及是否重建了组件。静态镜像或原站 JavaScript 运行时无法证明实现的独立性。
+
+<a id="verification-that-can-fail"></a>
+
+## SSIM 为 1 是否意味着复刻结果完全相同？
+
+**不能。** 结构相似性分数（SSIM）描述的是在已记录设置下进行的一次图像比较。先通过绝对误差（AE）检查发生变化的像素，再分别检查时序和输入响应。
+
+| 问题 | 要比较的证据 |
 | --- | --- |
-| `agent-browser` | 浏览器捕获、提取和交互对比 |
-| ImageMagick | AE 像素对比 |
-| `dssim` | 结构视觉相似度 |
-| `ffmpeg` | 视频捕获和帧提取 |
-| `uv` + Python 3.11+ | 侦察、QA、钩子和指标 |
+| 首屏是否在正确的时刻出现？ | 多次访问中的首次绘制、字体就绪、加载层退出和中间帧 |
+| 平滑滚动的感觉是否相同？ | 滚轮事件投递、实际滚动的元素、随时间变化的位置和反向输入后的响应 |
+| 菜单的行为是否相同？ | 在两个页面上打开菜单，确认指针能到达控件，再比较悬停进入和离开 |
 
-## 流水线如何工作
+针对实现源码运行 `python -m ui_clone.fast qa`，然后查看 `fast-qa.json`。桌面范围默认检查 1440 px。使用 `--scope responsive` 可以增加其他宽度。运行适用的动效和交互检查，再通过 `python -m ui_clone.fast completion` 得到最终判定。即使所有静态截图都通过，缺失的证据仍可能让结果保持 `INCOMPLETE`。
 
-默认模式一次构建完成，只在最后验证一次：
+[诊断动画差异](docs/compare-website-animations.md) · [防止回归](docs/motion-repair.md#guard-a-repair-against-regressions) · [最终 QA](skills/ui-reverse-engineering/references/final-qa.md)
 
-1. **侦察**（`python -m ui_clone.fast recon`）预先注入探针，等待片头遮罩结束，然后记录每个渲染区域（DOM、WebGL、WebGPU、canvas、视频）、运行中的 GSAP、ScrollTrigger、Lenis 和 Web Animations 参数、1440、768、390 像素宽度下的设计令牌，以及每个区块的计算样式规范。
-2. 把每个区域**分派**给能看到它的轨道，并编写 `ROUTING.md` 和 `TEARDOWN.md`；探针无法解释的运动交给 bundle 取证。
-3. 按区块依据实测规范逐个**构建**组件；网站使用作用域样式或手写样式表时保留原始 CSS，GPU 效果则捕获后作为本地模块回放。
-4. 按原有的层叠顺序、指针事件和像素密度，把 GPU 模块**合成**到挂载点。
-5. **验证一次**（`python -m ui_clone.fast qa`）：先比较区块高度，再在三个宽度下遮住 GPU 区域，逐个视口切片比较 AE 和 SSIM，并检查 GPU 运动和调色板以及适用的运动对比。
-6. **从源头修复**——实测值错误，或构建者没有遵循规范——只有 QA 通过或报告真实阻碍时才停止。
+<a id="when-to-use-it"></a>
+<a id="how-it-compares-with-open-source-alternatives"></a>
 
-在 checkout 中请使用 `python -m ui_clone.fast recon` 和
-`python -m ui_clone.fast qa`。npm 发布目前暂停，因此除非 `ui-clone-cli`
-已通过 npm link 指向此仓库，否则请优先使用 checkout 中的命令。
-参数、产物和报告方式见 [CLI 契约](./docs/agent-cli.md)。
+## 应该选择哪种网站复刻工具？
+
+根据手头的输入和需要的产物进行选择。
+
+| 起点 | 可以了解的项目 |
+| --- | --- |
+| 在线 URL，以及需要重建或验证的实现 | [UI Clone Skills](#install) |
+| 截图、界面稿或屏幕录像 | [Screenshot to Code](https://github.com/abi/screenshot-to-code) |
+| Next.js 复刻模板 | [AI Website Cloner Template](https://github.com/JCodesMore/ai-website-cloner-template) |
+| 可复用的设计令牌 | [designlang](https://github.com/Manavarya09/design-extract) |
+| 用聊天界面生成 React 应用 | [Open Lovable](https://github.com/firecrawl/open-lovable) |
+| 网站文件的离线副本 | [GoClone](https://github.com/goclone-dev/goclone) |
+
+<a id="requirements"></a>
+
+## 环境要求
+
+支持的开发环境为 macOS 14+ 和 Ubuntu 22.04+（包括 WSL2）。尚不支持原生 Windows。
+
+| 工具 | 用途 |
+| --- | --- |
+| Node 20+、npm 和 Chrome | CLI 和基于浏览器的元素记录 |
+| `uv` 和 Python 3.11+ | Recon、QA 和指标计算 |
+| `agent-browser` | 页面捕获与交互 |
+| ImageMagick 和 `dssim` | 像素与结构比较 |
+| `ffmpeg` | 视频捕获与帧提取 |
+
+<a id="scope"></a>
 
 ## 文档
 
-三个路由技能保持精简，只加载当前轨道需要的聚焦子文档。请从任务级技能开始，仅打开其链接的侦察、构建、捕获或诊断文档。
+- [使用 Tessl 评估三个技能](docs/skill-evaluations.md) · [本地任务与评分标准](evals/)
+- [安装与故障排查](README_detail/install.md) · [常见问题与框架支持](README_detail/faq.md)
+- [CLI 命令与输出文件](docs/agent-cli.md) · [动效测量](docs/motion.md) · [本地结果与局限](docs/motion-pilot.md)
+- [安全模型](README_detail/security.md) · [合理使用](README_detail/responsible-use.md) · [更新记录](CHANGELOG.md)
 
-- [安装与宿主配置](./README_detail/install.md)
-- [逆向工程技能](./skills/ui-reverse-engineering/SKILL.md)
-- [参考页面与过渡捕获](./skills/ui-capture/SKILL.md)
-- [视觉与运动调试](./skills/visual-debug/SKILL.md)
-- [面向智能体的 CLI 契约](./docs/agent-cli.md)
-- [安全模型](./README_detail/security.md)
-- [负责任使用](./README_detail/responsible-use.md)
-- [常见问题与框架支持](./README_detail/faq.md)
-
-## 范围
-
-生成结果是面向生产环境的 React + Tailwind 代码，但这并不自动保证复刻的第三方网站已获许可或可以直接公开部署。动态或受保护的资源、身份验证、反机器人系统、随机化场景以及无法访问的源 bundle 都可能限制提取能力。流水线会记录这些缺口，而不会悄悄将它们视为已经匹配。
-
-全部三个技能都包含遵循 [Agent Skills](https://agentskills.io/) 格式的评测夹具。发布历史请参阅 [CHANGELOG.md](./CHANGELOG.md)。
+仅使用你有权复刻的页面和资源。访问限制、不可用的字体、随机场景和受保护媒体可能限制可验证的内容。部署前请检查代码、证据和相关权利。
 
 ## 许可证
 
-Apache-2.0。参见 [LICENSE.txt](./LICENSE.txt)。
+[Apache-2.0](LICENSE.txt)

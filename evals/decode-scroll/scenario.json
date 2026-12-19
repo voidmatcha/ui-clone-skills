@@ -1,0 +1,4 @@
+{
+  "description": "Decode responsive nested scroll motion with sticky layout, clamped property progress and reversible intermediate states from a running local URL.",
+  "include": ["./fixtures"]
+}

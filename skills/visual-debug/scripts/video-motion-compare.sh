@@ -144,6 +144,19 @@ fi
 if [ "${UI_CLONE_OBSERVED_SPLASH:-0}" = "1" ]; then
   HAS_SPLASH="true"
 fi
+HAS_NATIVE_SCROLL="$HAS_SCROLL"
+UI_CLONE_SCROLL_QA=""
+if [ -f "$REF_DIR/fast-qa.json" ]; then
+  UI_CLONE_SCROLL_QA="$REF_DIR/fast-qa.json"
+fi
+export UI_CLONE_SCROLL_QA
+SCROLL_INPUT_IDS=""
+SCROLL_INPUT_DECLARATION_ERROR=0
+SCROLL_INPUT_HELPER="$_SCRIPT_DIR/../../../ui_clone/fast/scroll_input.py"
+if [ -f "$REF_DIR/transition-spec.json" ] && grep -q '"scroll-input"' "$REF_DIR/transition-spec.json"; then
+  SCROLL_INPUT_IDS=$(python3 "$SCROLL_INPUT_HELPER" list "$REF_DIR/transition-spec.json") || SCROLL_INPUT_DECLARATION_ERROR=1
+  HAS_SCROLL=true
+fi
 UNRESOLVED_MOTION=false
 if [ "$HAS_IO_CANDIDATE" = "true" ] && [ "$HAS_SCROLL" != "true" ] && \
    [ "${UI_CLONE_CLASSIFIED_IO:-}" != "non-reveal" ]; then
@@ -330,10 +343,19 @@ NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 {
   echo "# video-motion-compare"
   echo "# generated: $NOW"
+  if [ -f "$REF_DIR/fast-qa.json" ] && [ -f "$REF_DIR/transition-spec.json" ]; then
+    PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.experience \
+      "$REF_DIR" video "$ORIG_URL" "$IMPL_URL"
+  fi
   echo "# signals: scrollScrub=$HAS_SCROLL splash=$HAS_SPLASH ioCandidate=$HAS_IO_CANDIDATE waapiCandidate=$HAS_WAAPI_CANDIDATE"
   echo
 } > "$RESULT"
 
+if [ "$SCROLL_INPUT_DECLARATION_ERROR" -ne 0 ]; then
+  echo "❌ Scroll-driven motion UNMEASURABLE: malformed scroll-input declarations" >> "$RESULT"
+  echo "# video-motion-compare: INCOMPLETE" >> "$RESULT"
+  exit 2
+fi
 if [ "$UNRESOLVED_MOTION" = "true" ]; then
   {
     echo "⚠️ unclassified motion candidates: IO=$HAS_IO_CANDIDATE WAAPI=$HAS_WAAPI_CANDIDATE"
@@ -356,8 +378,11 @@ TRAJ_SCRIPT="${UI_CLONE_VMC_TRAJECTORY_SCRIPT:-$_SCRIPT_DIR/transition-trajector
 TRAJECTORY_PREFILTER_PASSED=0
 TRAJECTORY_PREFILTER_FAILED=0
 INCOMPLETE_COUNT=0
+# A completed wrapper can contain a measured divergence or an unmeasurable
+# mode. Keep the two counts independent of the wrapper completion sentinel.
+UNMEASURABLE_COUNT=0
 if [ "$PRE_FILTER" = "1" ] \
-   && [ "$HAS_SCROLL" = "true" ] \
+   && [ "$HAS_NATIVE_SCROLL" = "true" ] \
    && [ -f "$TRAJ_SCRIPT" ]; then
   {
     echo "## pre-filter: settled-position trajectory probe"
@@ -401,6 +426,7 @@ if [ "$PRE_FILTER" = "1" ] \
     TRAJECTORY_PREFILTER_FAILED=1
     if [ "$TRAJECTORY_EXIT" -ne 1 ]; then
       INCOMPLETE_COUNT=$((INCOMPLETE_COUNT + 1))
+      UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
       echo "❌ trajectory pre-filter UNMEASURABLE (exit $TRAJECTORY_EXIT) — scroll evidence is incomplete" >> "$RESULT"
     fi
     {
@@ -418,6 +444,7 @@ RUN_COUNT=0
 run_mode() {
   local mode="$1"
   local label="$2"
+  local action="${3:-$mode}"
   local mode_dir="$OUT_DIR/$mode"
   mkdir -p "$mode_dir"
   rm -f "$mode_dir/checker-limit.json"  # a receipt belongs to the run that wrote it
@@ -439,13 +466,14 @@ run_mode() {
   local code invocation_id attempt=0 max_resume="${UI_CLONE_VMC_MAX_RESUME:-500}"
   while :; do
     invocation_id="$$-${mode}-${attempt}-$(date +%s%N)"
-    UI_CLONE_VMC_INVOCATION_ID="$invocation_id" bash "$COMPARE" "$SESSION-vm-$mode" "$ORIG_URL" "$IMPL_URL" "$mode_dir" "$mode" > "$mode_log" 2>&1
+    UI_CLONE_VMC_INVOCATION_ID="$invocation_id" bash "$COMPARE" "$SESSION-vm-${mode//\//-}" "$ORIG_URL" "$IMPL_URL" "$mode_dir" "$action" > "$mode_log" 2>&1
     code=$?
     if [ "$code" -eq 0 ] && [ -f "$mode_dir/scroll-resume.json" ]; then
       attempt=$((attempt + 1))
       echo "↻ $label resume $attempt — captured a chunk, continuing" >> "$RESULT"
       if [ "$attempt" -ge "$max_resume" ]; then
         echo "❌ $label did not converge after $attempt resume invocations — aborting" >> "$RESULT"
+          UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
         FAIL_COUNT=$((FAIL_COUNT + 1))
         rm -f "$mode_log"
         echo >> "$RESULT"
@@ -455,6 +483,10 @@ run_mode() {
     fi
     break
   done
+  if [[ "$action" == scroll-input:* ]]; then
+    python3 "$SCROLL_INPUT_HELPER" finalize "$mode_dir/scroll-input-plan.json" "$mode_dir" "$code" >> "$mode_log" 2>&1
+    code=$?
+  fi
   cat "$mode_log" >> "$RESULT"
   if [ "$code" -eq 124 ] || [ "$code" -ge 128 ]; then
     echo "❌ $label interrupted — retained evidence is incomplete" >> "$RESULT"
@@ -467,11 +499,14 @@ run_mode() {
     # a successful comparison.
     if ! grep -qE "^(Pass|Total frames compared):" "$mode_log"; then
       echo "❌ $label produced no measurement rows despite a clean exit — treating as hard failure (truncation/empty-success class)" >> "$RESULT"
+      UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
       FAIL_COUNT=$((FAIL_COUNT + 1))
     else
       echo "✅ $label clean" >> "$RESULT"
     fi
   elif [ "$code" -eq 2 ]; then
+    UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
+    [[ "$action" != scroll-input:* ]] || INCOMPLETE_COUNT=$((INCOMPLETE_COUNT + 1))
     if [ -f "$mode_dir/resource-status.json" ] && python3 - "$mode_dir/resource-status.json" "$invocation_id" <<'PY'
 import json
 import sys
@@ -501,6 +536,30 @@ PY
     else
       echo "❌ $label UNMEASURABLE (setup/extraction/window error, exit 2) — the recording must be re-run; this is never a pass" >> "$RESULT"
     fi
+    # A current, hash-bound cadence failure can also justify separate PNG visits.
+    # Their metrics remain outside the canonical verdict and require explicit opt-in.
+    if [ "$mode" = splash ]; then
+      local native_eligible=0
+      if PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.capture_delivery \
+          "$mode_dir" "$invocation_id" --out "$mode_dir/capture-delivery-$invocation_id.json" >> "$RESULT"; then
+        native_eligible=1
+      fi
+      if [[ "$cause" =~ recorder[[:space:]](start|stop)[[:space:]]failed ]]; then
+        native_eligible=1
+      fi
+      if [ "$native_eligible" -eq 1 ]; then
+        if [ "${UI_CLONE_NATIVE_FALLBACK:-0}" = 1 ]; then
+          local native_dir="$mode_dir/native-$invocation_id" native_code
+          node "$PROJECT_ROOT/scripts/extract/native-frames.mjs" --url "$ORIG_URL" --against "$IMPL_URL" \
+            --width "${VIEW_W:-1440}" --height "${VIEW_H:-900}" \
+            --out "$native_dir" > "$native_dir.log" 2>&1
+          native_code=$?
+          echo "   Native frame diagnostic (exit $native_code, canonical result unchanged) $native_dir.log" >> "$RESULT"
+        else
+          echo "   Set UI_CLONE_NATIVE_FALLBACK=1 for separate browser PNG diagnostics after a recorder failure." >> "$RESULT"
+        fi
+      fi
+    fi
     FAIL_COUNT=$((FAIL_COUNT + 1))
   else
     echo "❌ $label divergence — inspect $mode_dir/diff-frames/" >> "$RESULT"
@@ -520,7 +579,7 @@ if [ "$HAS_SPLASH" = "true" ]; then
   run_mode splash "Splash / intro"
 fi
 
-if [ "$HAS_SCROLL" = "true" ]; then
+if [ "$HAS_NATIVE_SCROLL" = "true" ]; then
   if [ "$TRAJECTORY_PREFILTER_FAILED" = "1" ]; then
     RUN_COUNT=$((RUN_COUNT + 1))
     FAIL_COUNT=$((FAIL_COUNT + 1))
@@ -557,6 +616,14 @@ if [ "$HAS_SCROLL" = "true" ]; then
   fi
 fi
 
+if [ -n "$SCROLL_INPUT_IDS" ]; then
+  export VIDEO_COMPARE_SCROLL_SPEC="$REF_DIR/transition-spec.json"
+  while IFS= read -r scroll_input_id; do
+    [ -n "$scroll_input_id" ] || continue
+    run_mode "scroll-input/$scroll_input_id" "Scroll-driven motion" "scroll-input:$scroll_input_id"
+  done <<< "$SCROLL_INPUT_IDS"
+fi
+
 if [ "$RUN_COUNT" -eq 0 ]; then
   if [ "$UNRESOLVED_MOTION" = "false" ]; then
     echo "✅ valid recon and interaction sweep report no confirmed motion signals — compare skipped" >> "$RESULT"
@@ -565,12 +632,13 @@ fi
 
 {
   echo
-  if [ "$INCOMPLETE_COUNT" -gt 0 ]; then
-    echo "❌ $INCOMPLETE_COUNT/$RUN_COUNT mode(s) unmeasurable — motion evidence is incomplete"
-  elif [ "$FAIL_COUNT" -eq 0 ]; then
+  if [ "$UNMEASURABLE_COUNT" -gt 0 ]; then
+    echo "❌ $UNMEASURABLE_COUNT/$RUN_COUNT mode(s) unmeasurable — motion evidence is incomplete"
+  fi
+  if [ "$FAIL_COUNT" -eq 0 ]; then
     echo "✅ all $RUN_COUNT mode(s) within SSIM threshold"
-  else
-    echo "❌ $FAIL_COUNT/$RUN_COUNT mode(s) diverged — tighten easing / threshold params"
+  elif [ "$FAIL_COUNT" -gt "$UNMEASURABLE_COUNT" ]; then
+    echo "❌ $((FAIL_COUNT - UNMEASURABLE_COUNT))/$RUN_COUNT mode(s) diverged — inspect source timing and rendered differences; preserve acceptance thresholds"
   fi
   # Completion sentinel: a result file WITHOUT this line was truncated by a
   # dispatcher timeout/kill — consumers must treat its absence as

@@ -9,8 +9,9 @@ function instrumentGetContext() {
   if (proto.getContext && !proto.getContext.__uiCloneWrapped) {
     const original = proto.getContext;
     const wrapped = function (kind, ...args) {
-      if (!this[UI_CLONE_CONTEXT]) this[UI_CLONE_CONTEXT] = String(kind || '');
-      return original.call(this, kind, ...args);
+      const context = original.call(this, kind, ...args);
+      if (context && !this[UI_CLONE_CONTEXT]) this[UI_CLONE_CONTEXT] = String(kind || '');
+      return context;
     };
     Object.defineProperty(wrapped, '__uiCloneWrapped', { value: true });
     proto.getContext = wrapped;
@@ -47,7 +48,9 @@ function surfaceMap() {
     }
     const tag = element.tagName.toLowerCase();
     const classes = typeof element.className === 'string' ? element.className.trim().split(/\s+/).filter(Boolean) : [];
-    if (classes.length) {
+    // Canvas classes can describe a transient intro/scroll state. Their
+    // identity must survive that state ending before QA samples the surface.
+    if (tag !== 'canvas' && classes.length) {
       const selector = tag + classes.slice(0, 3).map((name) => '[class~=' + quote(name) + ']').join('');
       if (unique(selector)) return selector;
     }
@@ -59,9 +62,41 @@ function surfaceMap() {
       const peers = parent ? Array.from(parent.children || []).filter((peer) => peer.tagName === node.tagName) : [];
       path.unshift(node.tagName.toLowerCase() + (parent ? ':nth-of-type(' + (peers.indexOf(node) + 1) + ')' : ''));
     }
-    return path.join(' > ');
+    const selector = path.join(' > ');
+    return unique(selector) ? selector : null;
   };
   const roundedRect = (rect) => ({ x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) });
+  const semanticIdentity = (canvas) => {
+    const owner = canvas.ownerDocument || D;
+    const candidates = [];
+    if (canvas.id) candidates.push('[id=' + quote(canvas.id) + ']');
+    const classes = typeof canvas.className === 'string' ? canvas.className.trim().split(/\s+/).filter(Boolean) : [];
+    for (const name of classes) candidates.push('canvas[class~=' + quote(name) + ']');
+    // Overlapping layers often have anonymous canvases in named hosts. Keep
+    // the direct-child constraint and counts, never infer identity by position.
+    const host = canvas.parentElement;
+    if (!candidates.length && host && host.tagName) {
+      if (host.id) candidates.push('[id=' + quote(host.id) + '] > canvas');
+      if (typeof host.className === 'string') {
+        for (const name of host.className.trim().split(/\s+/).filter(Boolean)) {
+          candidates.push(host.tagName.toLowerCase() + '[class~=' + quote(name) + '] > canvas');
+        }
+      }
+    }
+    const matches = [];
+    for (const selector of Array.from(new Set(candidates)).sort()) {
+      try {
+        const nodes = Array.from(owner.querySelectorAll(selector));
+        if (nodes.includes(canvas)) matches.push({ selector, count: nodes.length });
+      } catch (_) {}
+    }
+    return {
+      semanticAliases: matches.filter((match) => match.count === 1).map((match) => match.selector),
+      // Retain ambiguous matches too: consumers must not silently ignore a
+      // conflicting alias merely because another alias is unique.
+      semanticAliasMatches: matches,
+    };
+  };
   const coverage = (rect) => {
     const width = Math.max(0, Math.min(rect.right, viewport.w) - Math.max(rect.left, 0));
     const height = Math.max(0, Math.min(rect.bottom, viewport.h) - Math.max(rect.top, 0));
@@ -101,6 +136,7 @@ function surfaceMap() {
     return {
       id, surface: kind, route: /^WEBG/.test(kind) ? 'gpu-rebuild' : 'inspect-raster-runtime',
       selector: selectorFor(canvas), rect: roundedRect(mapped), coveragePct: coverage(mapped),
+      ...semanticIdentity(canvas),
       fullscreenHero: coverage(mapped) > 70 && mapped.top < viewport.h / 2,
       zIndex: style.zIndex, position: style.position, pointerEvents: style.pointerEvents,
       offscreen: !!canvas[UI_CLONE_OFFSCREEN], requestedType: canvas[UI_CLONE_CONTEXT] || null,
@@ -141,6 +177,7 @@ function surfaceMap() {
   const raster = surfaces.filter((row) => /^(CANVAS2D|CANVAS_UNKNOWN|BITMAP)$/.test(row.surface));
   return {
     url: location.href, title: D.title, viewport,
+    captureState: { width: W.innerWidth, height: W.innerHeight, scrollX: W.scrollX || 0, scrollY: W.scrollY || 0 },
     globals: { three: !!W.THREE, babylon: !!W.BABYLON, pixi: !!W.PIXI, regl: !!W.regl, gsap: !!W.gsap, spline: !!D.querySelector('spline-viewer'), rive: !!W.rive },
     scroll: {
       lenis: !!W.Lenis || D.documentElement.classList.contains('lenis'),

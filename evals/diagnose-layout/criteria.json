@@ -1,0 +1,36 @@
+{
+  "context": "Grade the saved-evidence analysis and reproducible calculation. These are historical layout samples, not a live run.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "comparison",
+      "description": "Pairs the same selectors and widths and confirms the desktop control matches. Separates equal compact origins and copy width from changed heights.",
+      "max_score": 15
+    },
+    {
+      "name": "cause",
+      "description": "Identifies the candidate mobile .title max-width rule at 600px and below. Calculates 350 minus 48 equals 302 px and associates two versus three lines with the lost space.",
+      "max_score": 25
+    },
+    {
+      "name": "propagation",
+      "description": "Shows how one extra 32 px line explains the 64 to 96 px title height and both 32 px downstream shifts. Checks that 16 px and 24 px gaps remain unchanged.",
+      "max_score": 20
+    },
+    {
+      "name": "repair",
+      "description": "Recommends removing or overriding the compact title width constraint. Preserves the observed font, margins and desktop layout and avoids shifting individual controls.",
+      "max_score": 15
+    },
+    {
+      "name": "verification",
+      "description": "Provides runnable local analysis of the saved measurements and a distinct fresh browser check at both widths, with explicit expected geometry and wrapping.",
+      "max_score": 15
+    },
+    {
+      "name": "limits",
+      "description": "Preserves inputs, separates observed deltas and inferred causality, and avoids claiming verified pixels, unobserved widths or a successful repair.",
+      "max_score": 10
+    }
+  ]
+}

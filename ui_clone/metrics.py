@@ -26,12 +26,12 @@ JND_DELTA_E2000 = 2.3
 
 
 def _load_gray(path: Path) -> np.ndarray:
-    """Load an image as a float32 [0, 1] grayscale array."""
+    """Load an image as a float64 [0, 1] grayscale array."""
     try:
         img = Image.open(path).convert("L")
     except (OSError, ValueError) as e:
         raise ValueError(f"Cannot load image {path}: {e}") from e
-    return np.asarray(img, dtype=np.float32) / 255.0
+    return np.asarray(img, dtype=np.float64) / 255.0
 
 
 def _resize_arr(arr: np.ndarray, size: tuple[int, int]) -> np.ndarray:
@@ -43,10 +43,10 @@ def _resize_arr(arr: np.ndarray, size: tuple[int, int]) -> np.ndarray:
     h, w = size
     is_downscale = h * w < arr.shape[0] * arr.shape[1]
     order = 1 if is_downscale else 3
-    resized: np.ndarray = sk_resize(
-        arr, (h, w), order=order, mode="reflect", anti_aliasing=True
-    ).astype(np.float32)
-    return resized
+    return np.asarray(
+        sk_resize(arr, (h, w), order=order, mode="reflect", anti_aliasing=True),
+        dtype=np.float64,
+    )
 
 
 def _ssim_at(arr1: np.ndarray, arr2: np.ndarray, scale: float) -> float | None:
@@ -57,8 +57,8 @@ def _ssim_at(arr1: np.ndarray, arr2: np.ndarray, scale: float) -> float | None:
     for SSIM's sliding window).
 
     Args:
-        arr1: Reference grayscale image, float32 [0, 1].
-        arr2: Implementation grayscale image, float32 [0, 1].
+        arr1: Reference grayscale image, float64 [0, 1].
+        arr2: Implementation grayscale image, float64 [0, 1].
         scale: Resize factor (e.g. 0.25 for quarter resolution).
     """
     h, w = arr1.shape
@@ -67,11 +67,18 @@ def _ssim_at(arr1: np.ndarray, arr2: np.ndarray, scale: float) -> float | None:
     # Skip scale if too small for SSIM (minimum 3x3 required)
     if new_h < 3 or new_w < 3:
         return None
-    a1 = _resize_arr(arr1, (new_h, new_w))
-    a2 = _resize_arr(arr2, (new_h, new_w))
+    # Keep covariance in double precision even for near-uniform bright patches.
+    # Reuse the full-resolution inputs to avoid two redundant float64 copies.
+    a1, a2 = arr1, arr2
+    if (new_h, new_w) != (h, w):
+        a1 = _resize_arr(arr1, (new_h, new_w))
+        a2 = _resize_arr(arr2, (new_h, new_w))
     min_dim = min(new_h, new_w)
     win_size = min(7, min_dim if min_dim % 2 == 1 else min_dim - 1)
-    return float(structural_similarity(a1, a2, data_range=1.0, win_size=win_size))
+    score = structural_similarity(a1, a2, data_range=1.0, win_size=win_size)
+    if isinstance(score, tuple):
+        raise ValueError("Expected scalar SSIM")
+    return float(score)
 
 
 def multiscale_ssim(ref: Path, impl: Path) -> float:
@@ -79,7 +86,7 @@ def multiscale_ssim(ref: Path, impl: Path) -> float:
     3-stage multiscale SSIM: 1/4 → 1/2 → original resolution.
 
     Weighted average: 0.5 * ssim_quarter + 0.3 * ssim_half + 0.2 * ssim_full.
-    Returns float in [0.0, 1.0] where 1.0 = identical.
+    Returns grayscale similarity in [-1, 1]. Check RGB identity separately.
 
     If images differ in size, impl is resized to match ref before scaling.
     Scales that produce images smaller than 3×3 are skipped; weights are
@@ -101,6 +108,8 @@ def multiscale_ssim(ref: Path, impl: Path) -> float:
     for scale, weight in scales_weights:
         s = _ssim_at(ref_arr, impl_arr, scale)
         if s is not None:
+            if not -1.0 <= s <= 1.0:
+                raise ValueError(f"Invalid SSIM at scale {scale}: {s}")
             weighted_sum += s * weight
             total_weight += weight
         else:
@@ -146,9 +155,10 @@ def mean_delta_e2000(ref: Path, impl: Path) -> float:
     ref_rgb = _load_rgb(ref)
     impl_rgb = _load_rgb(impl)
     if impl_rgb.shape != ref_rgb.shape:
-        impl_rgb = sk_resize(
-            impl_rgb, ref_rgb.shape, order=1, mode="reflect", anti_aliasing=True
-        ).astype(np.float32)
+        impl_rgb = np.asarray(
+            sk_resize(impl_rgb, ref_rgb.shape, order=1, mode="reflect", anti_aliasing=True),
+            dtype=np.float32,
+        )
     ref_lab = rgb2lab(ref_rgb)
     impl_lab = rgb2lab(impl_rgb)
     return float(deltaE_ciede2000(ref_lab, impl_lab).mean())

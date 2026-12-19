@@ -1,5 +1,53 @@
 [
   {
+    "query": "Record the opening cover, click Enter and save the mobile timeline screenshots. I only need the files.",
+    "should_trigger": false
+  },
+  {
+    "query": "Compare my clone with the reference through the opening click and the first scroll. Report missing measurements and leave the code alone.",
+    "should_trigger": true
+  },
+  {
+    "query": "Fix the mobile overflow in my clone of https://example.com and verify that desktop scroll still works.",
+    "should_trigger": false
+  },
+  {
+    "query": "I only have a screen recording of a product page. Estimate the easing of the moving label from the clip.",
+    "should_trigger": true
+  },
+  {
+    "query": "Please record the label animation on https://example.com and send me the clip. No analysis needed.",
+    "should_trigger": false
+  },
+  {
+    "query": "Extract the easing, delay and duration on https://example.com for opening and closing. Give me a teardown only.",
+    "should_trigger": false
+  },
+  {
+    "query": "My hero at http://localhost:3000 starts later than https://example.com. Diagnose it and give me a verification command. Leave the code unchanged.",
+    "should_trigger": true
+  },
+  {
+    "query": "My hero at http://localhost:3000 starts later than https://example.com. Fix the clone and verify the repair.",
+    "should_trigger": false
+  },
+  {
+    "query": "Save screenshots of https://example.com at two widths for a later rebuild. Only capture the reference today.",
+    "should_trigger": false
+  },
+  {
+    "query": "Rebuild just the pinned hero on https://example.com in React and Tailwind, including the scroll transition.",
+    "should_trigger": false
+  },
+  {
+    "query": "Record what happens when I scroll down and back up on https://example.com. Just save the screenshots and motion evidence.",
+    "should_trigger": false
+  },
+  {
+    "query": "My hero at http://localhost:3000 doesn't match https://example.com while scrolling, even though the stills match. Diagnose the visual regression without editing it.",
+    "should_trigger": true
+  },
+  {
     "query": "it looks different from the original — can you check what's wrong?",
     "should_trigger": true
   },

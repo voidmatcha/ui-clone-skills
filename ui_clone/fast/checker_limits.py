@@ -12,9 +12,10 @@ Stdlib only: the completion hook imports this module on every Stop.
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 TIER_PASS = "PASS"
 TIER_LIMITS = "PASS_WITH_CHECKER_LIMITS"
@@ -43,7 +44,13 @@ SETTLED_OPACITY_TOLERANCE = 0.01
 
 
 def _num(value: Any) -> float | None:
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None  # noqa: UP038 - Python 3.9 hook
+    if not isinstance(value, (int, float)) or isinstance(value, bool):  # noqa: UP038 - Python 3.9 hook
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def baseline_outlier_receipt(
@@ -57,12 +64,17 @@ def baseline_outlier_receipt(
     MIN_RELOADS), the clone is within both thresholds against every reload, and
     the baseline is outside at least one threshold against every reload.
     """
-    if len(samples) < MIN_RELOADS or len(samples) != requested:
+    threshold, ssim = _num(slice_threshold), _num(ssim_threshold)
+    if (threshold is None or ssim is None or not 0 <= threshold <= 1 or not -1 <= ssim <= 1
+            or len(samples) < MIN_RELOADS or len(samples) != requested):
         return None
     for sample in samples:
         clone_diff, clone_ssim = _num(sample.get("cloneDiff")), _num(sample.get("cloneSsim"))
         baseline_diff, baseline_ssim = _num(sample.get("baselineDiff")), _num(sample.get("baselineSsim"))
         if clone_diff is None or clone_ssim is None or baseline_diff is None or baseline_ssim is None:
+            return None
+        if not (0 <= clone_diff <= 1 and 0 <= baseline_diff <= 1
+                and -1 <= clone_ssim <= 1 and -1 <= baseline_ssim <= 1):
             return None
         if clone_diff > slice_threshold or clone_ssim < ssim_threshold:
             return None
@@ -124,6 +136,103 @@ def slice_limit(row: dict[str, Any]) -> dict[str, Any] | None:
     return {"reason": stored["reason"], "receipt": stored["receipt"]}
 
 
+def failed_reference_calibration(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the DOM or rendered-layer calibration that invalidated a slice."""
+    rendered = row.get("rendered")
+    calibrations = (row.get("selfCalibration"), rendered.get("selfCalibration") if isinstance(rendered, dict) else None)
+    return next(
+        (calibration for calibration in calibrations
+         if isinstance(calibration, dict) and calibration.get("pass") is False),
+        None,
+    )
+
+
+def _passing_layer_agrees(layer: dict[str, Any]) -> bool:
+    if layer.get("pass") is not True or str(layer.get("status", "")).lower() not in ("", "pass", "measured"):
+        return False
+    calibration = layer.get("selfCalibration")
+    if calibration is not None and (
+        not isinstance(calibration, dict) or calibration.get("pass") is not True
+        or str(calibration.get("status", "")).lower() not in ("", "pass", "measured")
+    ):
+        return False
+    for metric, threshold, minimum in (("ssim", "effectiveSsimThreshold", -1), ("diffFraction", "effectiveSliceThreshold", 0)):
+        if calibration is not None and metric in calibration:
+            sample = _num(calibration[metric])
+            if sample is None or not minimum <= sample <= 1:
+                return False
+        if metric not in layer and threshold not in layer:
+            continue
+        value = _num(layer.get(metric))
+        if value is None or not minimum <= value <= 1:
+            return False
+        if threshold in layer:
+            bound = _num(layer[threshold])
+            if bound is None or not minimum <= bound <= 1 or (value < bound if metric == "ssim" else value > bound):
+                return False
+    return True
+
+
+def passing_slice_agrees(row: dict[str, Any], *, require_metrics: bool) -> bool:
+    """Reject contradictory stored evidence even on legacy reports with optional metrics."""
+    if not _passing_layer_agrees(row):
+        return False
+    if require_metrics and not {"ssim", "diffFraction", "effectiveSliceThreshold", "effectiveSsimThreshold"} <= row.keys():
+        return False
+    if "rendered" not in row:
+        return True
+    rendered = row["rendered"]
+    return (isinstance(rendered, dict) and _passing_layer_agrees(rendered)
+            and (not require_metrics or {"ssim", "effectiveSsimThreshold"} <= rendered.keys())
+            and ("diffFraction" in rendered) == ("effectiveSliceThreshold" in rendered))
+
+
+def passing_check_agrees(row: dict[str, Any]) -> bool:
+    if row.get("pass") is not True:
+        return False
+    if row.get("name") == "entry-button":
+        before = row.get("before")
+        clicked = row.get("activated")
+        if (row.get("status") != "pass" or type(clicked) is not bool or not isinstance(before, dict)
+                or not isinstance(row.get("selector"), str) or not row["selector"].strip()
+                or set(before) != {"ref", "impl"} or not all(
+                    isinstance(v, dict) and v.get("state") == ("button" if clicked else "absent")
+                    for v in before.values())):
+            return False
+        if not clicked:
+            return "cover" not in row
+        cover = row.get("cover")
+        return (isinstance(cover, dict) and isinstance(cover.get("selfCalibration"), dict)
+                and passing_slice_agrees(cover, require_metrics=True))
+    if row.get("name") != "keyframes-diff":
+        return True
+    count = row.get("bindingDiffCount", 0)
+    return (row.get("status", "match") in ("pass", "match") and type(count) is int and count == 0
+            and all(row.get(k, []) == [] for k in ("missing", "different", "bindingDiffs", "unresolved", "unresolvedImpl", "possibleOverrides")))
+
+
+def _contradictory_pass(report: dict[str, Any]) -> str | None:
+    """Validate positive rows even when another slice has a checker-limit receipt."""
+    widths = report.get("widths")
+    if not isinstance(widths, dict):
+        return None
+    for key, width in widths.items():
+        if not isinstance(width, dict):
+            continue
+        for field in ("checks", "slices"):
+            rows = width.get(field)
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict) or row.get("pass") is not True:
+                    continue
+                if field == "checks" and not passing_check_agrees(row):
+                    return f"width {key}: {row.get('name')} pass disagrees with its findings"
+                if field == "slices" and not passing_slice_agrees(row, require_metrics=False):
+                    return f"width {key}: slice {row.get('offset')} pass disagrees with thresholds or measurement status"
+    return None
+
+
 def _stored_pass_disagrees(report: dict[str, Any]) -> bool:
     """Detect a PASS label contradicted by any row the report actually contains."""
     for name in ("health", "opaqueFrames"):
@@ -160,14 +269,50 @@ def _stored_pass_disagrees(report: dict[str, Any]) -> bool:
 
 
 def acceptance_scope_eligible(report: dict[str, Any]) -> bool:
-    """Check the recorded final sweep against the widths actually executed."""
+    """Check explicit acceptance requirements; undeclared reports keep legacy scope."""
     scope = report.get("scope")
     if not isinstance(scope, dict) or scope.get("mode") != "final" or scope.get("acceptanceEligible") is not True:
         return False
     executed = scope.get("executedWidths")
-    if not isinstance(executed, list) or any(type(width) is not int for width in executed):
+    if not _valid_widths(executed):
         return False
-    return CANONICAL_WIDTHS.issubset(set(executed))
+    if "acceptanceScope" not in scope:
+        return CANONICAL_WIDTHS.issubset(set(executed))
+    name = scope["acceptanceScope"]
+    required = scope.get("requiredWidths")
+    rendered = scope.get("requiredRenderedWidths")
+    bands = scope.get("requiredBandWidths")
+    if (not _valid_widths(required) or not _valid_widths(rendered)
+            or not _valid_widths(bands, allow_empty=True)
+            or set(rendered) & set(bands) or set(required) != set(rendered) | set(bands)
+            or type(scope.get("primaryWidth")) is not int or scope["primaryWidth"] != rendered[0]):
+        return False
+    if name == "desktop":
+        if rendered != [1440] or bands:
+            return False
+    elif name == "responsive":
+        if set(rendered) != {1440, 768, 390} or set(bands) != {1024, 1280, 1600}:
+            return False
+    elif name == "custom":
+        if bands or required != rendered:
+            return False
+    else:
+        return False
+    actual_bands = scope.get("bandWidths", [])
+    return (
+        _valid_widths(actual_bands, allow_empty=True)
+        and set(required).issubset(executed)
+        and set(actual_bands).issubset(executed)
+        and not set(rendered) & set(actual_bands)
+    )
+
+
+def _valid_widths(value: Any, *, allow_empty: bool = False) -> TypeGuard[list[int]]:
+    return (
+        isinstance(value, list) and (bool(value) or allow_empty)
+        and all(type(width) is int and width > 0 for width in value)
+        and len(value) == len(set(value))
+    )
 
 
 def completion_tier(report: dict[str, Any]) -> dict[str, Any]:
@@ -178,7 +323,10 @@ def completion_tier(report: dict[str, Any]) -> dict[str, Any]:
     """
     limits: list[dict[str, Any]] = []
     incomplete: list[str] = []
-    if report.get("pass") is True and not _stored_pass_disagrees(report):
+    contradiction = _contradictory_pass(report)
+    if contradiction:
+        incomplete.append(contradiction)
+    if report.get("pass") is True and not incomplete and not _stored_pass_disagrees(report):
         return {"tier": TIER_PASS, "checkerLimits": [], "incompleteReasons": [], "notMeasured": []}
     if report.get("pass") is True:
         incomplete.append("report label disagrees with its rows")
@@ -594,4 +742,5 @@ def with_motion(fast: dict[str, Any], motion: dict[str, Any] | None) -> dict[str
         "incompleteReasons": incomplete,
         "notMeasured": not_measured,
         "motionFamilies": motion.get("families") or {},
+        "revalidationNeeded": motion.get("revalidationNeeded") or [],
     }

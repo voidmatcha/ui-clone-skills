@@ -1,6 +1,6 @@
 # Scroll Transition Capture — Step 2B
 
-Sub-doc of [capture-transitions.md](../capture-transitions.md). Read for `scroll` / parallax / pinned transitions.
+Sub-doc of [capture-transitions.md](capture-transitions.md). Read for `scroll` / parallax / pinned transitions.
 
 Two phases: **exploration (video)** → **verification (element screenshot)**
 

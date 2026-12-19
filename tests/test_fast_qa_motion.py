@@ -103,6 +103,85 @@ def test_match_reveal_by_text_skips_empty_text() -> None:
     assert qm.match_reveal_by_text(ref, impl) == {}
 
 
+@pytest.mark.parametrize("ref_size", [(236, 70), (54, 396)])
+def test_vucko_sidebar_link_matches_link_not_its_same_text_wrapper(ref_size: tuple[int, int]) -> None:
+    # Retained Vucko C: the animated link and its static child have identical
+    # text/size; transformed link bounds can also be farther from their rest size.
+    ref = [{"idx": 4, "text": "Next 2026\n\nGoogle", "w": ref_size[0], "h": ref_size[1],
+            "signature": "div:nth-of-type(4)>a:nth-of-type(1)"}]
+    impl = [
+        {"idx": 37, "text": "Next 2026\n\nGoogle", "w": 236, "h": 70,
+         "signature": "main:nth-of-type(1)>a:nth-of-type(1)", "opacity": 1, "transform": "none"},
+        {"idx": 38, "text": "Next 2026\n\nGoogle", "w": 236, "h": 70,
+         "signature": "main:nth-of-type(1)>a:nth-of-type(1)>div:nth-of-type(1)",
+         "opacity": 1, "transform": "matrix(1, 0, 0, 1, 0, 0)"},
+    ]
+    assert qm.match_reveal_by_text(ref, impl) == {4: 37}
+    # A second link with the same identity is still ambiguous; DOM order is not evidence.
+    assert qm.match_reveal_by_text(ref, [*impl, {**impl[0], "idx": 99}]) == {}
+
+
+def test_article_context_distinguishes_repeated_ctas_without_using_position() -> None:
+    headings = ["Communication Arts: How Motion Becomes a Brand's Body Language",
+                "Brand Legacy: What Still Shapes Your Motion Today?",
+                "Motion Identity Report: How Brands are Recognized by their Motion."]
+    ref: list[dict[str, Any]] = [{"idx": n, "text": "Read article", "tag": "p", "articleHeading": heading,
+            "sectionHeading": "Home", "w": 101, "h": 36} for n, heading in enumerate(headings)]
+    impl = [{**r, "idx": r["idx"] + 10} for r in reversed(ref)]
+    assert qm.match_reveal_by_text(ref, impl) == {0: 10, 1: 11, 2: 12}
+    assert qm.match_reveal_by_text(ref[:1], [{**impl[-1], "articleHeading": "Other article"}]) == {}
+    assert qm.match_reveal_by_text(ref[:1], [{**impl[-1], "articleHeading": ""}]) == {}
+    assert qm.match_reveal_by_text(ref[:1], [impl[-1], {**impl[-1], "idx": 30}]) == {}
+
+
+def test_article_probes_capture_the_animated_article_and_its_cta_context() -> None:
+    import subprocess
+
+    # Vucko C omitted ARTICLE on impl, leaving the two same-text ref nodes
+    # (masonry LI and animated ARTICLE) competing for the sole LI counterpart.
+    harness = r"""
+const root = {tagName:'HTML', nodeType:1, parentElement:null, previousElementSibling:null,
+ matches:()=>false};
+const title = 'Brand Legacy: What Still Shapes Your Motion Today?';
+const make = (tag, text, parent, width, height) => ({
+ tagName:tag, innerText:text, nodeType:1, parentElement:parent, previousElementSibling:null,
+ classList:[], id:'', children:[], getAttribute:()=>null, hasAttribute:()=>false,
+ matches:()=>false, setAttribute:()=>{},
+ getBoundingClientRect:()=>({width,height,left:438,top:1132}),
+ closest(selector) { return selector === 'article,[role=article]' ? article : null; },
+ querySelector:()=>({textContent:title})
+});
+const li = make('LI', 'Insights\n\n'+title+'\n\nRead article',root,356,581);
+const article = make('ARTICLE',li.innerText,li,320,523);
+li.closest = ()=>null;
+const cta = make('P','Read article',article,101,36);
+const nodes = [li,article,cta];
+globalThis.document = {querySelectorAll: selector => nodes.filter(el =>
+ selector === '*' || selector.split(',').includes(el.tagName.toLowerCase()))};
+globalThis.getComputedStyle = () => ({display:'block',visibility:'visible',opacity:'0',transform:'none'});
+globalThis.scrollX = 0; globalThis.scrollY = 0;
+process.stdout.write(JSON.stringify([JSON.parse(REF_JS),JSON.parse(IMPL_JS)]));
+""".replace("REF_JS", qm._reveal_candidates_js([])).replace("IMPL_JS", qm._TEXT_CANDIDATES_JS)
+    result = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True, timeout=10)
+    ref, impl = json.loads(result.stdout)
+    assert [c["tag"] for c in impl] == ["li", "article", "p"]
+    assert ref[1]["articleHeading"] == impl[2]["articleHeading"] == (
+        "brand legacy: what still shapes your motion today?"
+    )
+    assert qm.match_reveal_by_text(ref, impl) == {0: 0, 1: 1, 2: 2}
+
+
+def test_split_text_group_preserves_its_article_context() -> None:
+    fragments = [{"idx": n, "text": text, "parentText": "Read article",
+                  "articleHeading": "Brand Legacy", "parentW": 101, "parentH": 36}
+                 for n, text in enumerate(("Read", "article"))]
+    paragraph = {"idx": 20, "text": "Read article", "articleHeading": "Brand Legacy",
+                 "w": 101, "h": 36, "signature": "article:nth-of-type(1)>p:nth-of-type(1)"}
+    resolved, unresolved = qm.match_split_text_groups({"ref-paragraph": fragments}, [paragraph])
+    assert not unresolved
+    assert resolved[0]["impl_parent"]["idx"] == 20
+
+
 def test_match_reveal_by_text_refuses_duplicates_without_identity() -> None:
     # DOM order alone cannot resolve repeated labels.
     ref = [
@@ -215,15 +294,17 @@ def test_run_reveal_trigger_no_candidates_passes(monkeypatch: Any) -> None:
 
 
 @pytest.mark.parametrize("raw", ["", "not JSON", "{}", "null"])
-def test_reveal_candidate_extraction_failure_is_unmeasurable(raw: str) -> None:
+def test_reveal_candidate_extraction_failure_is_unmeasurable(raw: str, tmp_path: Path) -> None:
     from ui_clone.fast import qa as real_qa
 
     fake_qa = MagicMock()
     fake_qa._eval_text.return_value = raw
     fake_qa._unwrap_eval_json.side_effect = real_qa._unwrap_eval_json
-    row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), fake_qa)
+    row = qm._run_reveal_trigger("ref", "impl", None, tmp_path, fake_qa)
     assert row["pass"] is False and row["status"] == "unmeasurable"
     assert row["detail"] == "reveal candidate extraction failed on ref"
+    evidence = json.loads(Path(row["evidencePath"]).read_text())
+    assert evidence["passes"][0]["error"] == row["detail"]
 
 
 @pytest.mark.parametrize("returncode", [1, 124])
@@ -418,7 +499,7 @@ def test_run_reveal_trigger_end_to_end_detects_static_impl(monkeypatch: Any) -> 
     qa._reload.assert_any_call("impl")
 
 
-def test_failed_reference_reveal_sample_is_unmeasurable(monkeypatch: Any) -> None:
+def test_failed_reference_reveal_sample_is_unmeasurable(monkeypatch: Any, tmp_path: Path) -> None:
     monkeypatch.setattr(qm.time, "sleep", lambda _s: None)
     qa = MagicMock()
     qa.DEFAULT_VIEWPORT_HEIGHT = 900
@@ -433,9 +514,14 @@ def test_failed_reference_reveal_sample_is_unmeasurable(monkeypatch: Any) -> Non
     unwrapped[2] = None  # reference sample eval failed at offset 0
     qa._eval_text.side_effect = evals
     qa._unwrap_eval_json.side_effect = unwrapped
-    row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), qa)
+    row = qm._run_reveal_trigger("ref", "impl", None, tmp_path, qa)
     assert row["pass"] is False and row["status"] == "unmeasurable"
     assert row["detail"] == "reveal state sample extraction failed on ref"
+    evidence = json.loads(Path(row["evidencePath"]).read_text())["passes"][0]
+    assert evidence["error"] == row["detail"]
+    assert evidence["diagnostics"]["refCandidates"] == ref_candidates
+    assert evidence["diagnostics"]["refSamples"] is None
+    assert evidence["diagnostics"]["implSamples"]["3"][0]["opacity"] == 1
 
 
 def test_run_reveal_trigger_flaky_failure_does_not_reproduce_on_confirm_pass(monkeypatch: Any) -> None:
@@ -552,6 +638,17 @@ def test_select_transition_targets_dedupes_and_caps() -> None:
     assert targets[0]["example"] == ".card-0"
 
 
+def test_select_transition_targets_accepts_recon_and_legacy_selectors() -> None:
+    current = {"target": "#toggle", "property": "background-color", "duration": "0.2s"}
+    legacy = {"example": ".legacy", "property": "color"}
+    transitions: list[dict[str, Any]] = [
+        {}, {"target": 123}, {"target": " "}, current,
+        {"example": " #toggle "}, legacy,
+        {"target": "#toggle", "example": ".ignored"},
+    ]
+    assert qm.select_transition_targets(transitions) == [current, legacy]
+
+
 def test_transition_fires_result_pass_when_all_fire() -> None:
     entries = [{"selector": ".a", "outcome": "pass"}, {"selector": ".b", "outcome": "skip"}]
     row = qm.transition_fires_result(entries)
@@ -583,46 +680,32 @@ def test_run_transition_fires_no_transitions_recorded() -> None:
 
 def test_run_transition_fires_skips_when_ref_shows_no_delta(monkeypatch: Any) -> None:
     qa = MagicMock()
-    qa._run_agent_browser = MagicMock()
-    same_style = json.dumps({f: "1" for f in qm.HOVER_STYLE_FIELDS})
-    qa._eval_text.return_value = same_style
-    qa._unwrap_eval_json.return_value = json.loads(same_style)
+    same_style = {f: "1" for f in qm.HOVER_STYLE_FIELDS}
+    monkeypatch.setattr(qm, "_measure_hover_delta", lambda *_args: (False, same_style, same_style))
     motion = {"transitions": [{"example": ".btn", "property": "color", "count": 5}]}
     row = qm._run_transition_fires("ref", "impl", motion, qa)
     assert row["pass"] is True
     assert row["entries"][0]["outcome"] == "skip"
 
 
-def test_run_transition_fires_detects_dead_impl_transition(monkeypatch: Any) -> None:
+@pytest.mark.parametrize("selector_key", ["target", "example"])
+def test_run_transition_fires_detects_dead_impl_transition(monkeypatch: Any, selector_key: str) -> None:
     qa = MagicMock()
-    qa._run_agent_browser = MagicMock()
-    ref_before = json.dumps({f: "1" for f in qm.HOVER_STYLE_FIELDS})
-    ref_after = {**json.loads(ref_before), "color": "rgb(255,0,0)"}
-    impl_before = json.loads(ref_before)
-    impl_after = json.loads(ref_before)  # impl: no change on hover
-    qa._eval_text.side_effect = [
-        ref_before,
-        json.dumps(ref_after),
-        json.dumps(impl_before),
-        json.dumps(impl_after),
-    ]
-    qa._unwrap_eval_json.side_effect = [
-        json.loads(ref_before),
-        ref_after,
-        impl_before,
-        impl_after,
-    ]
-    motion = {"transitions": [{"example": ".btn", "property": "color", "count": 5}]}
+    ref_before = {f: "1" for f in qm.HOVER_STYLE_FIELDS}
+    ref_after = {**ref_before, "color": "rgb(255,0,0)"}
+    monkeypatch.setattr(qm, "_measure_hover_delta", lambda session, *_args: (
+        (True, ref_before, ref_after) if session == "ref" else (False, ref_before, ref_before)
+    ))
+    motion = {"transitions": [{selector_key: ".btn", "property": "color", "duration": "0.2s"}]}
     row = qm._run_transition_fires("ref", "impl", motion, qa)
     assert row["pass"] is False
     assert row["entries"][0]["outcome"] == "fail"
+    assert row["entries"][0]["selector"] == ".btn"
 
 
-def test_run_transition_fires_unmatched_selector_on_ref() -> None:
+def test_run_transition_fires_unmatched_selector_on_ref(monkeypatch: Any) -> None:
     qa = MagicMock()
-    qa._run_agent_browser = MagicMock()
-    qa._eval_text.return_value = "null"
-    qa._unwrap_eval_json.return_value = None
+    monkeypatch.setattr(qm, "_measure_hover_delta", lambda *_args: None)
     motion = {"transitions": [{"example": ".missing", "property": "color", "count": 1}]}
     row = qm._run_transition_fires("ref", "impl", motion, qa)
     assert row["pass"] is True
@@ -728,6 +811,119 @@ def test_unmatched_reveal_pass_records_unresolved_candidates() -> None:
     row = qm._reveal_trigger_pass("ref", "impl", None, qa)
     assert row["checked"] == 0
     assert row["unresolved"][0]["text"] == "absent"
+
+
+@pytest.mark.parametrize("include_matched", [False, True])
+def test_unresolved_reveal_retains_candidate_and_sample_evidence(
+    tmp_path: Path, monkeypatch: Any, include_matched: bool,
+) -> None:
+    monkeypatch.setattr(qm.time, "sleep", lambda _: None)
+    monkeypatch.setattr(qm, "_annotate_reveal_text_variance", lambda entries, *_: entries)
+    qa = MagicMock()
+    qa.DEFAULT_VIEWPORT_HEIGHT = 900
+    qa._doc_height.return_value = 1800.0
+    candidate = {
+        "text": "work", "sectionKey": "navigation", "sectionHeading": "Navigation",
+        "x": 10, "y": 20, "w": 100, "h": 30, "opacity": 0, "transform": "none",
+        "ariaHidden": None,
+    }
+    ref = [{**candidate, "idx": 0, "signature": "main>nav>a"}]
+    impl = [
+        {**candidate, "idx": 3, "signature": "main>nav>a"},
+        {**candidate, "idx": 4, "signature": "main>nav>a>span"},
+    ]
+    ref_states: list[dict[str, Any]] = []
+    impl_states: list[dict[str, Any]] = []
+    if include_matched:
+        ref.append({**candidate, "idx": 1, "text": "our story"})
+        impl.append({**candidate, "idx": 5, "text": "our story"})
+        ref_states = [{"1": {"opacity": opacity, "transform": "none"}} for opacity in [0, 1, 1]]
+        impl_states = [{"5": {"opacity": opacity, "transform": "none"}} for opacity in [0, 1, 1]]
+    evals, unwrapped = _pass_sequence(ref, impl, ref_states, impl_states)
+    qa._eval_text.side_effect = evals
+    qa._unwrap_eval_json.side_effect = unwrapped
+    out_dir = tmp_path / "qa-attempts" / "attempt-a" / "checks" / "1440"
+
+    row = qm._run_reveal_trigger("ref", "impl", None, out_dir, qa)
+
+    assert row["pass"] is False
+    assert row["status"] == "unmeasurable"
+    assert row["checked"] == int(include_matched)
+    assert row["failures"] == []
+    assert row["reasonCounts"] == {qm._NO_COUNTERPART: 1}
+    assert "diagnostics" not in row
+    path = Path(row["evidencePath"])
+    assert path.parent == out_dir
+    evidence = json.loads(path.read_text())
+    assert evidence["schemaVersion"] == 1
+    assert len(evidence["passes"]) == 1
+    captured = evidence["passes"][0]["diagnostics"]
+    assert captured["refCandidates"] == ref
+    assert captured["implCandidates"] == impl
+    assert captured["implCandidateExtractionSucceeded"] is True
+    assert captured["matches"] == ([{"refIdx": 1, "implIdx": 5}] if include_matched else [])
+    assert captured["groupMatches"] == []
+    assert captured["requestedScrollOffsets"] == ([0, 900, 1800] if include_matched else [])
+    assert captured["refSamples"] == ({"1": [s["1"] for s in ref_states]} if include_matched else {})
+    assert captured["implSamples"] == ({"5": [s["5"] for s in impl_states]} if include_matched else {})
+
+
+def test_ambiguous_confirmation_retains_both_passes(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(qm.time, "sleep", lambda _: None)
+    qa = MagicMock()
+    qa.DEFAULT_VIEWPORT_HEIGHT = 900
+    qa._doc_height.return_value = 1800.0
+    ref = [{"idx": 0, "text": "our story", "opacity": 0, "transform": "none"}]
+    impl = [{"idx": 3, "text": "our story", "opacity": 1, "transform": "none"}]
+    ambiguous_impl = [*impl, {**impl[0], "idx": 4}]
+    ref_states = [{"0": {"opacity": opacity, "transform": "none"}} for opacity in [0, 1, 1]]
+    impl_states = [{"3": {"opacity": 1, "transform": "none"}} for _ in range(3)]
+    eval1, unwrap1 = _pass_sequence(ref, impl, ref_states, impl_states)
+    eval2, unwrap2 = _pass_sequence(ref, ambiguous_impl, [], [])
+    qa._eval_text.side_effect = eval1 + eval2
+    qa._unwrap_eval_json.side_effect = unwrap1 + unwrap2
+
+    row = qm._run_reveal_trigger("ref", "impl", None, tmp_path, qa)
+
+    assert row["pass"] is False
+    assert row["status"] == "unmeasurable"
+    assert row["failures"] == []
+    assert len(row["observedFailures"]) == 1
+    first, second = json.loads(Path(row["evidencePath"]).read_text())["passes"]
+    assert first["diagnostics"]["matches"] == [{"refIdx": 0, "implIdx": 3}]
+    assert first["diagnostics"]["refSamples"]["0"] == [s["0"] for s in ref_states]
+    assert second["diagnostics"]["implCandidates"] == ambiguous_impl
+    assert second["diagnostics"]["matches"] == []
+    assert second["unresolved"][0]["reason"] == qm._NO_COUNTERPART
+
+
+def test_reveal_evidence_write_error_preserves_verdict(tmp_path: Path) -> None:
+    blocked = tmp_path / "file"
+    blocked.write_text("not a directory")
+    original = {"name": "reveal-trigger", "pass": False, "status": "unmeasurable", "detail": "ambiguous"}
+
+    row = qm._retain_reveal_evidence(dict(original), blocked, [])
+
+    assert {key: row[key] for key in original} == original
+    assert "evidencePath" not in row
+    assert "could not retain reveal evidence" in row["evidenceError"]
+
+
+def test_confirmation_extraction_error_retains_first_pass(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(qm.time, "sleep", lambda _: None)
+    first = {
+        "checked": 1, "note": None,
+        "failures": [{"candidateId": "pair", "category": "never-reveals"}],
+        "diagnostics": {"refCandidates": [{"idx": 0, "text": "our story"}]},
+    }
+    second = {"error": "reveal candidate extraction failed on ref"}
+    monkeypatch.setattr(qm, "_reveal_trigger_pass", MagicMock(side_effect=[first, second]))
+
+    row = qm._run_reveal_trigger("ref", "impl", None, tmp_path, MagicMock())
+
+    assert row["pass"] is False and row["status"] == "unmeasurable"
+    assert row["detail"] == second["error"]
+    assert json.loads(Path(row["evidencePath"]).read_text())["passes"] == [first, second]
 
 
 def test_confirmation_missing_evidence_cannot_be_timing_noise(monkeypatch: Any) -> None:

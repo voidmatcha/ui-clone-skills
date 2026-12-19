@@ -71,3 +71,22 @@ def test_percentage_stroke_dashoffset_remains_different(tmp_path: Path) -> None:
     out = _run(tmp_path, {"pc-o-loop": [{"stop": "100%", "stroke-dashoffset": "200"}]},
                {"pc-o-loop": [{"stop": "100%", "stroke-dashoffset": "200%"}]})
     assert "-> WARN" in (out / "keyframes-diff-result.txt").read_text().splitlines()[0]
+
+
+def test_disconnected_animation_warns_in_all_receipts(tmp_path: Path) -> None:
+    rules = {"slide": [{"stop": "100%", "transform": "translateX(100px)"}]}
+    binding = dict(duration="1s", delay="0s", easing="ease", iterations="1", direction="normal",
+                   fill="both", playState="running", timeline="auto", pseudo="")
+    out = _run(tmp_path, {"keyframes": rules, "used": ["slide"], "bindings": {"slide": [binding]}},
+               {"keyframes": rules, "used": [], "bindings": {}})
+    payload = json.loads((out / "keyframes-diff.json").read_text())
+    assert payload["bindingDiffs"] == [{"name": "slide", "prop": "count", "ref": 1, "impl": 0}]
+    assert "-> WARN" in (out / "keyframes-diff-result.txt").read_text()
+    assert "slide.count" in (out / "keyframes-diff.md").read_text()
+
+
+def test_live_unused_rules_are_inventory_only(tmp_path: Path) -> None:
+    out = _run(tmp_path, {"keyframes": {"unused": [{"stop": "0%", "opacity": "1"}]}, "used": [], "bindings": {}},
+               {"keyframes": {}, "used": [], "bindings": {}})
+    assert "-> PASS" in (out / "keyframes-diff-result.txt").read_text()
+    assert json.loads((out / "keyframes-diff.json").read_text())["only_ref"] == ["unused"]

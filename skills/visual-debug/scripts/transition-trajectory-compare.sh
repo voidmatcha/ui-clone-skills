@@ -127,8 +127,19 @@ PY
 
 # Open both sites once; reuse the session for every scroll-sample point so
 # scroll-scrub timelines stay continuous instead of re-initializing per probe.
+ENTRY_QA=""
+if [ -f "$DIR/fast-qa.json" ]; then ENTRY_QA="$DIR/fast-qa.json"; fi
+ENTRY_KEY="$(ab_scroll_entry "$ENTRY_QA" "$ORIG_URL" "$IMPL_URL" "$VIEW_W")" || exit 2
 ab_open_at_viewport "$SESSION_REF"  "$ORIG_URL" "$VIEW_W" "$VIEW_H" "$((WAIT_REF / 1000))"
 ab_open_at_viewport "$SESSION_IMPL" "$IMPL_URL" "$VIEW_W" "$VIEW_H" "$((WAIT_IMPL / 1000))"
+if [ -n "$ENTRY_KEY" ]; then
+  for side in ref impl; do
+    session="$SESSION_REF"
+    if [ "$side" = impl ]; then session="$SESSION_IMPL"; fi
+    ab_scroll_entry "$ENTRY_QA" "$ORIG_URL" "$IMPL_URL" "$VIEW_W" \
+      "$ENTRY_KEY" "$session" "$side" "$OUT_DIR/entry/$side" || exit 2
+  done
+fi
 
 # Dynamic-element masking (end-to-end run): trajectory compares FULL frames at
 # matched scroll fractions, so content whose state is TIME-coupled — video
@@ -138,9 +149,10 @@ ab_open_at_viewport "$SESSION_IMPL" "$IMPL_URL" "$VIEW_W" "$VIEW_H" "$((WAIT_IMP
 # dynamic families section-compare masks: base media tags + transition-spec
 # entries declared dynamic:true. Media poster siblings are time-coupled to
 # video readiness too, so mask only images immediately paired with a video;
-# ordinary static images remain fidelity evidence. Both sides get the
-# identical mask, so this cannot hide a one-sided defect.
-DYN_SELECTORS="canvas, video, img:has(+ video), video + img, iframe, nav, [class*=\"slideshow\"], [class*=\"carousel\"], section:has(canvas), [class*=\"playground\"]:has(canvas)"
+# ordinary static images remain fidelity evidence. A class substring can
+# match a whole section on just one side even with identical selector lists.
+# Keep carousels and slideshows visible unless explicitly declared dynamic.
+DYN_SELECTORS="canvas, video, img:has(+ video), video + img, iframe, nav, section:has(canvas), [class*=\"playground\"]:has(canvas)"
 if [ -f "$DIR/transition-spec.json" ]; then
   EXTRA_DYN=$(python3 - "$DIR/transition-spec.json" <<'PY' 2>/dev/null || true
 import json, sys
@@ -635,10 +647,20 @@ for pct in $TRAJECTORY_POINTS; do
   # session's freshly rasterized native-scroll tiles before its final frame.
   agent-browser --session "$SESSION_REF" screenshot "$OUT_DIR/ref/.warmup.png" >/dev/null
   sleep 0.1
-  agent-browser --session "$SESSION_REF" screenshot "$REF_PNG" >/dev/null
+  if [ -n "${UI_CLONE_AUTOPLAY_PLAN:-}" ]; then
+    python3 "$_SCRIPT_DIR/../../../ui_clone/fast/autoplay.py" "$SESSION_REF" ref \
+      "$OUT_DIR/autoplay/$pct" "$REF_PNG" || exit 2
+  else
+    agent-browser --session "$SESSION_REF" screenshot "$REF_PNG" >/dev/null
+  fi
   agent-browser --session "$SESSION_IMPL" screenshot "$OUT_DIR/impl/.warmup.png" >/dev/null
   sleep 0.1
-  agent-browser --session "$SESSION_IMPL" screenshot "$IMPL_PNG" >/dev/null
+  if [ -n "${UI_CLONE_AUTOPLAY_PLAN:-}" ]; then
+    python3 "$_SCRIPT_DIR/../../../ui_clone/fast/autoplay.py" "$SESSION_IMPL" impl \
+      "$OUT_DIR/autoplay/$pct" "$IMPL_PNG" || exit 2
+  else
+    agent-browser --session "$SESSION_IMPL" screenshot "$IMPL_PNG" >/dev/null
+  fi
 
   if [ ! -s "$REF_PNG" ] || [ ! -s "$IMPL_PNG" ]; then
     printf "| %s%% | ERROR | — | ⚠️ |\n" "$pct" >> "$REPORT"

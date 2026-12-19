@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import subprocess
 
+import pytest
+
 from ui_clone.fast import scroll_driver
 
 
@@ -86,6 +88,142 @@ const getComputedStyle = () => ({overflowY: 'auto'});
     assert json.loads(diagnostic) == {
         "driver": "locomotive", "offset": 0,
     }
+
+
+_LEXICAL_LOCOMOTIVE_SETUP = """
+const innerHeight = 633;
+const root = {scrollHeight: 2779, clientHeight: 2775, scrollTop: 0};
+const window = {scrollY: 500, scroll: () => {},
+  scrollTo: () => {throw Error('native scroll used')}};
+const document = {
+  documentElement: {scrollHeight: 633}, body: {scrollHeight: 633},
+  querySelectorAll: selector => selector === '*' || selector.includes('data-scroll-container') ? [root] : []
+};
+const getComputedStyle = () => ({overflowY: 'visible'});
+const instance = {limit: {y: 2142}, scroll: {y: 0}};
+let scroll = {el: root, scroll: {instance}, scrollTo: (y, options) => {
+  if (options.duration !== 0 || options.disableLerp !== true) throw Error('smooth scroll requested');
+  instance.scroll.y = Math.max(0, Math.min(y, instance.limit.y));
+}};
+// A native accessor or an incomplete proxy is not proof of a virtual driver.
+window.ScrollTrigger = {getScrollFunc: () => () => 0, maxScroll: () => 4};
+"""
+
+
+def test_lexical_locomotive_uses_real_virtual_extent_and_target() -> None:
+    expression = (
+        "(() => ({height: " + scroll_driver.height_script()
+        + ", requested: " + scroll_driver.scroll_script(900)
+        + ", position: " + scroll_driver.position_script()
+        + ", diagnostic: " + scroll_driver.diagnostic_script()
+        + ", driver: " + scroll_driver.driver_script() + "}))()"
+    )
+    result = _run_node(_LEXICAL_LOCOMOTIVE_SETUP, expression)
+    assert isinstance(result, dict)
+    assert (result["height"], result["requested"], result["position"]) == (2775, 900, 900)
+    assert scroll_driver.parse_driver(result["driver"]) == {"driver": "locomotive"}
+    assert json.loads(result["diagnostic"]) == {"driver": "locomotive", "offset": 900}
+
+
+def test_lexical_locomotive_zero_position_does_not_use_native_offset() -> None:
+    assert _run_node(_LEXICAL_LOCOMOTIVE_SETUP, scroll_driver.position_script()) == 0
+    diagnostic = _run_node(_LEXICAL_LOCOMOTIVE_SETUP, scroll_driver.diagnostic_script())
+    assert isinstance(diagnostic, str)
+    assert json.loads(diagnostic) == {"driver": "locomotive", "offset": 0}
+
+
+@pytest.mark.parametrize("binding", ["lexical", "element"])
+@pytest.mark.parametrize("document_height", [3824, 4100])
+def test_locomotive_native_engine_uses_current_document_height_without_adding_viewport(
+    binding: str, document_height: int,
+) -> None:
+    setup = _LEXICAL_LOCOMOTIVE_SETUP.replace("const innerHeight = 633;", "const innerHeight = 900;")
+    setup += f"""
+// Locomotive 4 Core initializes limit from html.offsetHeight. Native never
+// replaces it with a maximum scroll distance, even after content changes.
+scroll.scroll.namespace = 'locomotive';
+scroll.scroll.context = 'smartphone';
+scroll.smooth = true;
+scroll.smartphone = {{smooth: false}};
+instance.limit.y = 3824;
+document.documentElement.scrollHeight = {document_height};
+document.body.scrollHeight = {document_height};
+"""
+    if binding == "element":
+        setup += "\nroot.scroller = scroll; scroll = window.scroll;"
+    assert _run_node(setup, scroll_driver.height_script()) == document_height
+    assert scroll_driver.parse_driver(_run_node(setup, scroll_driver.driver_script())) == {"driver": "locomotive"}
+
+
+def test_locomotive_smooth_engine_keeps_limit_plus_viewport_for_mobile_overrides() -> None:
+    setup = _LEXICAL_LOCOMOTIVE_SETUP + """
+// The active Smooth engine owns setScrollLimit; do not infer mode from the
+// top-level smooth flag, a mobile viewport, or native document dimensions.
+scroll.scroll.namespace = 'locomotive';
+scroll.scroll.setScrollLimit = () => {};
+scroll.scroll.context = 'smartphone';
+scroll.smooth = false;
+scroll.smartphone = {smooth: true};
+document.documentElement.scrollHeight = 4000;
+document.body.scrollHeight = 4000;
+"""
+    assert _run_node(setup, scroll_driver.height_script()) == 2775
+
+
+def test_uninitialized_lexical_scroll_does_not_break_native_driver() -> None:
+    setup = """
+const innerHeight = 900;
+const window = {scrollY: 0};
+const document = {documentElement: {scrollHeight: 3000}, body: {scrollHeight: 3000},
+  querySelectorAll: () => []};
+const getComputedStyle = () => ({overflowY: 'auto'});
+"""
+    expression = "(() => { const receipt = " + scroll_driver.driver_script() + "; return receipt; let scroll; })()"
+    assert scroll_driver.parse_driver(_run_node(setup, expression)) == {"driver": "native"}
+
+
+@pytest.mark.parametrize("binding", ["options: {el: root}", "scroll: {el: root, instance}"])
+def test_lexical_locomotive_accepts_supported_instance_root_bindings(binding: str) -> None:
+    setup = _LEXICAL_LOCOMOTIVE_SETUP.replace("el: root, scroll: {instance}", "scroll: {instance}, " + binding)
+    assert scroll_driver.parse_driver(_run_node(setup, scroll_driver.driver_script())) == {"driver": "locomotive"}
+
+
+@pytest.mark.parametrize("candidate", [
+    "window.scroll", "{}", "null",
+    "{scrollTo: () => {}, scroll: {instance}}",
+    "{el: {}, scrollTo: () => {}, scroll: {instance}}",
+    "{el: root, scrollTo: () => {}, scroll: {instance: {limit: {y: NaN}, scroll: {y: 0}}}}",
+    "{el: root, scrollTo: () => {}, scroll: {instance: {limit: {y: 2000}, scroll: {y: '0'}}}}",
+])
+def test_unbound_or_malformed_lexical_locomotive_does_not_claim_driver(candidate: str) -> None:
+    setup = _LEXICAL_LOCOMOTIVE_SETUP + f"\nscroll = {candidate};"
+    receipt = scroll_driver.parse_driver(_run_node(setup, scroll_driver.driver_script()))
+    assert receipt is not None and receipt["driver"] != "locomotive"
+
+
+@pytest.mark.parametrize("proxy", [
+    "{getScrollFunc: () => () => 0, maxScroll: () => 4}",
+    "{getScrollFunc: () => null, maxScroll: () => NaN}",
+    "{getScrollFunc: () => {throw Error('not a driver')}, maxScroll: () => 2000}",
+])
+def test_scrolltrigger_presence_does_not_turn_native_scroll_into_virtual_driver(proxy: str) -> None:
+    setup = _LEXICAL_LOCOMOTIVE_SETUP + f"""
+scroll = window.scroll;
+window.ScrollTrigger = {proxy};
+document.querySelectorAll = () => [];
+document.documentElement.scrollHeight = 3000;
+window.scrollTo = options => {{window.scrollY = options.top;}};
+"""
+    expression = (
+        "(() => ({height: " + scroll_driver.height_script()
+        + ", requested: " + scroll_driver.scroll_script(900)
+        + ", position: " + scroll_driver.position_script()
+        + ", driver: " + scroll_driver.driver_script() + "}))()"
+    )
+    result = _run_node(setup, expression)
+    assert isinstance(result, dict)
+    assert (result["height"], result["requested"], result["position"]) == (3000, 900, 900)
+    assert scroll_driver.parse_driver(result["driver"]) == {"driver": "native"}
 
 
 def test_element_scroll_height_and_position_share_driver() -> None:

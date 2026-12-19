@@ -212,7 +212,7 @@ for f in skills/*/SKILL.md; do
       err "broken ref: $f → $ref"
       broken_refs=$((broken_refs + 1))
     fi
-  done < <(grep -oE '\.\./[a-zA-Z_-]+/[a-zA-Z0-9_./-]+\.(md|sh|json)' "$f" 2>/dev/null | sort -u)
+  done < <(grep -oE '(\.\./)+[a-zA-Z_-]+/[a-zA-Z0-9_./-]+\.(md|sh|json)' "$f" 2>/dev/null | sort -u)
 done
 [ "$broken_refs" -eq 0 ] && ok "all cross-refs resolve"
 

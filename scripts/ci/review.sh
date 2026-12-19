@@ -77,7 +77,7 @@ fi
 section "Step numbering"
 
 # bundle-analysis.md belongs to the default flow's recon step (Step 1)
-if head -1 skills/ui-reverse-engineering/bundle-analysis.md | grep -q "Step 1"; then
+if head -1 skills/ui-reverse-engineering/references/bundle-analysis.md | grep -q "Step 1"; then
   ok "bundle-analysis.md: Step 1"
 else
   err "bundle-analysis.md: title should say Step 1 (default-flow recon)"
@@ -283,7 +283,7 @@ fi
 # Lower SUBPROCESS_NO_TIMEOUT_BASELINE as call-sites are fixed. Opt-in
 # integration tests carry their own generous timeouts and are excluded.
 section "Subprocess timeouts"
-SUBPROCESS_NO_TIMEOUT_BASELINE=123
+SUBPROCESS_NO_TIMEOUT_BASELINE=122
 NO_TIMEOUT_COUNT=$(python3 scripts/ci/review_checks.py count-subprocess-without-timeout 2>/dev/null || echo "ERR")
 if [ "$NO_TIMEOUT_COUNT" = "ERR" ]; then
   warn "could not scan tests for un-timed subprocess calls (python3 failed)"

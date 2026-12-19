@@ -296,6 +296,41 @@ def test_named_import_present_in_resolved_module_passes(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+@pytest.mark.parametrize("requested,valid", [
+    ("DotLottie, DotLottieWorker", True),
+    ("DotLottie, MissingExport", False),
+    ("ae", False),
+    ("$", False),
+])
+def test_minified_vendor_aliased_exports(tmp_path: Path, requested: str, valid: bool) -> None:
+    """Vucko health rejected official dotlottie-web 0.75.0's same-line export tail."""
+    impl = _impl_with_app(tmp_path, f"import {{ {requested} }} from './lib/vendor.js';\n")
+    (impl / "src/lib/vendor.js").write_text(
+        "const ae=class{},$=class{};export{ae as DotLottie,$ as DotLottieWorker};\n"
+        "//# sourceMappingURL=index.js.map\n", encoding="utf-8",
+    )
+    proc = _run(impl, "--check")
+    assert proc.returncode == (0 if valid else 3), proc.stdout + proc.stderr
+    if not valid:
+        assert f"does not export {requested.split(', ')[-1]}" in proc.stderr
+        assert "does not export DotLottie" not in proc.stderr
+
+
+@pytest.mark.parametrize("decoy", [
+    'const worker = "var fake=1;export{fake as MissingExport};";',
+    "const worker = `var fake=1;export{fake as MissingExport};`;",
+    "/* bundled worker;export{fake as MissingExport}; */",
+    "// bundled worker;export{fake as MissingExport};\n",
+    r"const pattern = /;export{fake as MissingExport};/;",
+])
+def test_export_text_inside_worker_payload_or_comment_is_not_a_binding(tmp_path: Path, decoy: str) -> None:
+    impl = _impl_with_app(tmp_path, "import { MissingExport } from './lib/vendor.js';\n")
+    (impl / "src/lib/vendor.js").write_text(decoy + "\nconst ae=1;export{ae as DotLottie};\n", encoding="utf-8")
+    proc = _run(impl, "--check")
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert "does not export MissingExport" in proc.stderr
+
+
 def test_whole_clause_type_import_is_not_checked_as_runtime_export(
     tmp_path: Path,
 ) -> None:

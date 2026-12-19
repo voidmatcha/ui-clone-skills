@@ -75,7 +75,7 @@ LOCAL_CLI_BIN="$LOCAL_BIN_DIR/ui-clone"
 CODEX_PUBLIC_SKILLS="ui-reverse-engineering ui-capture visual-debug"
 AGENTS_SKILLS_DIR="${AGENTS_SKILLS_DIR:-$HOME/.agents/skills}"
 PUBLIC_SKILLS_OWNERSHIP="$HOME/.config/ui-clone-skills/public-skills.json"
-CODEX_PLUGIN_PROJECTION_ITEMS=".claude-plugin .codex-plugin bin hooks scripts ui_clone docs README_detail AGENTS.md README.md package.json pyproject.toml uv.lock LICENSE.txt"
+CODEX_PLUGIN_PROJECTION_ITEMS=".claude-plugin .codex-plugin bin hooks scripts ui_clone docs README_detail AGENTS.md README.md package.json package-lock.json pyproject.toml uv.lock LICENSE.txt"
 CODEX_PLUGIN_PROJECTION_KEEP="$CODEX_PLUGIN_PROJECTION_ITEMS skills"
 # Claude and Codex cannot share one source directory. Codex reads its install
 # in place, so symlinks keep it live with the checkout; `claude plugin install`
@@ -264,6 +264,12 @@ ensure_agent_browser() {
   act "Installing agent-browser globally via npm"
   npm install -g agent-browser
   ok "agent-browser"
+}
+
+ensure_motion_runtime() {
+  act "Preparing pinned motion recorder runtime"
+  node "$REPO_ROOT/scripts/extract/motion-runtime.mjs" --install
+  ok "motion recorder runtime"
 }
 
 uv_sync() {
@@ -700,8 +706,12 @@ from pathlib import Path
 source = Path(os.environ["SOURCE_ROOT"])
 cache = Path(os.environ["CACHE_ROOT"])
 
+runtime_names = set(os.environ["RUNTIME_NAMES"].split())
 for src in sorted(path for path in source.rglob("*") if path.is_file()):
     rel = src.relative_to(source)
+    # A local CLI smoke test can recreate bytecode after source staging.
+    if runtime_names.intersection(rel.parts) or src.suffix in (".pyc", ".pyo"):
+        continue
     dst = cache / rel
     if not dst.is_file():
         print(f"missing:{rel}")
@@ -712,7 +722,6 @@ for src in sorted(path for path in source.rglob("*") if path.is_file()):
 # Limit the reverse comparison to directories owned by the shipped source.
 # Hosts may add private metadata at the cache root. Prune environments before
 # walking them: a uv environment contains many legitimate cache-only sources.
-runtime_names = set(os.environ["RUNTIME_NAMES"].split())
 for directory in sorted(path for path in source.iterdir() if path.is_dir()):
     cached_directory = cache / directory.name
     for root, dirs, files in os.walk(cached_directory):
@@ -1191,7 +1200,7 @@ assert_claude_plugin_source_sane() {
     return 1
   fi
 
-  if have claude && ! claude plugin validate "$dst" >/dev/null 2>&1; then
+  if [ "$INSTALL_CLAUDE" -eq 1 ] && have claude && ! claude plugin validate "$dst" >/dev/null 2>&1; then
     warn "claude plugin validate declined $dst — continuing, but the host may reject this plugin"
   fi
 }
@@ -1423,9 +1432,10 @@ register_codex_marketplace() {
   # fixing the pattern is what made the latent bug live. A herestring has no
   # pipeline, so pipefail has nothing to observe.
   local codex_listing
-  codex_listing="$(codex plugin list 2>/dev/null || true)"
+  # Listing every remote catalog can stall an entirely local refresh.
+  codex_listing="$(codex plugin list --marketplace "$CODEX_MARKETPLACE_NAME" 2>/dev/null || true)"
   if grep -qE "(^|[[:space:]])${PLUGIN_NAME}@${CODEX_MARKETPLACE_NAME}[[:space:]]+installed" <<<"$codex_listing" &&
-     verify_codex_plugin_delivered; then
+     verify_codex_plugin_delivered >/dev/null 2>&1; then
     skip "Codex plugin $PLUGIN_NAME@$CODEX_MARKETPLACE_NAME"
     CODEX_DELIVERY_PROVEN=1
   elif codex plugin add "$PLUGIN_NAME@$CODEX_MARKETPLACE_NAME" >/dev/null 2>&1; then
@@ -2179,6 +2189,7 @@ main() {
     ensure_dssim
     ensure_node_npm
     ensure_agent_browser
+    ensure_motion_runtime
 
     section "Python deps"
     uv_sync
@@ -2240,7 +2251,7 @@ main() {
       Codex:       run install.sh --codex-only, then verify codex plugin list shows ${PLUGIN_NAME}@${CODEX_MARKETPLACE_NAME} installed
 
   Verify deps:
-      agent-browser --version && uv --version && ffmpeg -version | head -1
+      agent-browser --session install-check --version && uv --version && ffmpeg -version | head -1
 EOF
   else
     echo "  Next step:"
@@ -2256,7 +2267,7 @@ EOF
       cat <<EOF
 
       Codex: restart the CLI to pick up the registered marketplace plugin.
-             Verify plugin: codex plugin list | grep '${PLUGIN_NAME}@${CODEX_MARKETPLACE_NAME}'
+             Verify plugin: codex plugin list --marketplace $CODEX_MARKETPLACE_NAME | grep '${PLUGIN_NAME}@${CODEX_MARKETPLACE_NAME}'
              Source: ${CODEX_PLUGIN_DIR} is a public-skill projection symlinked to ${REPO_ROOT}
              The default workflow is skills-only and needs no project hook setup.
              Optional guards: ui-clone hooks enable --project-root <clone-project>
@@ -2266,7 +2277,7 @@ EOF
     cat <<EOF
 
   Verify deps:
-      agent-browser --version && uv --version && ffmpeg -version | head -1
+      agent-browser --session install-check --version && uv --version && ffmpeg -version | head -1
 EOF
   fi
 

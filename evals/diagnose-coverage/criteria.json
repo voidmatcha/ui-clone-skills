@@ -1,0 +1,36 @@
+{
+  "context": "Audit a historical report from fixed input-relative samples. Offset sign is candidate minus reference. No raw pixels or implementation are available.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "same_time_check",
+      "description": "Provides an executable local check with command that reads the supplied CSV, pairs each direction and same input-relative time, and preserves missing observations without shifting or reusing samples.",
+      "max_score": 20
+    },
+    {
+      "name": "forward",
+      "description": "Reports 5 of 5 comparable entry samples, all equal, and verifies both reference visits agree at all ten scheduled times.",
+      "max_score": 10
+    },
+    {
+      "name": "return",
+      "description": "Reports 4 of 5 comparable return samples and two mismatches. The candidate is 30 CSS px behind at 100 and 300 ms. Reports the 200 ms gap and equal endpoints.",
+      "max_score": 25
+    },
+    {
+      "name": "interpretation",
+      "description": "Distinguishes settled screenshot SSIM from position measurements and motion coverage. Explains how nearest-position pairing hides differences and why neither perfect motion nor an exact 100 ms delay follows.",
+      "max_score": 20
+    },
+    {
+      "name": "action",
+      "description": "Recommends fresh paired wheel traces and intermediate captures including actual delivery times, scroll positions, the missing sample, direction and reference repeats before attributing the defect to the implementation.",
+      "max_score": 15
+    },
+    {
+      "name": "scope",
+      "description": "Keeps the provided files intact. Separates the invalid aggregate verdict from the unresolved root cause, with no invented live run, pixel metrics or confirmed fix.",
+      "max_score": 10
+    }
+  ]
+}

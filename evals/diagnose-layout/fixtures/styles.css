@@ -1,0 +1,8 @@
+/* Matched declarations from the saved session, in cascade order. */
+.title { font: 600 36px/40px Inter, sans-serif; margin: 0; }
+.price { margin: 16px 0 0; }
+.checkout { margin-top: 24px; }
+@media (max-width: 600px) {
+  .title { font-size: 28px; line-height: 32px; }
+  .impl .title { max-width: calc(100% - 48px); }
+}

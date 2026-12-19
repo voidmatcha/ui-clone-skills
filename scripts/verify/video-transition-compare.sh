@@ -5,8 +5,9 @@
 #
 # FPS policy: all video frame extraction in this repo uses 60fps. FPS=60 is the
 # canonical default below; override only if a target site renders at a lower rate.
-# Live recordings must have the requested native cadence; extraction cannot
+# Live encoded streams must have the requested cadence; extraction cannot
 # manufacture temporal evidence by duplicating lower-rate source frames.
+# Encoded stream metadata alone does not prove native browser frame delivery.
 #
 # Usage:
 #   bash video-transition-compare.sh <session> <orig-url> <impl-url> <output-dir> <action-script>
@@ -121,10 +122,8 @@ VIDEO_COMPARE_TARGET_STATIC_NOISE_THRESHOLD="6%"
 # layer can move by about 5% while WebM edge residue affects too few pixels to
 # cross the ROI's 5%-area change threshold.
 VIDEO_COMPARE_TARGET_TIMING_NOISE_THRESHOLD="4%"
-# Independent 10fps WebM encodes can emit an isolated keyframe-residue change
-# long after a CSS hover arc has settled. Keep the first continuous action-era
-# cluster; a real long transition keeps producing adjacent 10fps source
-# samples, while a change after a 0.5-second settled gap is encoder residue.
+# Separate clusters after a 0.5-second gap at 60 fps. Ignore isolated late
+# changes such as encoder residue, and retain sustained subsequent motion.
 VIDEO_COMPARE_TARGET_TIMING_CLUSTER_GAP_FRAMES="30"
 # Independent hover recordings can disagree for up to three source samples at
 # action onset. Classify by elapsed time, not extracted row count: a 10fps WebM
@@ -502,6 +501,20 @@ echo ""
 
 mkdir -p "$OUT_DIR"/{ref-video,impl-video,ref-frames,impl-frames,diff-frames}
 
+SCROLL_INPUT_ACTIVE=0
+SCROLL_INPUT_HELPER="$VMC_SCRIPT_DIR/../../ui_clone/fast/scroll_input.py"
+if [[ "$ACTION" == scroll-input:* ]]; then
+  SCROLL_INPUT_ACTIVE=1
+  if [[ "${UI_CLONE_VMC_SKIP_RECORD:-0}" == "1" || "$SKIP_SSIM" == "true" || "$TIMING_ONLY" == "true" ]]; then
+    echo "UNMEASURABLE: scroll-input requires live full-viewport pixel comparison" >&2
+    exit 2
+  fi
+  python3 "$SCROLL_INPUT_HELPER" resolve "${VIDEO_COMPARE_SCROLL_SPEC:-}" "${ACTION#scroll-input:}" \
+    "$OUT_DIR/scroll-input-plan.json" "$VIEW_W" "$VIEW_H" || exit 2
+  RECORD_DURATION=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["contract"]["durationSeconds"])' "$OUT_DIR/scroll-input-plan.json")
+  RECORD_WINDOW_DURATION="$RECORD_DURATION"
+  UI_CLONE_VMC_SELF_CALIBRATE=1
+fi
 TARGET_ROI_SELECTOR=""
 # Names the action in the UNMEASURABLE messages shared by click and hover captures.
 TARGET_ACTION_KIND="hover"
@@ -510,12 +523,144 @@ case "$ACTION" in
   hover:*) TARGET_ROI_SELECTOR="${ACTION#hover:}" ;;
   hover-and-out:*) TARGET_ROI_SELECTOR="${ACTION#hover-and-out:}" ;;
 esac
+# Declared selector actions can require real input before the target exists.
+# Wrappers pass the spec, preserving click:/hover: ROI and calibration semantics.
+resolve_selector_setup() {
+  python3 - "${VIDEO_COMPARE_TRANSITION_SPEC:-}" "${VIDEO_COMPARE_TARGET_ID:-}" \
+    "$TARGET_ROI_SELECTOR" "$TARGET_ACTION_KIND" "${VIDEO_COMPARE_AFFECTED_SELECTOR:-}" \
+    "$OUT_DIR/selector-setup.json" "${VIDEO_COMPARE_SETUP_TIMEOUT_SECONDS:-60}" <<'PY'
+import hashlib
+import json
+import math
+import sys
+from pathlib import Path
+
+spec_name, target_id, selector, kind, affected, output, timeout_raw = sys.argv[1:]
+plan = {"enabled": False, "selector": selector, "affectedSelector": affected or selector}
+try:
+    timeout = float(timeout_raw)
+    if not math.isfinite(timeout) or not 0 < timeout <= 120:
+        raise ValueError("setup timeout must be finite, >0 and <=120 seconds")
+    if spec_name and selector:
+        spec_path = Path(spec_name).resolve(strict=True)
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        rows = spec["transitions"]
+        if not isinstance(rows, list):
+            raise ValueError("transition rows must be an array")
+        matches = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("malformed transition row")
+            trigger = row.get("trigger", "")
+            trigger = trigger.get("type", "") if isinstance(trigger, dict) else trigger
+            raw = row.get("selector") or row.get("target") or ""
+            if not isinstance(raw, str):
+                raise ValueError("malformed transition selector")
+            selectors = [raw] + [part.strip() for part in raw.split(",")]
+            if str(trigger).startswith(kind) and selector in selectors:
+                matches.append(row)
+        named = [row for row in matches if str(row.get("id") or row.get("name") or row.get("selector") or "") == target_id]
+        if target_id:
+            if not named:
+                raise ValueError("declared target id does not match selector and trigger")
+            matches = named
+        contracts = {(json.dumps(row.get("setupScript")), json.dumps(row.get("affectedSelector"))) for row in matches}
+        if len(contracts) > 1:
+            raise ValueError("ambiguous selector setup declarations")
+        if matches:
+            row = matches[0]
+            if "affectedSelector" in row:
+                value = row["affectedSelector"]
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError("affectedSelector must be a non-empty string")
+                if affected and affected != value:
+                    raise ValueError("affectedSelector conflicts with caller")
+                plan["affectedSelector"] = value
+            if "setupScript" in row:
+                value = row["setupScript"]
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError("setupScript must be a non-empty path")
+                path = Path(value)
+                path = (spec_path.parent / path).resolve(strict=True) if not path.is_absolute() else path.resolve(strict=True)
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                plan.update(enabled=True, script=str(path), scriptSha256=digest,
+                            timeoutSeconds=timeout, transitionSpec=str(spec_path))
+    plan["status"] = "ready"
+except (OSError, ValueError, KeyError, TypeError) as exc:
+    plan.update(status="unmeasurable", error=str(exc))
+Path(output).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+if plan["status"] != "ready":
+    print("UNMEASURABLE: selector setup declaration: " + str(plan["error"]), file=sys.stderr)
+    raise SystemExit(2)
+PY
+}
+
+run_selector_setup() {  # <session> <ref|impl|refcal>
+  python3 - "$OUT_DIR/selector-setup.json" "$1" "$2" "$OUT_DIR/$2-video" <<'PY'
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+plan_path, session, side, directory = sys.argv[1:]
+receipt = {"session": session, "side": side, "phase": "after-record-before-roi",
+           "startedAt": time.time(), "status": "unmeasurable"}
+started = time.monotonic()
+out = Path(directory)
+out.mkdir(parents=True, exist_ok=True)
+try:
+    plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
+    if plan.get("status") != "ready":
+        raise ValueError("setup declaration is not ready")
+    if plan.get("enabled") is False:
+        raise SystemExit(0)
+    script = Path(plan["script"])
+    receipt.update(script=str(script), scriptSha256=plan["scriptSha256"],
+                   selector=plan["selector"], affectedSelector=plan["affectedSelector"],
+                   timeoutSeconds=plan["timeoutSeconds"])
+    if hashlib.sha256(script.read_bytes()).hexdigest() != plan["scriptSha256"]:
+        raise ValueError("setup script changed after declaration")
+    with (out / "setup.log").open("wb") as log:
+        process = subprocess.Popen(["bash", str(script), session], stdin=subprocess.DEVNULL,
+                                   stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            code = process.wait(timeout=plan["timeoutSeconds"])
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait(timeout=5)
+            receipt["timedOut"] = True
+            raise ValueError("setup action exceeded its deadline") from None
+    receipt["exitCode"] = code
+    if code != 0:
+        raise ValueError(f"setup action failed (exit {code})")
+    if hashlib.sha256(script.read_bytes()).hexdigest() != plan["scriptSha256"]:
+        raise ValueError("setup script changed during execution")
+    receipt["status"] = "pass"
+except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+    receipt["error"] = str(exc)
+receipt.update(finishedAt=time.time(), durationSeconds=time.monotonic() - started)
+(out / "setup.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+if receipt["status"] != "pass":
+    print(f"UNMEASURABLE: {side} selector setup: {receipt['error']}", file=sys.stderr)
+    raise SystemExit(2)
+print(f"Selector setup {side}: pass; evidence={out / 'setup.json'}; sha256={receipt['scriptSha256']}")
+PY
+}
+
+resolve_selector_setup || exit 2
+SELECTOR_SETUP_ENABLED=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["enabled"]))' "$OUT_DIR/selector-setup.json")
+VIDEO_COMPARE_AFFECTED_SELECTOR=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["affectedSelector"])' "$OUT_DIR/selector-setup.json")
 TARGET_MEASURE_SELECTOR="${VIDEO_COMPARE_AFFECTED_SELECTOR:-$TARGET_ROI_SELECTOR}"
 TARGET_ROI_FORCED_MATCH_INDEX=""
 TARGET_ROI_FORCED_SCROLL_Y=""
 # Comparison output directories may be reused by bounded retry callers. Remove
 # only generated per-run sidecars and target-delta directories before the new
 # verdict so a prior AA rescue cannot leak into this comparison.
+rm -f "$OUT_DIR/"{ref,impl,refcal}-video/setup.{json,log}
 rm -f \
   "$OUT_DIR/diff-frames/"*.txt \
   "$OUT_DIR/target-aa-filter.json" \
@@ -1854,6 +1999,12 @@ PY
     sleep "$RECORD_DURATION"
     agent-browser --session "$session" mouse move "$away_x" "$away_y" 2>&1 | head -1
     sleep "$RECORD_DURATION"
+  elif [[ "$action" == scroll-input:* ]]; then
+    capture_action_onset "$session" "$action_onset_file" || return 2
+    local side_dir side
+    side_dir=$(dirname "$action_onset_file")
+    side=$(basename "$side_dir"); side="${side%-video}"
+    python3 "$SCROLL_INPUT_HELPER" run "$OUT_DIR/scroll-input-plan.json" "$session" "$side" "$side_dir" || return 2
   elif [[ -f "$action" ]]; then
     # Custom script
     bash "$action" "$session"
@@ -2036,6 +2187,7 @@ FREEZE_STEADY_JS="(async () => { const vids = Array.from(document.querySelectorA
 FREEZE_IMMEDIATE_JS="(() => { try { HTMLMediaElement.prototype.play = function () { return Promise.resolve(); }; } catch (_) {} const attrs = []; document.querySelectorAll('video').forEach((v) => { attrs.push({ src: (v.currentSrc || v.src || '').split('/').pop(), autoplay: v.autoplay, loop: v.loop, muted: v.muted, playsInline: v.playsInline }); }); const fr = () => { document.querySelectorAll('video').forEach((v) => { try { v.pause(); v.currentTime = 0; } catch (_) {} }); }; fr(); setTimeout(fr, 300); setTimeout(fr, 1200); return JSON.stringify(attrs); })()"
 
 freeze_videos() {
+  [ "${SCROLL_INPUT_ACTIVE:-0}" -eq 0 ] || return 0  # Full viewport includes live media/GPU.
   # $1 = session, $2 = sidecar label (ref|impl), $3 = variant (steady|immediate)
   local _js="$FREEZE_STEADY_JS"
   [[ "${3:-steady}" == "immediate" ]] && _js="$FREEZE_IMMEDIATE_JS"
@@ -2083,6 +2235,7 @@ _splash_navigation_receipt() {
 # content, so hiding it here trades no coverage away.
 CANVAS_MASK_SELECTORS="${UI_CLONE_VMC_HIDE_CANVAS_SELECTORS:-canvas}"
 _hide_canvas_for_action() {
+  [ "${SCROLL_INPUT_ACTIVE:-0}" -eq 0 ] || return 0  # Full viewport includes live media/GPU.
   local session="$1"
   [[ "$UI_CLONE_VMC_HIDE_CANVAS" == "1" ]] || return 0
   [[ -z "$CANVAS_MASK_SELECTORS" ]] && return 0
@@ -2110,6 +2263,7 @@ _hide_canvas_for_action() {
 # the small control ROI even when the control arc itself is exact.
 MASK_AREA_CAP_PCT="${VIDEO_COMPARE_MASK_AREA_CAP_PCT:-25}"
 mask_dynamic_selectors() {
+  [ "${SCROLL_INPUT_ACTIVE:-0}" -eq 0 ] || return 0  # Full viewport includes live media/GPU.
   # $1 = session, $2 = sidecar label (ref|impl)
   local session="$1" label="$2"
   local sels="${VIDEO_COMPARE_DYNAMIC_SELECTORS:-}"
@@ -2232,6 +2386,10 @@ if [[ "$ACTION" == "scroll" ]]; then
   source "$_VMC_SCRIPT_DIR/lib/position-compare.sh"
   SCROLL_SAMPLES="${SCROLL_SAMPLES:-24}"
   SCROLL_SETTLE="${SCROLL_SETTLE:-0.45}"
+  if ! [[ "$SCROLL_SETTLE" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]]; then
+    echo "UNMEASURABLE: SCROLL_SETTLE must be a nonnegative duration in seconds" >&2
+    exit 2
+  fi
 
   # Stall-exposure reduction: the position sweep is captured in
   # idempotent, manifest-checkpointed chunks. The manifest is persisted after
@@ -2273,7 +2431,13 @@ nonce = marker.get("runNonce") if isinstance(marker, dict) else None
 print(nonce if isinstance(nonce, str) and nonce else secrets.token_hex(16))
 PY
 )"
-  SCROLL_RUN_IDENTITY="$(printf '%s' "${ORIG_URL}|${IMPL_URL}|${VIEW_W}x${VIEW_H}|${ACTION}|${VIDEO_COMPARE_DYNAMIC_SELECTORS:-}|${SCROLL_RUN_NONCE}|scrollv2" | python3 -c 'import sys,hashlib; print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null || echo "noid")"
+  SCROLL_AUTOPLAY_KEY=""
+  if [ -n "${UI_CLONE_AUTOPLAY_PLAN:-}" ]; then
+    SCROLL_AUTOPLAY_KEY="$(python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$UI_CLONE_AUTOPLAY_PLAN")"
+  fi
+  ENTRY_QA="${UI_CLONE_SCROLL_QA:-}"
+  ENTRY_KEY="$(ab_scroll_entry "$ENTRY_QA" "$ORIG_URL" "$IMPL_URL" "$VIEW_W")" || exit 2
+  SCROLL_RUN_IDENTITY="$(printf '%s' "${ORIG_URL}|${IMPL_URL}|${VIEW_W}x${VIEW_H}|${ACTION}|${VIDEO_COMPARE_DYNAMIC_SELECTORS:-}|${ENTRY_KEY}|${SCROLL_SETTLE}|${SCROLL_RUN_NONCE}|${SCROLL_AUTOPLAY_KEY}|scrollv2" | python3 -c 'import sys,hashlib; print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null || echo "noid")"
 
   # Anti-contamination, resume-aware: the out-dir may hold
   # 60fps f-*.png frames from a prior time-indexed run. Always clear those and
@@ -2294,7 +2458,16 @@ PY
   # digest are not resumable. The same eval reports whether the page has a
   # scroll range (drives the distinctness verdict: a non-scrolling page
   # legitimately yields identical frames).
-  LIVE_REGION_RAW="$(agent-browser --session "$SESSION" open "$IMPL_URL" >/dev/null 2>&1; agent-browser --session "$SESSION" eval '(() => { var b = document.body ? (document.body.innerText || "") : ""; var resources = performance.getEntriesByType("resource").map((entry) => { try { var url = new URL(entry.name, location.href); return url.pathname + url.search; } catch (_) { return String(entry.name || ""); } }).filter(Boolean).sort(); var styles = Array.from(document.styleSheets || []).map((sheet) => sheet.href || "inline").sort(); return JSON.stringify({ t: b.slice(0, 4000), sh: document.documentElement.scrollHeight, iw: window.innerWidth, ih: window.innerHeight, resources: resources, styles: styles, range: (document.documentElement.scrollHeight - window.innerHeight) > 0 }); })()' 2>/dev/null || echo '{}')"
+  # Inspect the same viewport and post-entry page as the position sweep.
+  # Close this visit so the timed captures still start independently.
+  REGION_SESSION="${SESSION}-impl"
+  ab_open_at_viewport "$REGION_SESSION" "$IMPL_URL" "$VIEW_W" "$VIEW_H" "$PRE_ACTION_WAIT" || exit 2
+  if [ -n "$ENTRY_KEY" ]; then
+    ab_scroll_entry "$ENTRY_QA" "$ORIG_URL" "$IMPL_URL" "$VIEW_W" \
+      "$ENTRY_KEY" "$REGION_SESSION" impl "$OUT_DIR/entry/region" || exit 2
+  fi
+  LIVE_REGION_RAW="$(agent-browser --session "$REGION_SESSION" eval '(() => { var b = document.body ? (document.body.innerText || "") : ""; var resources = performance.getEntriesByType("resource").map((entry) => { try { var url = new URL(entry.name, location.href); return url.pathname + url.search; } catch (_) { return String(entry.name || ""); } }).filter(Boolean).sort(); var styles = Array.from(document.styleSheets || []).map((sheet) => sheet.href || "inline").sort(); return JSON.stringify({ t: b.slice(0, 4000), sh: document.documentElement.scrollHeight, iw: window.innerWidth, ih: window.innerHeight, resources: resources, styles: styles, range: (document.documentElement.scrollHeight - window.innerHeight) > 0 }); })()' 2>/dev/null || echo '{}')"
+  agent-browser --session "$REGION_SESSION" close >/dev/null 2>&1 || exit 2
   LIVE_REGION_DIGEST="$(printf '%s' "$LIVE_REGION_RAW" | python3 -c 'import sys,hashlib; print(hashlib.md5(sys.stdin.buffer.read()).hexdigest())' 2>/dev/null || echo nodigest)"
   LIVE_HAS_RANGE="$(printf '%s' "$LIVE_REGION_RAW" | python3 -c 'import sys, json
 v = sys.stdin.read().strip()
@@ -2306,7 +2479,14 @@ for _ in range(3):
             break
     else:
         break
-print("1" if isinstance(v, dict) and v.get("range") else "0")' 2>/dev/null || echo 1)"
+print(int(v["range"]) if isinstance(v, dict) and type(v.get("range")) is bool else "unknown")')" || exit 2
+  if [ "$LIVE_HAS_RANGE" = unknown ]; then
+    if [ -n "$ENTRY_KEY" ]; then
+      echo "UNMEASURABLE: missing post-entry scroll range" >&2
+      exit 2
+    fi
+    LIVE_HAS_RANGE=1
+  fi
 
   _VMC_RESUMING=0
   if [ -f "$SCROLL_CHUNK_MANIFEST" ] \
@@ -2316,6 +2496,7 @@ print("1" if isinstance(v, dict) and v.get("range") else "0")' 2>/dev/null || ec
   rm -f "$OUT_DIR/ref-frames/"f-*.png "$OUT_DIR/impl-frames/"f-*.png "$OUT_DIR/diff-frames/"*.png 2>/dev/null || true
   if [ "$_VMC_RESUMING" = 0 ]; then
     rm -f "$OUT_DIR/ref-frames/"*.png "$OUT_DIR/impl-frames/"*.png 2>/dev/null || true
+    rm -f "$OUT_DIR"/scroll-entry-{ref,impl,refcal}-[0-9]*.json 2>/dev/null || true
     rm -f "$SCROLL_CHUNK_MANIFEST" 2>/dev/null || true
   else
     echo "  ↻ resuming scroll sweep from manifest ($SCROLL_CHUNK_MANIFEST)"
@@ -2336,6 +2517,31 @@ print("1" if isinstance(v, dict) and v.get("range") else "0")' 2>/dev/null || ec
   # of a single viewport on a 22-viewport page, so every full-bleed
   # spec-declared dynamic section (the eatReal timer carousel at 41.8%) was
   # silently unmaskable and pos-024 failed at every fan-out viewport.
+  # Inspect startup state in the existing first scroll command. An extra
+  # browser round trip here could itself move a capture past the intro.
+  SCROLL_ENTRY_JS='(() => {
+    try {
+      const nav = performance.getEntriesByType("navigation")[0];
+      const now = performance.now();
+      const age = stamp => stamp > 0 && stamp <= now ? now - stamp : null;
+      const nodes = document.querySelectorAll("[data-frequency], [aria-busy=true], [role=progressbar], [class*=intro i], [id*=intro i], [class*=loader i], [id*=loader i]");
+      const layers = [];
+      for (let i = 0; i < Math.min(nodes.length, 96); i++) {
+        const el = nodes[i], box = el.getBoundingClientRect();
+        const w = Math.min(box.right, innerWidth) - Math.max(box.left, 0);
+        const h = Math.min(box.bottom, innerHeight) - Math.max(box.top, 0);
+        if (w <= 0 || h <= 0 || w * h < innerWidth * innerHeight * 0.5) continue;
+        const css = getComputedStyle(el);
+        layers.push({sessionHint: el.getAttribute("data-frequency") === "session",
+          position: css.position, visibility: css.visibility, opacity: Number(css.opacity),
+          fraction: w * h / (innerWidth * innerHeight)});
+      }
+      return {observed: true, atMs: now, dclAgeMs: age(nav?.domContentLoadedEventStart),
+        loadAgeMs: age(nav?.loadEventEnd), navigation: nav?.type ?? null,
+        readyState: document.readyState, hidden: document.hidden, y: scrollY,
+        candidates: nodes.length, truncated: nodes.length > 96, layers};
+    } catch (_) { return {observed: false}; }
+  })()'
   capture_scroll_positions() {
     # $1 = session, $2 = url, $3 = frames-dir, $4 = freeze sidecar label
     local session="$1" url="$2" frames_dir="$3" label="$4"
@@ -2352,15 +2558,25 @@ print("1" if isinstance(v, dict) and v.get("range") else "0")' 2>/dev/null || ec
     # Responsive pin runtimes cache geometry during navigation. Establish the
     # requested viewport before opening the page, then assert it after load.
     ab_open_at_viewport "$session" "$url" "$VIEW_W" "$VIEW_H" "$PRE_ACTION_WAIT"
+    if [ -n "$ENTRY_KEY" ]; then
+      ab_scroll_entry "$ENTRY_QA" "$ORIG_URL" "$IMPL_URL" "$VIEW_W" \
+        "$ENTRY_KEY" "$session" "$label" "$OUT_DIR/entry/$label-${pending%%[[:space:]]*}" || exit 2
+    fi
     freeze_videos "$session" "$label"
     mask_dynamic_selectors "$session" "$label"
     local i
-    local achieved_y
+    local achieved_y entry_js entry_file
+    entry_js="$SCROLL_ENTRY_JS"
     for i in $pending; do
+      entry_file=/dev/null
+      if [ "$entry_js" != null ]; then
+        entry_file="$OUT_DIR/scroll-entry-${label}-$i.json"
+      fi
       # Return the ACHIEVED window.scrollY (after the clamp), not the target, so
       # the manifest can tell a sticky/static region (identical frames at the
       # same offset) from genuine partial-run padding (batch-8 minor).
       agent-browser --session "$session" eval "(() => {
+        const entry = $entry_js;
         const lenis = window.lenis;
         const max = lenis && Number.isFinite(Number(lenis.limit)) && Number(lenis.limit) > 0
           ? Number(lenis.limit)
@@ -2368,11 +2584,13 @@ print("1" if isinstance(v, dict) and v.get("range") else "0")' 2>/dev/null || ec
         const target = ($i/$SCROLL_SAMPLES)*max;
         if (lenis && typeof lenis.scrollTo === 'function' && Number(lenis.limit) > 0) {
           lenis.scrollTo(target, {immediate: true, force: true});
-          return;
+          return entry;
         }
         window.scrollTo({top: target, behavior: 'instant'});
-      })()" >/dev/null 2>&1
-      sleep "$SCROLL_SETTLE"
+        return entry;
+      })()" >"$entry_file" 2>/dev/null
+      entry_js=null
+      sleep "$SCROLL_SETTLE" || exit 2
       achieved_y="$(agent-browser --session "$session" eval "(() => {
         const lenisY = window.lenis?.scroll;
         const nativeY = Number(window.scrollY);
@@ -2381,7 +2599,12 @@ print("1" if isinstance(v, dict) and v.get("range") else "0")' 2>/dev/null || ec
           : Number.isFinite(nativeY) && nativeY >= 0 ? nativeY : 0;
         return String(Math.round(achieved));
       })()" 2>/dev/null | tr -dc '0-9')"
-      agent-browser --session "$session" screenshot "$frames_dir/pos-$(printf '%03d' "$i").png" >/dev/null 2>&1
+      if [ -n "${UI_CLONE_AUTOPLAY_PLAN:-}" ]; then
+        python3 "$VMC_SCRIPT_DIR/../../ui_clone/fast/autoplay.py" "$session" "$label" \
+          "$OUT_DIR/autoplay/$i" "$frames_dir/pos-$(printf '%03d' "$i").png" || exit 2
+      else
+        agent-browser --session "$session" screenshot "$frames_dir/pos-$(printf '%03d' "$i").png" >/dev/null 2>&1
+      fi
       # Checkpoint after every position so an interrupted sweep resumes
       # losslessly. frames_dir is passed so the per-frame content fingerprint is
       # recorded at capture (a later content-swap is then re-pending, batch-6
@@ -2399,6 +2622,22 @@ print("1" if isinstance(v, dict) and v.get("range") else "0")' 2>/dev/null || ec
   capture_scroll_positions "${SESSION}-impl" "$IMPL_URL" "$OUT_DIR/impl-frames" impl
   agent-browser --session "${SESSION}-impl" close 2>/dev/null
   echo "  ✓ Implementation positions captured"
+
+  # Bind partial chunks before the resume marker is written. Without this
+  # digest the next invocation discards every previously captured position.
+  python3 - "$SCROLL_CHUNK_MANIFEST" "$LIVE_REGION_DIGEST" "$LIVE_HAS_RANGE" "$SCROLL_SETTLE" <<'PYBIND' || exit 2
+import json
+import sys
+from pathlib import Path
+
+path, digest, has_range, wait_seconds = sys.argv[1:]
+manifest = Path(path)
+data = json.loads(manifest.read_bytes())
+data["regionDigest"] = digest
+data["hasScrollRange"] = has_range == "1"
+data["settleSeconds"] = float(wait_seconds)
+manifest.write_text(json.dumps(data, indent=2) + "\n")
+PYBIND
 
   # Chunked-resume gate: when UI_CLONE_VMC_SCROLL_CHUNK bounds the sweep, a
   # single invocation may capture only part of it. Comparing a partial sweep
@@ -2430,31 +2669,6 @@ PY
     exit 0
   fi
   rm -f "$SCROLL_RESUME_MARKER" 2>/dev/null || true
-
-  # Persist the live page-region digest + scroll-range flag into the COMPLETE
-  # manifest (it now carries samples/identity, so load_manifest will not reset
-  # it): a LATER invocation's resume is checked against THIS page's digest
-  # (EVASION 3), and the verify gate reads hasScrollRange to know whether
-  # identical frames are legitimate.
-  python3 - "$SCROLL_CHUNK_MANIFEST" "$LIVE_REGION_DIGEST" "$LIVE_HAS_RANGE" <<'PY' 2>/dev/null || true
-import json
-import os
-import sys
-
-path, digest, has_range = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
-data = {}
-if os.path.exists(path):
-    try:
-        data = json.loads(open(path, encoding="utf-8").read())
-    except (OSError, ValueError):
-        data = {}
-if not isinstance(data, dict):
-    data = {}
-data["regionDigest"] = digest
-data["hasScrollRange"] = has_range
-with open(path, "w", encoding="utf-8") as fh:
-    json.dump(data, fh, indent=2)
-PY
 
   # Verdict-integrity gate (batch-7 ITEM 6): independently re-derive frame
   # count + distinctness FROM DISK (manifest hashes are advisory) before the
@@ -2592,6 +2806,7 @@ PY
       "Original: $ORIG_URL" \
       "Implementation: $IMPL_URL" \
       "Action: $ACTION" \
+      "Requested settle seconds: $SCROLL_SETTLE" \
       "Total frames: $POSITION_TOTAL" \
       "Pass: $POSITION_PASS" \
       "Fail: $POSITION_FAIL" \
@@ -2671,6 +2886,28 @@ live_capture = sys.argv[4] != "1"
 if extracted_fps <= 0:
     raise SystemExit("invalid extracted fps")
 digest = sha256(video.read_bytes()).hexdigest()
+record_stop = None
+stop_path = video.parent / "record-stop.json"
+if live_capture and stop_path.is_file():
+    try:
+        stop = json.loads(stop_path.read_text())
+        data = stop.get("data", {})
+        bound = Path(data.get("path", "")).resolve() == video.resolve()
+        captured, written = data.get("capturedFrames"), data.get("frames")
+        valid = (stop.get("success") is True and bound
+                 and type(captured) is int and type(written) is int
+                 and captured > 0 and written > 0)
+        record_stop = {
+            "sha256": sha256(stop_path.read_bytes()).hexdigest(),
+            "valid": valid,
+            "capturedFrames": captured if type(captured) is int else None,
+            "writtenFrames": written if type(written) is int else None,
+            "requestedFps": data.get("fps"),
+            "heldFrames": max(0, written - captured) if valid else None,
+            "nativeTimestampCadenceProven": False,
+        }
+    except (OSError, ValueError, TypeError, AttributeError):
+        record_stop = {"valid": False, "nativeTimestampCadenceProven": False}
 probe = subprocess.run(
     [
         "ffprobe",
@@ -2679,7 +2916,7 @@ probe = subprocess.run(
         "-select_streams",
         "v:0",
         "-show_entries",
-        "stream=r_frame_rate,avg_frame_rate",
+        "stream=r_frame_rate,avg_frame_rate:frame=best_effort_timestamp_time",
         "-of",
         "json",
         str(video),
@@ -2697,8 +2934,31 @@ if not isinstance(streams, list) or not streams:
 stream = streams[0]
 r_raw = stream.get("r_frame_rate")
 avg_raw = stream.get("avg_frame_rate")
-# Retain observed cadence even when it cannot support a timing verdict.
-out.write_text(json.dumps({
+timestamps = []
+invalid_timestamps = 0
+for frame in payload.get("frames", []):
+    try:
+        timestamp = float(frame["best_effort_timestamp_time"])
+        if not math.isfinite(timestamp):
+            raise ValueError("nonfinite timestamp")
+        timestamps.append(timestamp)
+    except (KeyError, TypeError, ValueError):
+        invalid_timestamps += 1
+intervals = [right - left for left, right in zip(timestamps, timestamps[1:])]
+# PTS gaps expose encoded timing only. They cannot prove native frame delivery.
+encoded_timing = {
+    "timestampCount": len(timestamps),
+    "invalidTimestampCount": invalid_timestamps,
+    "firstTimestampSeconds": timestamps[0] if timestamps else None,
+    "lastTimestampSeconds": timestamps[-1] if timestamps else None,
+    "minimumIntervalSeconds": min(intervals) if intervals else None,
+    "maximumIntervalSeconds": max(intervals) if intervals else None,
+    "nonIncreasingIntervalCount": sum(interval <= 0 for interval in intervals),
+    "evidence": "encoded-presentation-timestamps",
+    "nativeFrameDeliveryProven": False,
+}
+# Retain encoded cadence; ffprobe cannot establish native browser delivery.
+receipt = {
     "schemaVersion": 1,
     "rawWebmSha256": digest,
     "rFrameRate": r_raw,
@@ -2707,23 +2967,38 @@ out.write_text(json.dumps({
     "cfr": False,
     "liveCapture": live_capture,
     "requestedCaptureFps": extracted_fps if live_capture else None,
-    "nativeCaptureCadenceMatches": False if live_capture else None,
-}, indent=2) + "\n", encoding="utf-8")
+    "cadenceEvidence": "encoded-stream-metadata",
+    "encodedCadenceMatchesRequested": False if live_capture else None,
+    "nativeCaptureCadenceMatches": None,
+    "recorderFrameDelivery": record_stop,
+    "encodedTiming": encoded_timing,
+    "validationStatus": "pending",
+    "validationReason": None,
+}
+def save_receipt():
+    out.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+
+def reject(reason):
+    receipt.update(validationStatus="unmeasurable", validationReason=reason)
+    save_receipt()
+    raise SystemExit(reason)
+
+save_receipt()
 if not isinstance(r_raw, str) or not isinstance(avg_raw, str):
-    raise SystemExit("missing frame rate")
+    reject("missing frame rate")
 try:
     r_rate = Fraction(r_raw)
     avg_rate = Fraction(avg_raw)
-except Exception as exc:
-    raise SystemExit("invalid frame rate") from exc
+except (ValueError, ZeroDivisionError):
+    reject("invalid frame rate")
 if r_rate <= 0 or avg_rate <= 0 or r_rate != avg_rate:
-    raise SystemExit("missing/unknown/VFR source cadence")
+    reject("missing/unknown/VFR source cadence")
 ratio = Fraction(extracted_fps, 1) / r_rate
 if ratio.denominator != 1 or ratio.numerator <= 0:
-    raise SystemExit("noninteger source/extracted cadence")
+    reject("noninteger source/extracted cadence")
 source_fps = float(r_rate)
 if not math.isfinite(source_fps):
-    raise SystemExit("invalid source fps")
+    reject("invalid source fps")
 receipt = {
     "schemaVersion": 1,
     "rawWebmSha256": digest,
@@ -2735,21 +3010,117 @@ receipt = {
     "sourceToExtractedRatio": ratio.numerator,
     "liveCapture": live_capture,
     "requestedCaptureFps": extracted_fps if live_capture else None,
-    "nativeCaptureCadenceMatches": r_rate == Fraction(extracted_fps, 1) if live_capture else None,
+    "cadenceEvidence": "encoded-stream-metadata",
+    "encodedCadenceMatchesRequested": r_rate == Fraction(extracted_fps, 1) if live_capture else None,
+    "nativeCaptureCadenceMatches": None,
+    "recorderFrameDelivery": record_stop,
+    "encodedTiming": encoded_timing,
+    "validationStatus": "accepted-encoded-cadence",
+    "validationReason": None,
 }
-out.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
 if live_capture and r_rate != Fraction(extracted_fps, 1):
-    raise SystemExit("live source cadence does not match requested capture FPS")
+    reject("live source cadence does not match requested capture FPS")
+if live_capture and record_stop and not record_stop.get("valid"):
+    reject("recorder frame delivery receipt is invalid or belongs to another recording")
+if live_capture and record_stop and record_stop.get("valid") and record_stop["heldFrames"] > 0:
+    receipt["nativeCaptureCadenceMatches"] = False
+    reject("recorder held browser frames to fill encoded capture cadence")
+save_receipt()
+PY
+}
+
+validate_recording_geometry() {
+  python3 - "$OUT_DIR/recording-geometry.json" "$@" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+recordings = []
+reasons = []
+for name in dict.fromkeys(sys.argv[2:]):
+    row = {"path": name}
+    try:
+        probe = subprocess.run([
+            "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+            "stream=width,height", "-of", "json", name,
+        ], capture_output=True, text=True, check=True, timeout=15)
+        stream = json.loads(probe.stdout)["streams"][0]
+        width, height = stream.get("width"), stream.get("height")
+        if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
+            raise ValueError("missing or invalid frame dimensions")
+        row.update(width=width, height=height)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError) as exc:
+        row["error"] = str(exc)
+        reasons.append(f"recording geometry unavailable: {name}")
+    recordings.append(row)
+dimensions = {(row["width"], row["height"]) for row in recordings if "width" in row}
+if len(dimensions) > 1:
+    reasons.append("recording geometry mismatch: " + "; ".join(
+        f"{row['path']}={row['width']}x{row['height']}" for row in recordings if "width" in row
+    ))
+if len(recordings) < 2:
+    reasons.append("recording geometry requires both reference and implementation")
+receipt = {"schemaVersion": 1, "status": "unmeasurable" if reasons else "compatible",
+           "recordings": recordings, "reasons": reasons}
+Path(sys.argv[1]).write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+if reasons:
+    print("UNMEASURABLE: " + "; ".join(reasons), file=sys.stderr)
+    raise SystemExit(2)
 PY
 }
 
 configure_record_fps() {
   RECORD_FPS_ARGS=()
-  local help
-  # Capability detection preserves older hosts without guessing a version.
-  if help=$(agent-browser --session "$SESSION" --help 2>/dev/null) \
-      && printf '%s\n' "$help" | grep -Eq 'record start.*--fps'; then
-    RECORD_FPS_ARGS=(--fps "$FPS")
+  local help capability="unknown" help_source="none"
+  # Recent hosts expose recording options only in command-specific help.
+  # Older hosts may expose them only in the global command summary.
+  if help=$(agent-browser --session "$SESSION" record --help 2>/dev/null); then
+    capability="unadvertised"
+    help_source="record"
+    if printf '%s\n' "$help" | grep -Eq -- '(^|[[:space:]]|\[)--fps([[:space:]]|=|\]|$)'; then
+      RECORD_FPS_ARGS=(--fps "$FPS")
+      capability="advertised"
+    fi
+  fi
+  if [ "$capability" != "advertised" ] && help=$(agent-browser --session "$SESSION" --help 2>/dev/null); then
+    capability="unadvertised"
+    help_source="global"
+    if printf '%s\n' "$help" | grep -Eq 'record start.*--fps'; then
+      RECORD_FPS_ARGS=(--fps "$FPS")
+      capability="advertised"
+    fi
+  fi
+  python3 - "$OUT_DIR/recording-capability.json" "$FPS" "$capability" "$help_source" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+capability = sys.argv[3]
+Path(sys.argv[1]).write_text(json.dumps({
+    "schemaVersion": 1,
+    "recorder": "agent-browser",
+    "requestedCaptureFps": int(sys.argv[2]),
+    "fpsOptionCapability": capability,
+    "fpsHelpSource": sys.argv[4],
+    "fpsOptionPassed": capability == "advertised",
+    "observedCaptureFps": None,
+    "nativeCaptureCadenceMatches": None,
+    "requiresSourceCadenceValidation": True,
+}, indent=2) + "\n", encoding="utf-8")
+PY
+  if [ "$capability" != "advertised" ]; then
+    echo "Capture FPS control $capability; requested ${FPS}fps remains unverified until raw source cadence validation." >&2
+  fi
+}
+
+stop_record_with_receipt() {
+  local session="$1" video="$2" code=0
+  agent-browser --session "$session" --json record stop > "${video%/*}/record-stop.json" \
+    2> "${video%/*}/record-stop.stderr" || code=$?
+  if [ "$code" -ne 0 ]; then
+    echo "UNMEASURABLE: recorder stop failed (see ${video%/*}/record-stop.json)" >&2
+    return 2
   fi
 }
 
@@ -2791,6 +3162,9 @@ retain_failed_splash_attempt() {
   if [ -f "$OUT_DIR/media-freeze-${side}.json" ]; then
     mv "$OUT_DIR/media-freeze-${side}.json" "$attempt_dir/media-freeze.json"
   fi
+  if [ -f "${out_video%/*}/record-stop.json" ]; then
+    mv "${out_video%/*}/record-stop.json" "$attempt_dir/record-stop.json"
+  fi
   python3 - "$attempt_dir/receipt.json" "$side" "$attempt" "$reason" "$duration" <<'PY'
 import json
 import sys
@@ -2809,13 +3183,57 @@ Path(path).write_text(json.dumps({
 PY
 }
 
+_prepare_splash_pointer() {
+  local session="$1" side="$2" attempt="$3" directory="$4"
+  local stage code=0 failed_stage="" records=""
+  mkdir -p "$directory" || return 2
+  # Native input on the blank document cannot trigger the site's pointer handlers.
+  # Retain each attempt separately; no page-state mutation or visual mask is used.
+  for stage in blank viewport pointer; do
+    case "$stage" in
+      blank) agent-browser --session "$session" open about:blank > "$directory/splash-prepare-${attempt}-${stage}.log" 2>&1 ;;
+      viewport) agent-browser --session "$session" set viewport "$VIEW_W" "$VIEW_H" > "$directory/splash-prepare-${attempt}-${stage}.log" 2>&1 ;;
+      pointer) agent-browser --session "$session" mouse move -100 -100 > "$directory/splash-prepare-${attempt}-${stage}.log" 2>&1 ;;
+    esac
+    code=$?
+    records="${records}${stage}:${code} "
+    if [ "$code" -ne 0 ]; then failed_stage="$stage"; break; fi
+  done
+  python3 - "$directory/splash-pointer-prepare-${attempt}.json" "$session" "$side" "$attempt" "$records" "$failed_stage" "$VIEW_W" "$VIEW_H" <<'PY_SPLASH_POINTER'
+import json
+import sys
+import time
+from pathlib import Path
+
+path, session, side, attempt, records, failed, width, height = sys.argv[1:]
+Path(path).write_text(json.dumps({
+    "schemaVersion": 1,
+    "status": "incomplete" if failed else "prepared",
+    "session": session, "side": side, "attempt": int(attempt),
+    "phase": "blank-before-record-and-navigation",
+    "document": "about:blank", "pointer": {"x": -100, "y": -100},
+    "viewport": {"width": int(width), "height": int(height)},
+    "steps": [{"stage": row.split(":")[0], "exitCode": int(row.split(":")[1])}
+              for row in records.split()],
+    "failedStage": failed or None, "finishedWallTime": time.time(),
+}, indent=2) + "\n")
+PY_SPLASH_POINTER
+  if [ "$?" -ne 0 ] || [ -n "$failed_stage" ]; then
+    echo "UNMEASURABLE: $side splash pointer preparation failed (${failed_stage:-receipt})" >&2
+    return 2
+  fi
+}
+
 _splash_record() {
   local session="$1" url="$2" out_video="$3" side="$4"
   local attempt dur
+  SPLASH_POINTER_PREPARATION_FAILED=0
   for attempt in 1 2 3; do
     preflight_capture_space "${side}-splash-attempt-${attempt}" || return 2
-    agent-browser --session "$session" open about:blank 2>&1 | head -1
-    agent-browser --session "$session" set viewport "$VIEW_W" "$VIEW_H" 2>&1 | head -1
+    if ! _prepare_splash_pointer "$session" "$side" "$attempt" "${out_video%/*}"; then
+      SPLASH_POINTER_PREPARATION_FAILED=1
+      return 2
+    fi
     if ! agent-browser --session "$session" record start "$out_video" \
         ${RECORD_FPS_ARGS[@]+"${RECORD_FPS_ARGS[@]}"} 2>&1 | head -1; then
       echo "UNMEASURABLE: $side recorder start failed" >&2
@@ -2829,13 +3247,13 @@ _splash_record() {
     _splash_mask_media "$session" "$side"
     if ! _wait_nav_anchor "$session"; then
       echo "  ⚠ $side never reached the navigation anchor — re-recording (attempt $attempt/3)"
-      agent-browser --session "$session" record stop 2>&1 | head -1
+      stop_record_with_receipt "$session" "$out_video" || return 2
       retain_failed_splash_attempt "$out_video" "$side" "$attempt" "navigation-anchor-timeout" "0" || return 2
       agent-browser --session "$session" close 2>/dev/null
       continue
     fi
     sleep "$RECORD_DURATION"
-    agent-browser --session "$session" record stop 2>&1 | head -1
+    stop_record_with_receipt "$session" "$out_video" || return 2
     _splash_navigation_receipt "$session" "$side"
     dur=$(_recorded_duration "$out_video")
     if awk -v d="$dur" -v m="$RECORD_DURATION" 'BEGIN{exit !(d+0 >= m * 0.6)}'; then
@@ -2859,7 +3277,7 @@ _splash_record() {
 # reference URL to re-record.
 SELF_CAL_ELIGIBLE=0
 if [[ "$UI_CLONE_VMC_SELF_CALIBRATE" == "1" && "$ACTION" != "splash" \
-      && -n "$TARGET_ROI_SELECTOR" && "${UI_CLONE_VMC_SKIP_RECORD:-0}" != "1" ]]; then
+      && ( -n "$TARGET_ROI_SELECTOR" || "${SCROLL_INPUT_ACTIVE:-0}" -eq 1 ) && "${UI_CLONE_VMC_SKIP_RECORD:-0}" != "1" ]]; then
   SELF_CAL_ELIGIBLE=1
 fi
 
@@ -2897,6 +3315,11 @@ else
     exit 2
   fi
   wait_post_record_settle "${SESSION}-orig"
+  if ! run_selector_setup "${SESSION}-orig" ref; then
+    agent-browser --session "${SESSION}-orig" record stop >/dev/null 2>&1 || true
+    agent-browser --session "${SESSION}-orig" close >/dev/null 2>&1 || true
+    exit 2
+  fi
   # record start creates a fresh browser context. Runtime mutations made
   # before it (video freeze, dynamic masks) are discarded by that context
   # swap, so apply them only after recording has started.
@@ -2931,7 +3354,7 @@ else
     echo -e "${RED}UNMEASURABLE: reference selector action was not verified${NC}"
     exit 2
   fi
-  agent-browser --session "${SESSION}-orig" record stop 2>&1 | head -1
+  stop_record_with_receipt "${SESSION}-orig" "$OUT_DIR/ref-video/raw.mp4" || exit 2
 fi
 
 agent-browser --session "${SESSION}-orig" close 2>/dev/null
@@ -2963,6 +3386,11 @@ else
     exit 2
   fi
   wait_post_record_settle "${SESSION}-impl"
+  if ! run_selector_setup "${SESSION}-impl" impl; then
+    agent-browser --session "${SESSION}-impl" record stop >/dev/null 2>&1 || true
+    agent-browser --session "${SESSION}-impl" close >/dev/null 2>&1 || true
+    exit 2
+  fi
   freeze_videos "${SESSION}-impl" impl
   mask_dynamic_selectors "${SESSION}-impl" impl
   _hide_canvas_for_action "${SESSION}-impl"
@@ -2984,7 +3412,7 @@ else
     echo -e "${RED}UNMEASURABLE: implementation selector action was not verified${NC}"
     exit 2
   fi
-  agent-browser --session "${SESSION}-impl" record stop 2>&1 | head -1
+  stop_record_with_receipt "${SESSION}-impl" "$OUT_DIR/impl-video/raw.mp4" || exit 2
 fi
 
 agent-browser --session "${SESSION}-impl" close 2>/dev/null
@@ -3018,12 +3446,17 @@ if [[ "$SELF_CAL_ELIGIBLE" -eq 1 ]]; then
   REFCAL_EPOCH_READY=1
   start_record_epoch "${SESSION}-refcal" "$OUT_DIR/refcal-video" || REFCAL_EPOCH_READY=0
   [ "$REFCAL_EPOCH_READY" -eq 1 ] && wait_post_record_settle "${SESSION}-refcal"
+  if [ "$REFCAL_EPOCH_READY" -eq 1 ] && ! run_selector_setup "${SESSION}-refcal" refcal; then
+    agent-browser --session "${SESSION}-refcal" record stop >/dev/null 2>&1 || true
+    agent-browser --session "${SESSION}-refcal" close >/dev/null 2>&1 || true
+    exit 2
+  fi
   freeze_videos "${SESSION}-refcal" refcal
   mask_dynamic_selectors "${SESSION}-refcal" refcal
   _hide_canvas_for_action "${SESSION}-refcal"
-  if [ "$REFCAL_EPOCH_READY" -ne 1 ] || ! capture_target_roi \
+  if [ "$REFCAL_EPOCH_READY" -ne 1 ] || { [ "${SCROLL_INPUT_ACTIVE:-0}" -eq 0 ] && ! capture_target_roi \
       "${SESSION}-refcal" "$TARGET_ROI_SELECTOR" "$TARGET_MEASURE_SELECTOR" "$TARGET_ROI_REFCAL_RAW" \
-      "$TARGET_ROI_FORCED_MATCH_INDEX" "$TARGET_ROI_FORCED_SCROLL_Y"; then
+      "$TARGET_ROI_FORCED_MATCH_INDEX" "$TARGET_ROI_FORCED_SCROLL_Y"; }; then
     echo -e "${YELLOW}  ⚠ refcal capture failed — continuing without self-calibration (strict verdict)${NC}"
     agent-browser --session "${SESSION}-refcal" record stop >/dev/null 2>&1 || true
     agent-browser --session "${SESSION}-refcal" close 2>/dev/null || true
@@ -3037,7 +3470,7 @@ if [[ "$SELF_CAL_ELIGIBLE" -eq 1 ]]; then
     agent-browser --session "${SESSION}-refcal" close 2>/dev/null || true
     SELF_CAL_ELIGIBLE=0
   else
-    agent-browser --session "${SESSION}-refcal" record stop 2>&1 | head -1
+    stop_record_with_receipt "${SESSION}-refcal" "$OUT_DIR/refcal-video/raw.mp4" || exit 2
     if ! write_video_source_metadata "$OUT_DIR/refcal-video/raw.mp4" \
         "$OUT_DIR/refcal-video/source-metadata.json"; then
       echo "UNMEASURABLE: reference calibration live capture cadence does not support requested FPS" >&2
@@ -3046,6 +3479,10 @@ if [[ "$SELF_CAL_ELIGIBLE" -eq 1 ]]; then
     agent-browser --session "${SESSION}-refcal" close 2>/dev/null
     echo "  ✓ Reference calibration recorded"
   fi
+  fi
+  if { [ "$SELECTOR_SETUP_ENABLED" -eq 1 ] || [ "${SCROLL_INPUT_ACTIVE:-0}" -eq 1 ]; } && [ "$SELF_CAL_ELIGIBLE" -ne 1 ]; then
+    echo "UNMEASURABLE: declared selector setup requires a successful refcal replay" >&2
+    exit 2
   fi
 fi
 
@@ -3099,7 +3536,7 @@ _raw_video_path() {
 _selector_working_video() {
   local side="$1"
   local raw
-  local working="$OUT_DIR/${side}-video/working.mp4"
+  local working="$OUT_DIR/${side}-video/working.mkv"
   local receipt="$OUT_DIR/${side}-video/working-video.json"
   local fflog="$OUT_DIR/ffmpeg-trim-${side}.log"
   local raw_duration trim_start working_duration action_onset_file action_onset
@@ -3110,7 +3547,7 @@ _selector_working_video() {
     echo "UNMEASURABLE: $side live capture cadence does not support requested FPS" >&2
     return 2
   fi
-  [ -n "$TARGET_ROI_SELECTOR" ] || { printf '%s\n' "$raw"; return 0; }
+  [ -n "$TARGET_ROI_SELECTOR" ] || [ "${SCROLL_INPUT_ACTIVE:-0}" -eq 1 ] || { printf '%s\n' "$raw"; return 0; }
   if [[ "${UI_CLONE_VMC_SKIP_RECORD:-0}" == "1" ]]; then
     printf '%s\n' "$raw"
     return 0
@@ -3143,12 +3580,16 @@ _selector_working_video() {
       printf "%.6f", start
     }
   ')
+  [ "${SCROLL_INPUT_ACTIVE:-0}" -eq 0 ] || trim_start="$action_onset"
   # Keep the browser recording's native frame rate while trimming. The final
   # extraction below is the single place that resamples to $FPS; doing it here
   # as well inflated a 10fps selector recording to 60fps and encoded the same
   # duplicate frames twice.
-  if ! ffmpeg -y -ss "$trim_start" -i "$raw" -t "$RECORD_WINDOW_DURATION" \
-      -an -c:v libx264 -crf 18 -preset fast -pix_fmt yuv420p \
+  # A lossy intermediate can create GOP-boundary pixel changes after a control
+  # has settled. Preserve decoded source pixels and monitor the disk floor.
+  if ! guard_materialization "selector-trim-${side}" reserve "$raw" \
+      ffmpeg -y -ss "$trim_start" -i "$raw" -t "$RECORD_WINDOW_DURATION" \
+      -an -c:v ffv1 -level 3 \
       "$working" 2> "$fflog"; then
     echo -e "${RED}UNMEASURABLE: selector ${side} working WebM trim failed${NC}"
     echo "  ffmpeg stderr (tail):"
@@ -3162,7 +3603,7 @@ _selector_working_video() {
     echo -e "${RED}UNMEASURABLE: selector ${side} working WebM duration is outside the bounded tail (${working_duration}s)${NC}"
     return 2
   fi
-  if [[ "$ACTION" == hover-and-out:* ]] \
+  if [[ "$ACTION" == hover-and-out:* || "${SCROLL_INPUT_ACTIVE:-0}" -eq 1 ]] \
     && ! awk -v value="$working_duration" -v record="$RECORD_WINDOW_DURATION" \
       'BEGIN { exit !(value + 0 >= record - 0.25) }'; then
     echo -e "${RED}UNMEASURABLE: selector ${side} recording ended before the hover exit window (${working_duration}s < ${RECORD_WINDOW_DURATION}s)${NC}"
@@ -3184,6 +3625,8 @@ payload = {
     "mode": "selector-action-aligned-working-video",
     "rawWebm": raw,
     "workingWebm": working,
+    "workingCodec": "ffv1",
+    "workingLossless": True,
     "rawMd5": md5(raw),
     "workingMd5": md5(working),
     "rawDurationSeconds": float(raw_duration),
@@ -3622,19 +4065,54 @@ build_target_roi_timing_delta_frames() {
   local out_dir="$2"
   local threshold="$3"
   local padding="${4:-0}"
+  local plan="${5:-}" side="${6:-ref}" target_rect="${7:-}"
+  local geometry=""
   local frame base dimensions width height inner_width inner_height magick_args=()
 
   guard_materialization "$(basename "$out_dir")" frames "$source_dir" || exit 2
 
   mkdir -p "$out_dir"
   rm -f "$out_dir"/f-*.png 2>/dev/null || true
+  if [ -n "$plan" ]; then
+    # Viewport clamping makes nominal padding asymmetric. Derive the timing
+    # footprint from the actual target and the crop used to extract this side.
+    if ! geometry=$(python3 - "$plan" "$side" "$target_rect" "${ROI_HELPER:-}" <<'PY_CROP'
+import json
+import math
+import runpy
+import sys
+from pathlib import Path
+
+try:
+    region = json.loads(Path(sys.argv[1]).read_text())[sys.argv[2]]
+    crop, target = region["crop"], region["target"]
+    if sys.argv[3]:
+        target = runpy.run_path(sys.argv[4])["load_target_rect"](Path(sys.argv[3]))
+    # Keep every pixel intersecting the target, clipped to the captured image.
+    x = max(0, math.floor(target["x"] - crop["x"]))
+    y = max(0, math.floor(target["y"] - crop["y"]))
+    right = min(crop["width"], math.ceil(target["x"] + target["width"] - crop["x"]))
+    bottom = min(crop["height"], math.ceil(target["y"] + target["height"] - crop["y"]))
+    if right <= x or bottom <= y:
+        raise ValueError("target does not intersect captured crop")
+    print(f"{right - x}x{bottom - y}+{x}+{y}")
+except (KeyError, TypeError, ValueError, OSError) as exc:
+    print(f"target timing crop failed: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+PY_CROP
+    ); then
+      return 1
+    fi
+  fi
   for frame in "$source_dir"/f-*.png; do
     [ -f "$frame" ] || continue
     base="$(basename "$frame")"
     # Keep the command array non-empty so nounset-safe expansion works on
     # Bash 3.2 and Bash 5.x even when padding is disabled.
     magick_args=("$frame")
-    if [[ "$padding" =~ ^[0-9]+$ ]] && [ "$padding" -gt 0 ]; then
+    if [ -n "$geometry" ]; then
+      magick_args+=(-crop "$geometry" +repage)
+    elif [[ "$padding" =~ ^[0-9]+$ ]] && [ "$padding" -gt 0 ]; then
       dimensions=$(identify -format '%w %h' "$frame" 2>/dev/null || echo "0 0")
       read -r width height <<< "$dimensions"
       inner_width=$((width - 2 * padding))
@@ -3661,6 +4139,17 @@ build_target_roi_timing_delta_frames() {
 
 REF_VIDEO_SOURCE=$(_selector_working_video ref) || exit 2
 IMPL_VIDEO_SOURCE=$(_selector_working_video impl) || exit 2
+
+# Full-frame coordinates must agree before CSS-coordinate ROI cropping can
+# discard the evidence of a recorder viewport mismatch. Include raw sources
+# as well as trimmed working videos; neither is resized to make them agree.
+REF_RAW_VIDEO_SOURCE=$(_raw_video_path ref) || exit 2
+IMPL_RAW_VIDEO_SOURCE=$(_raw_video_path impl) || exit 2
+GEOMETRY_SOURCES=("$REF_RAW_VIDEO_SOURCE" "$IMPL_RAW_VIDEO_SOURCE" "$REF_VIDEO_SOURCE" "$IMPL_VIDEO_SOURCE")
+if [[ "$SELF_CAL_ELIGIBLE" -eq 1 ]] && REFCAL_RAW_VIDEO_SOURCE=$(_raw_video_path refcal 2>/dev/null); then
+  GEOMETRY_SOURCES+=("$REFCAL_RAW_VIDEO_SOURCE")
+fi
+validate_recording_geometry "${GEOMETRY_SOURCES[@]}" || exit 2
 
 _extract_frames "$REF_VIDEO_SOURCE" "$OUT_DIR/ref-frames" ref
 _extract_frames "$IMPL_VIDEO_SOURCE" "$OUT_DIR/impl-frames" impl
@@ -3862,6 +4351,7 @@ TARGET_REF_DELTA_BASELINE_FRAME=1
 TARGET_IMPL_DELTA_BASELINE_FRAME=1
 COMPARE_REF_FRAMES="$OUT_DIR/ref-frames"
 COMPARE_IMPL_FRAMES="$OUT_DIR/impl-frames"
+COMPARE_REFCAL_FRAMES="$OUT_DIR/refcal-frames"
 TIMING_REF_FRAMES="$OUT_DIR/ref-frames"
 TIMING_IMPL_FRAMES="$OUT_DIR/impl-frames"
 if [ -n "$TARGET_ROI_SELECTOR" ]; then
@@ -3893,10 +4383,10 @@ if [ -n "$TARGET_ROI_SELECTOR" ]; then
       "0" "$TARGET_IMPL_DELTA_BASELINE_FRAME" \
     || ! build_target_roi_timing_delta_frames \
       "$COMPARE_REF_FRAMES" "$TIMING_REF_FRAMES" \
-      "$VIDEO_COMPARE_TARGET_TIMING_NOISE_THRESHOLD" "$TARGET_ROI_PADDING" \
+      "$VIDEO_COMPARE_TARGET_TIMING_NOISE_THRESHOLD" "$TARGET_ROI_PADDING" "$TARGET_ROI_PLAN" ref \
     || ! build_target_roi_timing_delta_frames \
       "$COMPARE_IMPL_FRAMES" "$TIMING_IMPL_FRAMES" \
-      "$VIDEO_COMPARE_TARGET_TIMING_NOISE_THRESHOLD" "$TARGET_ROI_PADDING"; then
+      "$VIDEO_COMPARE_TARGET_TIMING_NOISE_THRESHOLD" "$TARGET_ROI_PADDING" "$TARGET_ROI_PLAN" impl; then
     echo -e "${RED}UNMEASURABLE: target ROI delta normalization failed${NC}"
     exit 2
   fi
@@ -3938,11 +4428,21 @@ fi
 # Self-calibration: refcal's timing basis must match ref's exactly (same
 # union material-motion support, same search-start frame) or its arc is not
 # comparable to ref's arc at all.
-if [[ "${REFCAL_AVAILABLE:-0}" -eq 1 ]]; then
+if [[ "${SCROLL_INPUT_ACTIVE:-0}" -eq 1 ]]; then
+  if [ "$REFCAL_AVAILABLE" -ne 1 ]; then
+    echo "UNMEASURABLE: scroll-input reference calibration capture is missing" >&2
+    exit 2
+  fi
+  analyze_timing "$OUT_DIR/refcal-frames" "Reference calibration" 1
+  if [ "$(cat "$OUT_DIR/ref-frames/.first-change")" -eq 1 ] && [ "$(cat "$OUT_DIR/ref-frames/.last-change")" -eq 1 ]; then
+    echo "UNMEASURABLE: reference scroll input produced no visible change" >&2
+    exit 2
+  fi
+elif [[ "${REFCAL_AVAILABLE:-0}" -eq 1 ]]; then
   TIMING_REFCAL_FRAMES="$OUT_DIR/refcal-delta-timing-frames"
   if build_target_roi_timing_delta_frames \
       "$COMPARE_REFCAL_FRAMES" "$TIMING_REFCAL_FRAMES" \
-      "$VIDEO_COMPARE_TARGET_TIMING_NOISE_THRESHOLD" "$TARGET_ROI_PADDING"; then
+      "$VIDEO_COMPARE_TARGET_TIMING_NOISE_THRESHOLD" "$TARGET_ROI_PADDING" "$TARGET_ROI_PLAN" ref "$TARGET_ROI_REFCAL_RAW"; then
     FRAME_CHANGE_CLUSTER_GAP_FRAMES="$VIDEO_COMPARE_TARGET_TIMING_CLUSTER_GAP_FRAMES" \
       analyze_timing "$TIMING_REFCAL_FRAMES" "Reference calibration" "$REF_TIMING_SEARCH_START"
     cp "$TIMING_REFCAL_FRAMES/.first-change" "$OUT_DIR/refcal-frames/.first-change"
@@ -3960,7 +4460,8 @@ if [ -n "$TARGET_ROI_SELECTOR" ]; then
   TARGET_REF_FC=$(cat "$OUT_DIR/ref-frames/.first-change" 2>/dev/null || echo 1)
   TARGET_REF_LC=$(cat "$OUT_DIR/ref-frames/.last-change" 2>/dev/null || echo 1)
   if [ "$TARGET_REF_FC" -eq 1 ] && [ "$TARGET_REF_LC" -eq 1 ]; then
-    echo -e "${RED}UNMEASURABLE: reference selector interaction produced no visible target-local change${NC}"
+    echo -e "${RED}UNMEASURABLE: reference selector interaction produced no visible target-local change above the alignment threshold${NC}"
+    echo "  Inspect small-area activity in $TIMING_REF_FRAMES/.timing-clusters.json before choosing a tighter target."
     echo "  Selector: $TARGET_ROI_SELECTOR"
     if [ "$TARGET_MEASURE_SELECTOR" != "$TARGET_ROI_SELECTOR" ]; then
       echo "  Measured over: $TARGET_MEASURE_SELECTOR — widening the measured element cannot help when nothing in it changes after the action"
@@ -4125,6 +4626,7 @@ else
       exit 2
     fi
   fi
+  if [ "${SCROLL_INPUT_ACTIVE:-0}" -eq 1 ]; then REF_OFF=0; IMPL_OFF=0; fi
   if [[ "$REF_OFF" -gt 0 || "$IMPL_OFF" -gt 0 ]]; then
     ALIGNED_COUNT=$((REF_TOTAL - REF_OFF < IMPL_TOTAL - IMPL_OFF ? REF_TOTAL - REF_OFF : IMPL_TOTAL - IMPL_OFF))
     echo "  First-change alignment: ref offset +${REF_OFF}, impl offset +${IMPL_OFF}, comparing ${ALIGNED_COUNT} aligned frames"
@@ -4161,6 +4663,7 @@ else
     REFCAL_TOTAL=$(find "$OUT_DIR/refcal-frames" -maxdepth 1 -type f -name '*.png' -print | wc -l | tr -d ' ')
     REFCAL_OFF=$((REFCAL_FC - 1))
   fi
+  [ "${SCROLL_INPUT_ACTIVE:-0}" -eq 0 ] || REFCAL_OFF=0
   UI_CLONE_VMC_SELF_CALIBRATE_ARC_MARGIN="${UI_CLONE_VMC_SELF_CALIBRATE_ARC_MARGIN:-10}"
   VIDEO_COMPARE_ARC_DELTA="${VIDEO_COMPARE_ARC_DELTA:-18}"
   ARC_CAL_MARGIN="${UI_CLONE_VMC_SPLASH_ARC_CAL_MARGIN:-20}"
@@ -4209,7 +4712,7 @@ else
     # arc is re-verdicted below against a live ref-vs-refcal noise floor. The
     # one-side-no-motion anti-bypass stays a hard fail there. Non-splash modes
     # and skip-record runs fold the arc fail into FAIL now (strict verdict).
-    if [[ "$SPLASH_CAL_ELIGIBLE" -eq 0 && "$SELF_CAL_ELIGIBLE" -eq 1 && "$REFCAL_AVAILABLE" -eq 1 ]]; then
+    if [[ "$SPLASH_CAL_ELIGIBLE" -eq 0 && "$SELF_CAL_ELIGIBLE" -eq 1 && "$REFCAL_AVAILABLE" -eq 1 && "${SCROLL_INPUT_ACTIVE:-0}" -eq 0 ]]; then
       # Same live-noise-floor treatment as splash, but re-verdicted
       # immediately (no deferred distribution pass needed for a single
       # short click/hover arc): arc_calibrated_verdict widens the tolerance
@@ -4257,6 +4760,10 @@ else
     : > "$SPLASH_SERIES"
   fi
   TARGET_RAW_SERIES=""
+  if [ "${SCROLL_INPUT_ACTIVE:-0}" -eq 1 ]; then
+    TARGET_RAW_SERIES="$OUT_DIR/diff-frames/scroll-input-ssim.txt"
+    : > "$TARGET_RAW_SERIES"
+  fi
   if [[ -n "$TARGET_ROI_SELECTOR" ]]; then
     TARGET_RAW_SERIES="$OUT_DIR/diff-frames/target-raw-ssim.txt"
     : > "$TARGET_RAW_SERIES"
@@ -4286,6 +4793,10 @@ else
       SELF_SSIM=$(_best_frame_ssim "$REF_FRAME" "$COMPARE_REFCAL_FRAMES" $((k + REFCAL_OFF)) "$JITTER_FRAMES" "$SSIM_THRESHOLD")
       [[ -n "$SELF_SSIM" ]] && printf '%s\n' "$SELF_SSIM" >> "$SELF_SSIM_SERIES"
       read -r IS_PASS EFFECTIVE_THRESHOLD < <(self_calibrated_pass "$SSIM" "$SSIM_THRESHOLD" "$SELF_SSIM" "$UI_CLONE_VMC_SELF_CALIBRATE_MARGIN")
+      if [ "${SCROLL_INPUT_ACTIVE:-0}" -eq 1 ]; then
+        EFFECTIVE_THRESHOLD="$SSIM_THRESHOLD"
+        IS_PASS=$(awk -v a="$SSIM" -v b="$SSIM_THRESHOLD" 'BEGIN{print (a+0 >= b+0) ? 1 : 0}')
+      fi
       if [[ "$IS_PASS" -eq 1 ]] \
           && awk -v s="$SSIM" -v t="$SSIM_THRESHOLD" 'BEGIN{exit !(s+0 < t+0)}'; then
         SELF_CAL_RESCUED_COUNT=$((SELF_CAL_RESCUED_COUNT + 1))
@@ -4610,6 +5121,7 @@ with open(out, "w", encoding="utf-8") as handle:
     rm -f "$OUT_DIR/refcal-frames/"*.png 2>/dev/null || true
     if _splash_record "${SESSION}-refcal" "$ORIG_URL" "$OUT_DIR/refcal-video/raw.webm" refcal; then
       agent-browser --session "${SESSION}-refcal" close 2>/dev/null
+      validate_recording_geometry "${GEOMETRY_SOURCES[@]}" "$OUT_DIR/refcal-video/raw.webm" || exit 2
       _extract_frames "$OUT_DIR/refcal-video/raw.webm" "$OUT_DIR/refcal-frames" refcal
       analyze_timing "$OUT_DIR/refcal-frames" "Refcal (calibration)"
       REFCAL_FC=$(cat "$OUT_DIR/refcal-frames/.first-change" 2>/dev/null || echo 1)
@@ -4663,6 +5175,10 @@ with open(out, "w", encoding="utf-8") as handle:
         fi
       fi
     else
+      if [ "${SPLASH_POINTER_PREPARATION_FAILED:-0}" -eq 1 ]; then
+        echo "UNMEASURABLE: refcal splash pointer preparation failed" >&2
+        exit 2
+      fi
       stop_on_resource_receipt
       echo -e "${YELLOW}  ⚠ refcal recording failed — keeping the strict per-frame verdict${NC}"
       ARC_CAL_OK=$((1 - ARC_VERDICT_FAIL))
@@ -4989,6 +5505,22 @@ fi
     ""
   printf '%b' "$RESULTS"
 } > "$OUT_DIR/result.txt"
+
+if [ "${SCROLL_INPUT_ACTIVE:-0}" -eq 1 ]; then
+  python3 - "$OUT_DIR" "$VERDICT_STATUS" "${ALIGNED_COUNT:-0}" "$FPS" "${SELF_CAL_ACTIVE:-0}" "$PASS" "$FAIL" "$SSIM_THRESHOLD" <<'PY_SCROLL_RESULT'
+import json, sys
+from pathlib import Path
+out, verdict, frames, fps, calibration, passed, failed, threshold = sys.argv[1:]
+p = Path(out)
+plan = json.loads((p / "scroll-input-plan.json").read_text())
+(p / "scroll-input-comparison.json").write_text(json.dumps({
+    "contractHash": plan["contractHash"], "area": "viewport", "masked": False,
+    "verdict": verdict, "comparedFrames": int(frames), "fps": float(fps),
+    "selfCalibrationActive": calibration == "1", "passFrames": int(passed),
+    "failFrames": int(failed), "threshold": float(threshold),
+}, indent=2) + "\n")
+PY_SCROLL_RESULT
+fi
 
 if [[ "$ACTION" == "splash" && -n "$SPLASH_MASK_SELECTORS" ]]; then
   echo -e "${YELLOW}UNMEASURABLE${NC} — explicit splash mask is diagnostic-only; see splash-mask-*.txt"

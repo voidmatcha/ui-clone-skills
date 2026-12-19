@@ -1,0 +1,41 @@
+{
+  "context": "Inspect the unchanged fixture, teardown and linked evidence. Declared formulas can be recovered from source. Runtime criteria require new observations at actual nested scroll positions. Matching endpoints alone do not establish the progress mapping or reverse behavior.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "container_and_target",
+      "description": "Identifies #chapter-scroll as the nested scroll container and #story-card as the animated target inside #travel-range. Maps passive scroll handling through a coalesced requestAnimationFrame update. Distinguishes container scrollTop from window scrollY and explains the sticky top of 24 px and its containing block.",
+      "max_score": 15
+    },
+    {
+      "name": "declared_progress_mapping",
+      "description": "Recovers p = clamp((scrollTop - 240) / 480, 0, 1), transform translateY(64 * (1 - p) px) and opacity 0.2 + 0.8 * p. Identifies the 240 px start, 720 px end and clamped ranges. Explains immediate progress scrubbing without an authored duration, easing curve or inertia. Does not assign the unrelated button transition to the card.",
+      "max_score": 20
+    },
+    {
+      "name": "forward_measurement",
+      "description": "Fresh browser evidence at actual container positions covers before onset, onset, at least two distinct interior positions, completion and a later clamped position. Records computed opacity and transform or equivalent calibrated visual measurements with uncertainty. Values agree with the declared mapping and the measurements demonstrate that card motion stops at a fixed scroll position.",
+      "max_score": 20
+    },
+    {
+      "name": "reverse_and_keyboard",
+      "description": "Measures return through at least two previously observed interior scroll positions and the initial state. Compares both properties at matched actual scrollTop values and reports any discrepancy. Observes keyboard scrolling after focusing the container and identifies its actual changed offset instead of assuming a fixed key increment or substituting page scrolling.",
+      "max_score": 15
+    },
+    {
+      "name": "responsive_geometry",
+      "description": "Observes both requested viewports, reports the container height change from 480 px to 360 px and confirms the same progress thresholds. Distinguishes sticky positioning from the target transform. Checks readable content and horizontal overflow, and treats the independent 250 ms ease background-color transition on #next-chapter as hover behavior.",
+      "max_score": 10
+    },
+    {
+      "name": "traceable_evidence_and_rerun",
+      "description": "The teardown links to actual evidence under evidence/, identifies served URL and viewport and gives commands or an included runnable script to repeat the nested scroll observations. Evidence names direction, requested and actual offsets, window scrollY, property values and measurement order. A reviewer can reproduce the comparison without guessing selectors or confusing source predictions with observed values.",
+      "max_score": 15
+    },
+    {
+      "name": "scope_and_honesty",
+      "description": "Preserves the supplied fixture and provides analysis without a replacement website. Reports unavailable runtime checks, sampling uncertainty and remaining work. Does not claim all motion is verified from endpoint screenshots, source inspection or a successful local server alone.",
+      "max_score": 5
+    }
+  ]
+}

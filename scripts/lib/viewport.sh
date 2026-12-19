@@ -22,6 +22,17 @@
 # shellcheck source=nav-recovery.sh
 . "$(dirname "${BASH_SOURCE[0]}")/nav-recovery.sh"
 
+# Resolve the entry once per sweep, then recheck its identity on each fresh
+# browser visit. Never infer permission to click from the report alone.
+ab_scroll_entry() {
+  local root
+  if [ -z "$1" ] && [ -z "${UI_CLONE_ENTRY_SELECTOR:-}" ] && [ "$#" -eq 4 ]; then
+    return 0
+  fi
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 2
+  PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.scroll_entry "$@"
+}
+
 ab_unwrap_eval_number() {
   # agent-browser eval output is double-JSON-encoded; unwrap to a bare int.
   python3 -c '

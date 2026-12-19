@@ -162,9 +162,9 @@ def test_direct_video_compare_rejects_an_active_output_writer(tmp_path: Path) ->
 
 @needs_ffmpeg
 def test_corrupted_recording_fails_loudly_and_wipes_stale_frames(tmp_path: Path) -> None:
-    """(a): a garbage recording must be a HARD error with ffmpeg stderr
-    surfaced — and the previous run's frames must be gone, so a verdict can
-    never run on stale frames."""
+    """Corrupt recordings must fail the geometry preflight with a diagnostic
+    receipt. Previous frames must leave the active path so comparison cannot
+    produce a verdict from stale evidence."""
     out = tmp_path / "out"
     (out / "ref-video").mkdir(parents=True)
     (out / "impl-video").mkdir(parents=True)
@@ -178,8 +178,15 @@ def test_corrupted_recording_fails_loudly_and_wipes_stale_frames(tmp_path: Path)
 
     proc = _run_compare(out)
     assert proc.returncode == 2, proc.stdout + proc.stderr
-    assert "ffmpeg" in (proc.stdout + proc.stderr).lower()
-    assert not stale.exists(), "stale frames must be wiped before extraction"
+    assert "recording geometry unavailable" in proc.stderr
+    receipt = json.loads((out / "recording-geometry.json").read_text())
+    assert receipt["status"] == "unmeasurable"
+    assert {row["path"] for row in receipt["recordings"]} == {
+        str(out / "ref-video" / "raw.webm"),
+        str(out / "impl-video" / "raw.webm"),
+    }
+    assert all(row.get("error") for row in receipt["recordings"])
+    assert not stale.exists(), "stale frames must leave the active comparison path"
 
 
 @needs_ffmpeg
@@ -247,7 +254,7 @@ def test_scroll_resume_is_scoped_to_one_incomplete_top_level_run() -> None:
     assert 'marker.get("runNonce")' in scroll
     assert '"runNonce": nonce' in scroll
     assert 'rm -f "$SCROLL_RESUME_MARKER"' in scroll
-    assert "|${SCROLL_RUN_NONCE}|scrollv2" in scroll
+    assert "|${SCROLL_RUN_NONCE}|${SCROLL_AUTOPLAY_KEY}|scrollv2" in scroll
 
 
 def test_anchor_timeout_is_attempt_failure() -> None:
@@ -291,7 +298,7 @@ def test_wrapper_skips_full_frame_scroll_only_for_target_local_state_machines() 
     assert 'transition.get("dynamic") is True' in helper
     assert 'region.get("dispatchOnly") is True' in helper
     assert "all(target in dispatch_selectors" in helper
-    dispatch = txt.split('if [ "$HAS_SCROLL" = "true" ]; then', 1)[1]
+    dispatch = txt.split('if [ "$HAS_NATIVE_SCROLL" = "true" ]; then', 1)[1]
     assert '[ "$TARGET_LOCAL_SCROLL_STATE_ONLY" = "true" ]' in dispatch
     assert '[ "$TRAJECTORY_PREFILTER_PASSED" = "1" ]' in dispatch
     assert "target-local scroll state-machine trajectory passed" in dispatch
@@ -518,13 +525,14 @@ def test_failed_scroll_prefilter_preserves_independent_splash_evidence(
             2: "❌ Splash / intro UNMEASURABLE",
         }[splash_exit]
         assert expected_status in result
-        failures = 1 if splash_exit == 0 else 2
+        failures = 2 if splash_exit == 1 else 1
         assert f"{failures}/2 mode(s) diverged" in result
+        assert ("1/2 mode(s) unmeasurable" in result) == (splash_exit == 2)
 
 
 @pytest.mark.parametrize(
     ("trajectory_exit", "splash_exit"),
-    [(2, None), (2, 0), (2, 1), (124, 0), (130, 0), (143, 0)],
+    [(2, None), (2, 0), (2, 1), (2, 2), (124, 0), (130, 0), (143, 0)],
 )
 def test_incomplete_scroll_prefilter_preserves_status_and_interrupt_boundary(
     tmp_path: Path, trajectory_exit: int, splash_exit: int | None,
@@ -566,6 +574,9 @@ def test_incomplete_scroll_prefilter_preserves_status_and_interrupt_boundary(
     assert "trajectory retained evidence" in result
     assert "# video-motion-compare: COMPLETE" not in result
     assert result.rstrip().endswith("# video-motion-compare: INCOMPLETE")
+    if trajectory_exit == splash_exit == 2:
+        assert "2/2 mode(s) unmeasurable" in result
+        assert "mode(s) diverged" not in result
     if trajectory_exit != 2:
         assert "trajectory pre-filter interrupted" in result
         assert not calls.exists(), "interrupted prefilter must stop before splash capture"
@@ -576,7 +587,7 @@ def test_incomplete_scroll_prefilter_preserves_status_and_interrupt_boundary(
         else:
             assert calls.read_text().splitlines() == ["splash"]
             assert "splash measurement evidence" in result
-            status = "clean" if splash_exit == 0 else "divergence"
+            status = {0: "clean", 1: "divergence", 2: "UNMEASURABLE"}[splash_exit]
             assert f"Splash / intro {status}" in result
 
 

@@ -338,26 +338,31 @@ def test_unmeasurable_slice_markdown_carries_the_receipt(tmp_path: Path, monkeyp
 def test_wait_intro_settle_reports_whether_the_intro_settled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
-    assert qa.wait_intro_settle("s", tmp_path, 1200) is True  # recon value is honoured, not observed
+    clock = [0.0]
+    monkeypatch.setattr(qa.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(qa.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setenv("UI_CLONE_INTRO_READY_TIMEOUT_MS", "1500")
+    monkeypatch.setattr(qa, "_screenshot", lambda *_a: pytest.fail("pixels cannot certify readiness"))
+    monkeypatch.setattr(qa, "_eval_text", lambda *_a: "null")
+    assert qa.wait_intro_settle("s", tmp_path, 1200) is False
+    receipt = json.loads((tmp_path / "intro-readiness.json").read_text())
+    assert receipt["status"] == "unmeasurable" and "error" in receipt["observations"][-1]
 
-    changing = iter(range(1000))
+    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps(
+        {"ready": False, "overlays": [{"selector": "div.overlay-load"}]}))
+    assert qa.wait_intro_settle("s", tmp_path, None) is False
+    receipt = json.loads((tmp_path / "intro-readiness.json").read_text())
+    assert receipt["status"] == "unmeasurable" and receipt["waitedMs"] == 1500
 
-    def always_changing(_session: str, path: Path) -> bool:
-        Image.new("RGB", (8, 8), (next(changing) % 250, 0, 0)).save(path)
-        return True
-
-    monkeypatch.setattr(qa, "_screenshot", always_changing)
-    monkeypatch.setattr(qa.canvas_motion, "frame_delta", lambda *_a: 99.0)
-    clock = iter(float(n) for n in range(0, 100, 8))
-    monkeypatch.setattr(qa.time, "monotonic", lambda: next(clock))
-    assert qa.wait_intro_settle("s", tmp_path, None) is False  # poll cap reached while still changing
-    monkeypatch.setattr(qa, "_screenshot", lambda *_a: False)
-    assert qa.wait_intro_settle("s", tmp_path, None) is False  # cannot observe: not settled
+    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps({"ready": True, "overlays": []}))
+    assert qa.wait_intro_settle("s", tmp_path, None) is True
+    receipt = json.loads((tmp_path / "intro-readiness.json").read_text())
+    assert receipt["status"] == "ready" and len(receipt["observations"]) == 2
 
 
+@pytest.mark.parametrize("intro_ready", [False, True])
 def test_run_width_passes_intro_state_and_recapture_wait_to_every_slice(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, intro_ready: bool,
 ) -> None:
     (tmp_path / "load-lifecycle-summary.json").write_text(json.dumps(
         {"status": "captured", "overlays": [{"selector": "div.overlay-load", "exitMs": 8203}]}))
@@ -367,7 +372,8 @@ def test_run_width_passes_intro_state_and_recapture_wait_to_every_slice(
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda *_a: True)
     monkeypatch.setattr(qa, "_scroll_to", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_doc_height", lambda _s: 900.0)
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: False)
+    monkeypatch.setattr(qa, "_scroll_position", lambda _s: 0.0)
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: intro_ready)
     seen: dict[str, Any] = {}
 
     def fake_slice(*_a: object, **k: Any) -> dict[str, Any]:
@@ -375,9 +381,15 @@ def test_run_width_passes_intro_state_and_recapture_wait_to_every_slice(
         return {"diffFraction": 0.0, "ssim": 1.0, "pass": True}
 
     monkeypatch.setattr(qa, "capture_and_compare_slice", fake_slice)
-    qa.run_width(
+    result = qa.run_width(
         "ref", "impl", 1280, ref_url="https://ref", impl_url="http://impl", ref_root=tmp_path, recon=None,
         intro_settle_ms=4028, slice_threshold=qa.DEFAULT_SLICE_THRESHOLD, ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD,
         band=True,
     )
-    assert seen["intro_settled"] is False and seen["recapture_settle_ms"] == 8203
+    if intro_ready:
+        assert seen["intro_settled"] is True and seen["recapture_settle_ms"] == 8203
+    else:
+        assert seen == {}
+        assert result["pass"] is False
+        assert result["scrollIssueCode"] == "intro-not-ready"
+        assert result["slices"][0]["status"] == "unmeasurable"

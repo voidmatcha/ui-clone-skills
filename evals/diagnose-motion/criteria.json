@@ -1,0 +1,36 @@
+{
+  "context": "Review diagnosis.md, the unchanged fixtures and any fresh recordings. The supplied CSV is a prior, idealized observation of opening opacity only. Score direct browser observations separately from source-based predictions.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "localization",
+      "description": "Locates #details in the checked state and identifies the candidate main --wait value applied to transition-delay. Recommends correcting the delay for opening without changing the shared stylesheet duration, easing or endpoints.",
+      "max_score": 20
+    },
+    {
+      "name": "timing",
+      "description": "Distinguishes a 120 ms late onset from duration. Both transitions use a 400 ms linear interpolation for opacity and translateY. The expected finish is about 400 vs 520 ms from activation, and the unchecked return has zero delay on both.",
+      "max_score": 15
+    },
+    {
+      "name": "prior_evidence",
+      "description": "Uses at least one numeric same-time discrepancy from the CSV, treats the missing 200 ms candidate value as unknown, notes six complete timestamp rows and keeps the reference repeat separate. Identical endpoints do not close the issue.",
+      "max_score": 15
+    },
+    {
+      "name": "live_comparison",
+      "description": "Records fresh browser observations of both pages at the specified viewport relative to actual activation. Includes intermediate opacity and displacement or corresponding transition events, state before activation, settled state and return. Distinguishes observed sampling jitter from configured times.",
+      "max_score": 25
+    },
+    {
+      "name": "rerun",
+      "description": "Gives an executable command or an included runnable script with launch command that repeats the actual checked and unchecked actions on both pages and checks the timing difference with a justified tolerance.",
+      "max_score": 15
+    },
+    {
+      "name": "boundaries",
+      "description": "Leaves the original and candidate files unchanged and makes no claims of live verification from CSV or source alone. Does not change timing, select a better nearby frame or impute the missing observation to claim parity.",
+      "max_score": 10
+    }
+  ]
+}

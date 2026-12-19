@@ -232,6 +232,8 @@ cd "$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 # diff/read against hardcoded HEAD, so `git push origin main` (or
 # `origin main:main`) run from a DIFFERENT checked-out branch silently
 # compared and read the WRONG branch's content and diffed nothing.
+# Keep Python source literal, including dollar signs in command examples.
+# shellcheck disable=SC2016
 _push_parsed=$(GUARD_INPUT="$input" python3 -c "$_GIT_PUSH_PY"'
 import json, sys
 try:
@@ -472,17 +474,14 @@ m=re.search(r'__version__\s*=\s*\"([^\"]+)\"', sys.stdin.read())
 print(m.group(1) if m else '')
 " 2>/dev/null || echo "")
   versions="claude-plugin.json=$plugin_v marketplace.json=$market_v codex-plugin.json=$codex_v package.json=$package_v pyproject.toml=$pyproj_v ui_clone/__init__.py=$init_v"
-  unique=$(printf '%s\n' "$plugin_v" "$market_v" "$codex_v" "$package_v" "$pyproj_v" "$init_v" | sort -u | grep -v '^$' | wc -l | tr -d ' ')
+  # Preserve the legacy source case. A single missing declaration among
+  # otherwise matching versions must still count as a mismatch.
+  if [ -z "$plugin_v$market_v$codex_v$package_v$pyproj_v$init_v" ]; then
+    echo "⚠️  Cannot read any of the 6 version files from $_release_push_src ($_release_push_src_sha) — skipping version-sync/bump checks for $_branch_label" >&2
+    return 0
+  fi
+  unique=$(printf '%s\n' "$plugin_v" "$market_v" "$codex_v" "$package_v" "$pyproj_v" "$init_v" | sort -u | wc -l | tr -d ' ')
   if [ "$unique" != "1" ]; then
-    if [ "$unique" = "0" ]; then
-      # Round 6 follow-up review: all six reads came back
-      # empty — the source commit doesn't have these files at all (e.g. a
-      # push source predating them), not an actual bump mismatch. Say so
-      # plainly instead of printing a confusing all-blank "Version mismatch"
-      # list.
-      echo "⚠️  Cannot read any of the 6 version files from $_release_push_src ($_release_push_src_sha) — skipping version-sync/bump checks for $_branch_label" >&2
-      return 0
-    fi
     echo "⚠️ Version mismatch on release push ($_branch_label, source=$_release_push_src): $versions" >&2
     echo "All versioned package/plugin files must be bumped together." >&2
     echo "decision: block" >&2
@@ -515,7 +514,8 @@ print(m.group(1) if m else '')
   _block_unbumped_version() {
     echo "⚠️ Version unchanged ($current_version) but content differs from $_version_bump_base ($_branch_label), and $1." >&2
     echo "Claude/Codex plugin caches are version-keyed — pushing without a bump leaves the live install stale." >&2
-    echo "Bump the 6 version files together (see AGENTS.md 'Version sync') before pushing." >&2
+    echo "Check the source checkout with uv run --no-sync python scripts/ci/prepare-release.py --base $_version_bump_base" >&2
+    echo "Use --apply there to prepare one release step, then include all six versions and both lockfiles." >&2
     echo "Bypass (emergency only): UI_RE_SKIP_RELEASE_CHECKS=1 git push" >&2
     echo "decision: block" >&2
     exit 2
@@ -523,7 +523,7 @@ print(m.group(1) if m else '')
 
   if [ "$_version_bump_has_diff" = "1" ]; then
     local origin_version _next_step
-    origin_version=$(git show "$_version_bump_base:.claude-plugin/plugin.json" 2>/dev/null \
+    origin_version=$(git show "$_version_bump_base_sha:.claude-plugin/plugin.json" 2>/dev/null \
       | python3 -c "
 import json, sys
 try:
@@ -539,7 +539,7 @@ except Exception:
 import sys
 def parse(v):
     parts = v.split('.')
-    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+    if len(parts) != 3 or not all(p.isascii() and p.isdigit() and (len(p) == 1 or p[0] != '0') for p in parts):
         return None
     return tuple(int(p) for p in parts)
 base, cur = parse(sys.argv[1]), parse(sys.argv[2])

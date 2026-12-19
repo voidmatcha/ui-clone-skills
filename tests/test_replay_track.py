@@ -1072,3 +1072,67 @@ def test_compare_refuses_candidate_properties_that_are_not_a_mapping() -> None:
 
     assert result["status"] == "fail"
     assert any("properties must be an object" in failure for failure in _failures(result))
+
+
+def _with_visibility(track: dict[str, object]) -> dict[str, object]:
+    samples = track["samples"]
+    assert isinstance(samples, list)
+    for sample in samples:
+        sample["box"].update(visibility="visible", zeroOpacity=False)
+    return _pin_baseline(track)
+
+
+def test_box_visibility_does_not_dilute_other_failures() -> None:
+    reference = _with_visibility(_valid_track())
+    candidate = copy.deepcopy(reference)
+    samples = candidate["samples"]
+    assert isinstance(samples, list)
+    samples[2]["box"].update(visibility="hidden", zeroOpacity=True)
+    samples[3]["box"].update(visibility="collapse", x=10)
+    samples[4]["properties"]["opacity"] = 0.1
+    result = compare_tracks(reference, candidate, minimum_score=1.0)
+    assert result["status"] == "fail"
+    assert (result["matchedPairs"], result["totalPairs"]) == (144, 147)
+    assert "samples[2].box.visibility mismatch" in _failures(result)
+    assert "samples[2].box.zeroOpacity mismatch" in _failures(result)
+
+
+@pytest.mark.parametrize("legacy_first", [True, False])
+def test_mixed_visibility_contract_requires_recapture_even_at_low_threshold(
+    legacy_first: bool,
+) -> None:
+    old, new = _valid_track(), _with_visibility(_valid_track())
+    reference, candidate = (old, new) if legacy_first else (new, old)
+    candidate["baseline"] = copy.deepcopy(reference["baseline"])
+    result = compare_tracks(reference, candidate, minimum_score=0)
+    assert result["status"] == "fail" and result["totalPairs"] == 0
+    assert any("coverage differs" in msg for msg in _failures(result))
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing-both", "missing-key", "invalid-keyword", "invalid-boolean"]
+)
+def test_visibility_metadata_is_atomic(fault: str) -> None:
+    track = _with_visibility(_valid_track())
+    samples = track["samples"]
+    assert isinstance(samples, list)
+    box = samples[1]["box"]
+    if fault == "missing-both":
+        del box["visibility"], box["zeroOpacity"]
+    elif fault == "missing-key":
+        del box["zeroOpacity"]
+    elif fault == "invalid-keyword":
+        box["visibility"] = ["visible"]
+    else:
+        box["zeroOpacity"] = 1
+    assert any("visibility" in e or "zeroOpacity" in e for e in validate_track(track))
+
+
+def test_hiding_alone_does_not_qualify_as_a_motion_band() -> None:
+    track = _with_visibility(_valid_track())
+    samples = track["samples"]
+    assert isinstance(samples, list)
+    for i, sample in enumerate(samples):
+        sample["properties"] = samples[0]["properties"]
+        sample["box"].update(height=80, visibility="hidden" if i % 2 else "visible")
+    assert any("change band" in e for e in validate_track(track))

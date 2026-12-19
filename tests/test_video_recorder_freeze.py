@@ -32,6 +32,14 @@ STUB = """#!/usr/bin/env bash
 echo "$@" >> "$AB_CALL_LOG"
 if [[ "$3 $4" == "record start" ]]; then
   cp "$CAPTURE_FIXTURE" "$5"
+  echo "$5" > "$AB_CALL_LOG.$2.record-path"
+elif [[ "$3 $4 $5" == "--json record stop" ]]; then
+  python3 - "$(cat "$AB_CALL_LOG.$2.record-path")" <<'PY_STOP'
+import json
+import sys
+print(json.dumps({"success": True, "data": {"path": sys.argv[1], "fps": 60,
+                                          "capturedFrames": 6, "frames": 6}}))
+PY_STOP
 fi
 # answer the navigation-anchor poll (review-2 finding 5) so the recorder
 # proceeds past the anchored splash window in the stubbed environment
@@ -272,8 +280,8 @@ def test_selector_timing_floor_uses_recorded_per_side_action_onsets() -> None:
     assert 'record start "$OUT_DIR/ref-video/raw.mp4"' in script
     assert 'record start "$OUT_DIR/impl-video/raw.mp4"' in script
     assert 'record start "$OUT_DIR/refcal-video/raw.mp4"' in script
-    assert 'local working="$OUT_DIR/${side}-video/working.mp4"' in script
-    assert "-c:v libx264 -crf 18 -preset fast -pix_fmt yuv420p" in script
+    assert 'local working="$OUT_DIR/${side}-video/working.mkv"' in script
+    assert "-c:v ffv1 -level 3" in script
     assert '"actionOnsetSeconds": float(action_onset) - float(trim_start)' in script
     assert '"actionOnsetSeconds"])' in script
     assert "start = duration - record" not in script

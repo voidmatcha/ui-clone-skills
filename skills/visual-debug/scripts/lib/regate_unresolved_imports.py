@@ -172,7 +172,17 @@ _EXPORT_VAR_DECL_RE = re.compile(
     r"(?:const(?!\s+enum\b)|let|var)\s+(?P<body>[^;\n]+);",
     re.MULTILINE,
 )
-_EXPORT_LIST_RE = re.compile(r"^\s*export\s*\{(?P<names>[^}]*)\}", re.MULTILINE)
+# Minified bundles put export lists after code on the same line. Consume quoted
+# worker payloads/comments first so their export text cannot invent bindings.
+# The regex-literal branch covers expression starts without treating division
+# as a regex opener. This remains a bounded recognizer, not a JavaScript parser.
+_EXPORT_LIST_RE = re.compile(
+    r'''"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`'''
+    r"|//[^\n]*|/\*[\s\S]*?\*/"
+    r"|(?:^|[=(:,;\[!&|?{}])\s*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\[\n])+/[a-z]*"
+    r"|(?:^|[;}])\s*export\s*\{(?P<names>[^}]*)\}",
+    re.MULTILINE,
+)
 _EXPORT_STAR_RE = re.compile(r"^\s*export\s*\*", re.MULTILINE)
 
 
@@ -261,11 +271,13 @@ def _exported_names(target: Path) -> set[str] | None:
         return None
     names.update(variable_names)
     for match in _EXPORT_LIST_RE.finditer(text):
+        if match.group("names") is None:
+            continue
         for part in match.group("names").split(","):
             part = part.strip()
             if not part:
                 continue
-            alias = part.split(" as ")[-1].strip()
+            alias = re.split(r"\s+as\s+", part)[-1].strip()
             if re.fullmatch(r"[A-Za-z_$][\w$]*", alias):
                 names.add(alias)
     return names

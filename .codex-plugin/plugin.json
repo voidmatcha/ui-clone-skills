@@ -1,7 +1,7 @@
 {
   "name": "ui-clone-skills",
   "version": "0.9.0",
-  "description": "Three evidence-driven skills for animated web work: ui-reverse-engineering builds a React + Tailwind clone from measured live-page evidence, ui-capture records reference states, and visual-debug diagnoses rendered and motion mismatches with AE/SSIM and computed styles.",
+  "description": "Three evidence-driven skills for animated web work: ui-reverse-engineering extracts CSS, assets and motion from live pages or builds and verifies a React + Tailwind clone, ui-capture records reference states, and visual-debug diagnoses visual differences or measures timing from recordings.",
   "author": {
     "name": "YONGJAE LEE"
   },
@@ -51,7 +51,7 @@
   "interface": {
     "displayName": "ui-clone-skills",
     "shortDescription": "Capture, recreate, and diagnose animated live pages with measured evidence.",
-    "longDescription": "Exposes the same three public skills as the Claude Code plugin. ui-reverse-engineering measures a live page, routes DOM and GPU surfaces, builds the implementation, and runs final-scope QA. ui-capture records reference screenshots and requested interaction evidence. visual-debug diagnoses existing mismatches with AE/SSIM, layout, computed-style, and motion evidence. Codex installation is skills-only; project hooks are optional and explicitly enabled.",
+    "longDescription": "Exposes the same three public skills as the Claude Code plugin. ui-reverse-engineering extracts CSS, assets and motion from live pages. For builds and repairs it routes DOM and GPU surfaces and runs final-scope QA. ui-capture records reference screenshots and requested interaction evidence. visual-debug analyzes recordings and diagnoses mismatches with AE/SSIM, layout, computed-style and motion evidence. Codex installation is skills-only; project hooks are optional and explicitly enabled.",
     "developerName": "YONGJAE LEE",
     "category": "Frontend",
     "capabilities": [

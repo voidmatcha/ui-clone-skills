@@ -162,13 +162,18 @@ def _plugin_file(tmp: _Path) -> _Path:
     return p
 
 
-def _canonical_route_count() -> int:
+def _canonical_hooks() -> dict[str, Any]:
     manifest = _json.loads(
         (_Path(__file__).resolve().parents[1] / "hooks" / "codex-hooks.json").read_text(
             encoding="utf-8"
         )
     )
-    return len(_ui_clone_cmds(manifest))
+    assert isinstance(manifest, dict)
+    return manifest
+
+
+def _canonical_route_count() -> int:
+    return len(_ui_clone_cmds(_canonical_hooks()))
 
 
 def test_project_status_reports_inactive_without_hook_file(
@@ -184,7 +189,7 @@ def test_project_status_reports_inactive_without_hook_file(
     assert payload["active"] is False
     assert payload["parity"] is False
     assert payload["routeCount"] == 0
-    assert payload["canonicalRouteCount"] == 3
+    assert payload["canonicalRouteCount"] == _canonical_route_count()
     assert payload["trust"] == "not-configured"
 
 
@@ -199,7 +204,8 @@ def test_project_enable_installs_exact_canonical_routes_and_is_idempotent(
 
     hooks = project / ".codex" / "hooks.json"
     data = _json.loads(hooks.read_text(encoding="utf-8"))
-    assert len(_ui_clone_cmds(data)) == _canonical_route_count() == 3
+    assert len(_ui_clone_cmds(data)) == _canonical_route_count()
+    assert data["hooks"] == _canonical_hooks()["hooks"]
 
 
 def test_project_enable_disable_preserves_foreign_hooks_and_metadata(

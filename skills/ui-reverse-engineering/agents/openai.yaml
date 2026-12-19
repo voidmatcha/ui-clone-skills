@@ -1,8 +1,8 @@
 interface:
-  display_name: "UI Reverse Engineering"
-  short_description: "Clone a live URL into React + Tailwind with extracted layout, assets, motion, and interactions."
+  display_name: "Clone or Analyze a Website"
+  short_description: "Build a React clone or extract live page behavior"
   brand_color: "#10A37F"
-  default_prompt: "Use ui-reverse-engineering to recreate this live URL in React + Tailwind, including responsive layout, assets, motion, and interactions."
+  default_prompt: "Use $ui-reverse-engineering to extract the requested CSS, assets or motion from this URL. If I ask for a clone or fix, implement it in React and Tailwind and verify the requested states."
 
 policy:
   allow_implicit_invocation: true

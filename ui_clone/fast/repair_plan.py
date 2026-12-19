@@ -31,6 +31,60 @@ def _q(value: str | Path) -> str:
     return shlex.quote(str(value))
 
 
+def _qa_scope_args(qa: dict[str, Any] | None) -> str:
+    """Keep repair commands in their report's acceptance contract."""
+    if qa is None:
+        return " --scope desktop"
+    scope = qa.get("scope")
+    if not isinstance(scope, dict) or "acceptanceScope" not in scope:
+        # Historical reports were produced under the six-width contract.
+        return " --scope responsive"
+    name = str(scope["acceptanceScope"])
+    args = f" --scope {_q(name)}"
+    if isinstance(scope.get("entrySelector"), str):
+        args += f" --entry-selector {_q(scope['entrySelector'])}"
+    if name == "custom":
+        widths = scope.get("requiredRenderedWidths")
+        if isinstance(widths, list) and widths and all(type(w) is int and w > 0 for w in widths):
+            args += f" --required-widths {_q(','.join(map(str, widths)))}"
+        # A malformed custom declaration deliberately fails CLI validation.
+    return args
+
+
+def _scope_motion_rerun(issue: dict[str, Any], qa: dict[str, Any] | None) -> None:
+    """Use supported wrapper viewport controls without replacing explicit retries."""
+    command = issue.get("rerunCommand")
+    if not isinstance(command, str) or not any(script in command for script in (
+        "click-state-compare.sh", "hover-state-compare.sh", "video-motion-compare.sh",
+    )):
+        return
+    scope = qa.get("scope") if isinstance(qa, dict) else None
+    entry = scope.get("entrySelector") if isinstance(scope, dict) else None
+    if ("video-motion-compare.sh" in command and isinstance(entry, str) and entry
+            and not re.search(r"(?:^|\s)UI_CLONE_ENTRY_SELECTOR=", command)):
+        command = f"UI_CLONE_ENTRY_SELECTOR={_q(entry)} {command}"
+        issue["rerunCommand"] = command
+    if re.search(r"(?:^|\s)(?:VIEWPORTS|VIEW_W)=", command):
+        return
+    widths = scope.get("requiredRenderedWidths") if isinstance(scope, dict) else None
+    if not isinstance(widths, list) or not widths or not all(type(w) is int and w > 0 for w in widths):
+        widths = [1440]
+    if "video-motion-compare.sh" in command:
+        issue["rerunCommand"] = f"VIEW_W={widths[0]} VIEW_H=900 {command}"
+        if len(widths) > 1:
+            issue["motionRerunCoverage"] = {
+                "widths": [widths[0]], "remainingWidths": widths[1:],
+                "limitation": "Video wrapper writes one viewport receipt; retain separate evidence for remaining required layouts before completion.",
+            }
+            issue["detail"] += (
+                f"; this command measures {widths[0]}px only; remaining required motion widths "
+                + ",".join(map(str, widths[1:])) + " need separate retained evidence"
+            )
+    else:
+        viewports = ",".join(f"{width}x900" for width in widths)
+        issue["rerunCommand"] = f"VIEWPORTS={_q(viewports)} {command}"
+
+
 def _load_json(path: Path) -> dict[str, Any] | None:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -49,7 +103,11 @@ def _check_diagnosis(
     elif name == "runtime-image-validity":
         script, args = "runtime-image-validity-check.sh", f"{sess} {_q(impl_url)} {_q(width)}"
     elif name == "keyframes-diff":
-        script, args = "keyframes-diff.sh", f"{sess} {_q(ref_url)} {_q(impl_url)}"
+        if not width.isdecimal() or int(width) <= 0:
+            return None
+        out = ref_dir / "diagnostics" / width / "transitions"
+        return (f"VIEW_W={width} bash {_q(VISUAL_DEBUG_SCRIPTS / 'keyframes-diff.sh')} "
+                f"{sess} {_q(ref_url)} {_q(impl_url)} {_q(out)}")
     elif name == "reveal-trigger":
         script, args = "reveal-trigger-check.sh", f"{sess} {_q(impl_url)} {_q(width)}"
     elif name == "transition-fires":
@@ -132,6 +190,76 @@ def _failed_width_rows(
             }
         )
     return issues
+
+
+def _gpu_diagnosis(gpu: dict[str, Any], qa_path: Path, index: int) -> dict[str, Any]:
+    """Separate a measured GPU symptom from its still-unproven cause."""
+    readiness = gpu.get("introReadiness")
+    readiness = readiness if isinstance(readiness, dict) else {}
+    readiness_known = all(type(readiness.get(side)) is bool for side in ("ref", "impl"))
+    ready = readiness_known and all(readiness[side] for side in ("ref", "impl"))
+    motion_known = all(type(gpu.get(key)) is bool for key in ("refAnimates", "implAnimates"))
+    mismatch = motion_known and gpu["refAnimates"] != gpu["implAnimates"]
+    context = gpu.get("samplingContext")
+    context = context if isinstance(context, dict) else {}
+    visibility = [context[side].get("visibility") if isinstance(context.get(side), dict) else None
+                  for side in ("ref", "impl")]
+    visibility_status = (
+        "hidden" if "hidden" in visibility else
+        "visible-at-boundaries" if visibility == ["visible-at-boundaries", "visible-at-boundaries"] else
+        "unverified" if context else "not-recorded"
+    )
+    artifact_dir = gpu.get("artifactDir")
+    artifacts = ({
+        "artifactDir": artifact_dir,
+        "referenceFrames": f"{artifact_dir}/ref",
+        "implementationFrames": f"{artifact_dir}/impl",
+        "readinessReceipts": [f"{artifact_dir}/settle-{side}/intro-readiness.json" for side in ("ref", "impl")],
+    } if isinstance(artifact_dir, str) and artifact_dir else {})
+    # Read only the retained row. No browser, new capture, or invented diagnostic CLI.
+    inspect = "import json,sys; print(json.dumps(json.load(open(sys.argv[1]))['gpu'][int(sys.argv[2])],indent=2))"
+    steps = [
+        {
+            "id": "inspect-retained-samples", "mode": "offline",
+            "action": "Inspect this GPU row, its cropped frame sequences, and both intro-readiness receipts before another capture.",
+            "resolve": "Confirm the same intended region and offset were captured; a live GL context alone does not prove rendered motion.",
+        },
+        {
+            "id": "verify-sample-conditions", "mode": "bounded-observation",
+            "action": "For this surface only, establish actual readiness on both pages and record document visibility, route, scroll position, and elapsed time since readiness at each sample.",
+            "resolve": "Ready-at-start does not establish equal sample age or foreground visibility. Hidden, blocked, or unequal-age samples leave attribution unresolved; retain corrected observations before tuning source.",
+        },
+        {
+            "id": "compare-idle-and-triggered", "mode": "bounded-observation",
+            "action": "Compare one short idle window at matched sample ages, then separately apply the same reference-observed pointer, scroll, or click input on both sides and retain before/after frames.",
+            "resolve": "The canonical GPU window samples after positioning, without a deliberate interaction. Input-driven liveness cannot replace idle parity; do not invent an input if reference behavior is unknown.",
+        },
+        {
+            "id": "attribute-before-rerun", "mode": "source-review",
+            "action": "If valid matched samples still differ, compare source idle scheduling, damping/sleep, visibility guards, and input bindings. If frames contradict the reported motion classification, isolate that checker calculation using the retained frames.",
+            "resolve": "A source defect and an invalid or misclassified measurement require different fixes. Neither is established by this row alone; keep the failure unresolved until evidence distinguishes them.",
+        },
+    ]
+    return {
+        "diagnosisCommand": f"python -c {_q(inspect)} {_q(qa_path)} {index}",
+        "diagnosisSteps": steps,
+        "attributionStatus": "unresolved-source-or-measurement",
+        "gpuDiagnostic": {
+            "symptom": "motion-character-mismatch" if mismatch else "gpu-comparison-failure",
+            "captureMode": "idle-after-positioning" if motion_known else "not-established",
+            "triggeredComparison": "not-established",
+            "readinessStatus": "ready-at-probe" if ready else "blocked" if readiness_known else "unknown",
+            "visibilityStatus": visibility_status,
+            "sampleAgeSinceReadiness": "not-recorded",
+            "ageInterpretation": "samplingContext documentAgeMs and loadEventAgeMs measure document/load age, not elapsed time since observed readiness; boundary visibility does not prove uninterrupted foreground sampling.",
+            "observed": {key: gpu[key] for key in (
+                "refAnimates", "implAnimates", "implLive", "implLiveRequired", "introReadiness", "captureScrollY",
+                "captureRegion", "scrollReachability", "samplingContext", "motionSummaries",
+            ) if key in gpu},
+            "artifacts": artifacts,
+        },
+        "rerunAfter": "Resolve sample conditions and attribute the mismatch with a focused diagnostic; after the evidenced fix, run canonical QA with the existing scope and current implementation fingerprint.",
+    }
 
 
 def _failed_fast_qa(
@@ -344,6 +472,13 @@ def _failed_fast_qa(
             diff_path = Path(str(worst["diffPath"]))
             issue["diffPath"] = str(diff_path)
             offset = int(worst.get("offset") or 0)
+            if impl_root is not None:
+                issue["sliceDiagnosticCommand"] = (
+                    f"python -m ui_clone.fast slice {_q(ref_url)} {_q(impl_url)} "
+                    f"{_q(component)} {_q(session + '-slice-' + str(width))} "
+                    f"--ref-root {_q(ref_root)} --width {_q(str(width))} --offset {_q(str(offset))} "
+                    f"--impl-root {_q(impl_root)}"
+                )
             issue["diagnosisCommand"] = (
                 f"VIEW_W={_q(str(width))} VIEW_H=900 SCROLL_Y={offset} "
                 f"bash {_q(VISUAL_DEBUG_SCRIPTS / 'auto-diagnose.sh')} "
@@ -369,13 +504,15 @@ def _failed_fast_qa(
         issues.append(gap)  # repairable: after envelope-exceeded widths, before checker limits
     issues.extend(limit_issues)
     for index, gpu in enumerate(qa.get("gpu", [])):
-        if isinstance(gpu, dict) and gpu.get("verdict") == "fail":
+        if isinstance(gpu, dict) and gpu.get("verdict") in ("fail", "incomplete"):
             issues.append(
                 {
                     "kind": "gpu",
                     "target": str(gpu.get("selector") or index),
+                    "measurementStatus": "unmeasurable" if gpu.get("verdict") == "incomplete" else "measured-symptom",
                     "detail": str(gpu.get("reason") or "GPU check failed"),
                     "evidence": str(qa_path),
+                    **_gpu_diagnosis(gpu, qa_path, index),
                     "rerunCommand": (
                         f"python -m ui_clone.fast qa {_q(ref_url)} {_q(impl_url)} "
                         f"{_q(component)} {_q(session + '-repair-gpu')} --ref-root {_q(ref_root)}"
@@ -560,11 +697,11 @@ def _failed_clicks(
     except OSError:
         return []
     issues: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()
     for match in _CLICK_RESULT_RE.finditer(text):
         target_id = match.group("target")
         status = match.group("status")
-        key = (target_id, status)
+        key = (target_id, status, match.group("viewport"))
         if key in seen:
             continue
         seen.add(key)
@@ -595,6 +732,8 @@ def _failed_clicks(
                 ),
             }
         )
+        if match.group("viewport") != "single":
+            issues[-1]["rerunCommand"] = f"VIEWPORTS={_q(match.group('viewport'))} " + issues[-1]["rerunCommand"]
     for detail in dict.fromkeys(_CLICK_SETUP_RE.findall(text)):
         issues.append(
             {
@@ -777,6 +916,11 @@ def build_repair_plan(
         if unrouted:
             issues.append(_motion_not_run_issue(family, state, ref_url=ref_url, impl_url=impl_url, session=session,
                                                 ref_dir=ref_dir))
+    for issue in issues:
+        command = issue.get("rerunCommand")
+        if isinstance(command, str) and command.startswith("python -m ui_clone.fast qa "):
+            issue["rerunCommand"] = command + _qa_scope_args(qa)
+        _scope_motion_rerun(issue, qa)
     repairable = [issue for issue in issues if not issue.get("checkerLimits")]
     limits = [limit for issue in issues for limit in issue.get("checkerLimits", [])]
     tier = (

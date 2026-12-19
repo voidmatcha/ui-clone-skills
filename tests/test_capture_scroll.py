@@ -291,6 +291,27 @@ const root = {{
   classList: {{ contains: () => false }},
   querySelectorAll: () => [],
 }};
+if (mode.startsWith("typed-")) {{
+  root.attributeStyleMap = {{ get: () => null }};
+  root.getAttribute = () => null;
+  const make = (value) => ({{
+    tagName: "DIV", parentNode: root,
+    getAttribute: (name) => name === "class" ? "same" : name === "style" ? "left: 90.1566%;" : null,
+    attributeStyleMap: {{
+      get: (property) => {{
+        if (mode === "typed-errors" && property === "right") throw new Error("unsupported");
+        if (property === "left") return {{ value, unit: "percent" }};
+        if (property === "width") return {{ value: 10, unit: "px" }};
+        if (property === "top") return {{ value: NaN, unit: "percent" }};
+        return null;
+      }},
+      set: () => {{ throw new Error("capture must not write styles"); }},
+    }},
+  }});
+  const first = make(90.1566), second = make(90.1565656);
+  root.childNodes = [{{ nodeType: 3 }}, first, {{ nodeType: 3 }}, second];
+  root.querySelectorAll = () => [first, second];
+}}
 const footer = {{
   nodeType: 1, tagName: "FOOTER", id: "", className: "", dataset: {{}},
   parentElement: null, matches: (selector) => selector.includes("footer"),
@@ -754,3 +775,59 @@ def test_about_blank_eval_envelope_retries_then_fails(tmp_path: Path) -> None:
     assert "lost the page target" in proc.stderr
     calls = (tmp_path / "calls.log").read_text().splitlines()
     assert sum(" eval " in f" {line} " for line in calls) == 3
+
+
+def test_scroll_eval_retains_typed_inline_percentage_precision_and_exact_node_path() -> None:
+    result = _run_scroll_eval_fixture("typed-precision")
+    evidence = result["stops"][0]["inlinePercentageGeometry"]
+    assert evidence["supported"] is True and evidence["readErrors"] == 0
+    first, second = evidence["entries"]
+    assert first["nodePath"] == [1] and second["nodePath"] == [3]
+    assert second["tagName"] == "DIV" and second["className"] == "same"
+    assert second["id"] is None
+    assert second["styleAttribute"] == "left: 90.1566%;"
+    assert second["properties"] == {"left": {"value": 90.1565656, "unit": "percent"}}
+    assert first["properties"]["left"]["value"] != second["properties"]["left"]["value"]
+
+
+def test_scroll_eval_typed_om_unavailable_and_partial_reads_are_explicit() -> None:
+    unavailable = _run_scroll_eval_fixture("valid-long-main")["stops"][0]["inlinePercentageGeometry"]
+    assert unavailable == {"supported": False, "entries": [], "readErrors": 0}
+    partial = _run_scroll_eval_fixture("typed-errors")["stops"][0]["inlinePercentageGeometry"]
+    assert partial["supported"] is True and partial["readErrors"] == 2
+    assert len(partial["entries"]) == 2
+
+
+def test_precise_inline_geometry_is_saved_only_with_its_snapshot(tmp_path: Path) -> None:
+    stop = _stop(0, 0)
+    evidence = {"supported": True, "readErrors": 0, "entries": [{
+        "nodePath": [1, 3], "tagName": "DIV", "id": None, "className": "same",
+        "styleAttribute": "left: 90.1566%;",
+        "properties": {"left": {"value": 90.1565656, "unit": "percent"}},
+    }]}
+    stop["inlinePercentageGeometry"] = evidence
+    bin_dir = _make_fake_agent_browser(tmp_path, _eval_payload([stop]))
+    proc = _run_capture_scroll(tmp_path / "ref", bin_dir)
+    assert proc.returncode == 0, proc.stderr
+    output = tmp_path / "ref" / "states" / "scroll"
+    snapshot = json.loads((output / "0pct.json").read_text())
+    assert snapshot["inlinePercentageGeometry"] == evidence
+    assert snapshot["outerHTML"] == stop["outerHTML"]
+    trajectory = json.loads((output / "trajectory.json").read_text())
+    assert "inlinePercentageGeometry" not in trajectory[0]
+
+
+def test_adjacent_text_runs_stay_bound_to_one_stop(tmp_path: Path) -> None:
+    first, second = _stop(0, 0), _stop(100, 1200)
+    evidence = {"supported": True, "truncated": False, "entries": [{
+        "parentPath": [1, 2], "tagName": "BUTTON", "id": None, "className": "counter",
+        "gap": 1, "parts": ["Book of finds", " · ", "0", "/", "33"],
+    }]}
+    first["adjacentTextRuns"] = evidence
+    bin_dir = _make_fake_agent_browser(tmp_path, _eval_payload([first, second]))
+    proc = _run_capture_scroll(tmp_path / "ref", bin_dir)
+    assert proc.returncode == 0, proc.stderr
+    output = tmp_path / "ref" / "states" / "scroll"
+    assert json.loads((output / "0pct.json").read_text())["adjacentTextRuns"] == evidence
+    assert json.loads((output / "100pct.json").read_text())["adjacentTextRuns"]["supported"] is False
+    assert "adjacentTextRuns" not in (output / "trajectory.json").read_text()

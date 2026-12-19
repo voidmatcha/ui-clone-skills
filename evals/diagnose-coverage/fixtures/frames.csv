@@ -1,0 +1,11 @@
+direction,t_ms,ref_a_y,ref_b_y,candidate_y
+enter,0,120,120,120
+enter,100,90,90,90
+enter,200,60,60,60
+enter,300,30,30,30
+enter,400,0,0,0
+return,0,0,0,0
+return,100,30,30,0
+return,200,60,60,
+return,300,90,90,60
+return,400,120,120,120

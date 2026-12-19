@@ -83,7 +83,7 @@ INPUT_ARTIFACTS = {"package.json", "tsconfig.json", "index.html"}
 # contain the literal name or the entry is stale and the token blocks again.
 DOC_CONTRACT_ARTIFACTS = {
     # comparison-page.md: "Generate `$OUT_DIR/compare.html`" (agent-written review page).
-    "compare.html": "skills/ui-capture/comparison-page.md",
+    "compare.html": "skills/ui-capture/references/comparison-page.md",
     # Not an artifact: the forbidden `> image.png` redirect quoted from SKILL.md.
     "image.png": "skills/ui-reverse-engineering/SKILL.md",
 }

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Studio Archive — Collection browser</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #def0e9; color: #273d34; font: 16px/1.5 "Avenir Next", Corbel, sans-serif; }
+    main { max-width: 1000px; margin: auto; padding: 36px 48px; }
+    header { padding-bottom: 12px; border-bottom: 1px solid #a4b2a3; }
+    h1 { margin: 24px 0 8px; font: 42px/1.1 Georgia, serif; }
+    .intro { margin: 0 0 18px; }
+    nav { display: flex; gap: 12px; margin-bottom: 18px; }
+    button { border: 1px solid #273d34; background: #faf7ef; color: inherit; padding: 10px 16px; border-radius: 24px; font: inherit; cursor: pointer; }
+    button:focus-visible, #collection-scroll:focus-visible { outline: 3px solid #9b422a; outline-offset: 4px; }
+    #collection-scroll { position: relative; height: 320px; overflow-y: auto; border: 2px solid #536954; background: #faf7ef; scroll-behavior: auto; }
+    #shelf-label { position: sticky; top: 0; z-index: 1; height: 48px; padding: 11px 20px; background: #273d34; color: #faf7ef; }
+    section { min-height: 280px; padding: 24px; border-bottom: 1px solid #a4b2a3; }
+    section h2 { margin: 0 0 10px; font: 30px/1.2 Georgia, serif; }
+    section p { max-width: 44ch; }
+    #shelf-two { background: #dce3d5; }
+    #shelf-three { background: #e4d0bf; }
+    .sample { width: 110px; height: 52px; border: 1px solid #536954; border-radius: 30px 30px 4px 4px; background: #bfab84; }
+    footer { margin-top: 18px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><strong>Studio Archive</strong> · Collection browser</header>
+    <h1>Objects worth keeping</h1>
+    <p class="intro">Browse three shelves of materials from the studio.</p>
+    <nav aria-label="Collection navigation">
+      <button id="jump-third" type="button">Show final shelf</button>
+      <button id="return-first" type="button">Return to first shelf</button>
+    </nav>
+    <div id="collection-scroll" tabindex="0" role="region" aria-label="Scrollable collection shelves">
+      <div id="shelf-label">Studio collection · Three shelves</div>
+      <section id="shelf-one"><h2>Shelf one · Fired clay</h2><p>Hand-built vessels, glazed tiles and small studies in terracotta.</p><div class="sample" aria-hidden="true"></div></section>
+      <section id="shelf-two"><h2>Shelf two · Woven fibres</h2><p>Linen, wool and cotton samples gathered for the reading room.</p><div class="sample" aria-hidden="true"></div></section>
+      <section id="shelf-three"><h2>Shelf three · Carved timber</h2><p>Oak handles, maple blocks and the first model of our studio chair.</p><div class="sample" aria-hidden="true"></div></section>
+    </div>
+    <footer>Use the controls or focus the collection and scroll with the keyboard.</footer>
+  </main>
+  <script>
+    (() => {
+      const panel = document.querySelector('#collection-scroll');
+      const label = document.querySelector('#shelf-label');
+      document.querySelector('#jump-third').addEventListener('click', () => {
+        const target = document.querySelector('#shelf-three');
+        panel.scrollTop += target.getBoundingClientRect().top - panel.getBoundingClientRect().top - panel.clientTop - label.getBoundingClientRect().height;
+      });
+      document.querySelector('#return-first').addEventListener('click', () => {
+        panel.scrollTop = 0;
+      });
+    })();
+  </script>
+</body>
+</html>

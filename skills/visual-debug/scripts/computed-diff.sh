@@ -160,7 +160,7 @@ export _COMPUTED_DIFF_DIAGNOSIS="$_SKILL_DIR/diagnosis.md"
 
 # Compare with Python — reads style JSON from temp files (no shell interpolation of style data)
 python3 - "$IGNORE_FONT_SIZE" "$TMP_ORIG" "$TMP_IMPL" << 'PYEOF'
-import json, sys
+import json, re, sys
 
 ignore_font_size = sys.argv[1] == "1"
 orig_path = sys.argv[2]
@@ -195,6 +195,50 @@ except Exception as e:
 # Properties where OS-level font scaling causes spurious diffs
 FONT_SIZE_PROPS = {"fontSize", "lineHeight", "width", "height", "letterSpacing"}
 
+def font_stack(value):
+    """Normalize a computed family list while preserving its order and names."""
+    escape = r'\\(?:[0-9a-fA-F]{1,6}[ \t\r\n\f]?|[^\r\n\f0-9a-fA-F])'
+    token = re.compile(
+        r'"(?:' + escape + r'|[^"\\\r\n\f])*"'
+        + r"|'(?:" + escape + r"|[^'\\\r\n\f])*'"
+        + r'|(?:' + escape + r'''|[^ \t\r\n\f,"'\\])+|,|[ \t\r\n\f]+'''
+    )
+    generic = {"serif", "sans-serif", "cursive", "fantasy", "monospace",
+               "system-ui", "ui-serif", "ui-sans-serif", "ui-monospace",
+               "ui-rounded", "math", "emoji", "fangsong"}
+    families, words = [], []
+    quoted = False
+    end = 0
+
+    def decode(match):
+        escaped = match.group()[1:]
+        digits = re.fullmatch(r'([0-9a-fA-F]{1,6})[ \t\r\n\f]?', escaped)
+        if not digits:
+            return escaped
+        number = int(digits[1], 16)
+        return chr(number) if 0 < number <= 0x10ffff and not 0xd800 <= number <= 0xdfff else '\ufffd'
+
+    for match in token.finditer(value + ','):
+        if match.start() != end:
+            return None
+        end = match.end()
+        text = match.group()
+        if not text.strip(' \t\r\n\f'):
+            continue
+        if text == ',':
+            if not words:
+                return None
+            name = ' '.join(words).casefold()
+            families.append(('generic' if not quoted and name in generic else 'named', name))
+            words, quoted = [], False
+        else:
+            is_string = text[0] in ('"', "'")
+            if quoted or (is_string and words):
+                return None
+            quoted = is_string
+            words.append(re.sub(escape, decode, text[1:-1] if is_string else text))
+    return tuple(families) if end == len(value) + 1 else None
+
 import importlib, os
 
 # Try to import severity from ui_clone.metrics (available when plugin is installed)
@@ -221,6 +265,7 @@ SEV_LABEL = {"ok": "", "warn": "🟡 minor", "critical": "🔴 critical"}
 mismatches = 0
 critical_count = 0
 warn_count = 0
+font_stack_mismatch = False
 per_selector_worst = {}
 print("| Selector | Property | Original | Implementation | Severity |")
 print("|----------|----------|----------|----------------|----------|")
@@ -254,12 +299,13 @@ for sel in orig:
         if prop == "border" and ov.startswith("0px") and iv.startswith("0px"):
             continue
 
-        # Skip font-family ordering differences (first family matches)
+        # A changed fallback list is a CSS difference. Which font rendered
+        # the glyphs still needs font readiness or platform-font evidence.
         if prop == "fontFamily":
-            ov_first = ov.split(",")[0].strip().strip('"\'')
-            iv_first = iv.split(",")[0].strip().strip('"\'')
-            if ov_first == iv_first:
+            original_stack, implementation_stack = font_stack(ov), font_stack(iv)
+            if original_stack is not None and original_stack == implementation_stack:
                 continue
+            font_stack_mismatch = True
 
         # Optionally skip font-size related diffs (OS text-scaling artifact)
         if ignore_font_size and prop in FONT_SIZE_PROPS:
@@ -281,6 +327,8 @@ for sel in orig:
 
 # Summary
 print(f"\n**{mismatches} mismatches found**")
+if font_stack_mismatch:
+    print("  The declared font-family stack differs. This does not establish which font rendered the glyphs. Check font loading and rendered-font evidence.")
 if _severity_fn and mismatches > 0:
     print(f"  Severity: {critical_count} critical, {warn_count} warn, {mismatches - critical_count - warn_count} ok")
     if per_selector_worst:

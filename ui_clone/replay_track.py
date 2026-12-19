@@ -74,6 +74,7 @@ def validate_track(data: object) -> list[str]:
     if len(samples) != _SAMPLE_COUNT:
         errors.append("samples must contain exactly 21 entries")
 
+    visibility_samples = 0
     previous_progress: float | None = None
     changed_pair_indexes: list[int] = []
     previous_observation: dict[str, object] | None = None
@@ -103,7 +104,15 @@ def validate_track(data: object) -> list[str]:
             f"samples[{expected_index}].properties",
             errors,
         )
-        box = _validate_box(sample.get("box"), f"samples[{expected_index}].box", errors)
+        raw_box = sample.get("box")
+        box = _validate_box(raw_box, f"samples[{expected_index}].box", errors)
+        # Preserve legacy geometry-only recordings. Partial coverage is never comparable.
+        if isinstance(raw_box, dict) and ("visibility" in raw_box or "zeroOpacity" in raw_box):
+            visibility_samples += 1
+            if raw_box.get("visibility") not in ("visible", "hidden", "collapse"):
+                errors.append(f"samples[{expected_index}].box.visibility must be a CSS visibility keyword")
+            if type(raw_box.get("zeroOpacity")) is not bool:
+                errors.append(f"samples[{expected_index}].box.zeroOpacity must be boolean")
         if trigger_kind != _SCROLL_ACTION:
             _validate_settle(
                 sample.get("settle"),
@@ -121,6 +130,8 @@ def validate_track(data: object) -> list[str]:
             changed_pair_indexes.append(expected_index - 1)
         previous_observation = observation if observation else None
 
+    if visibility_samples not in (0, _SAMPLE_COUNT):
+        errors.append("box visibility must be recorded at every sample or none")
     if changed_pair_indexes:
         change_band_samples = changed_pair_indexes[-1] - changed_pair_indexes[0] + 2
         if change_band_samples < 5:
@@ -226,6 +237,11 @@ def verify_recording_manifest(root: Path, manifest: object) -> list[str]:
     return errors
 
 
+def records_visibility(track: dict[str, Any]) -> bool:
+    """Only call after validating all samples in the recording."""
+    return "visibility" in track["samples"][0]["box"]
+
+
 def compare_tracks(
     reference: object,
     candidate: object,
@@ -253,6 +269,8 @@ def compare_tracks(
     if not isinstance(reference, dict) or not isinstance(candidate, dict):
         return _comparison_result(0, 0, 0.0, minimum_score_value, contract_failures, True)
 
+    if not contract_failures and records_visibility(reference) != records_visibility(candidate):
+        contract_failures.append("box visibility coverage differs, re-record both tracks")
     _validate_compare_contract(reference, candidate, contract_failures)
 
     if contract_failures:
@@ -300,10 +318,17 @@ def compare_tracks(
                 pair_failures.append(f"samples[{sample_index}].properties.{name} missing in candidate")
 
         total_pairs += 1
-        if _box_matches(reference_sample.get("box"), candidate_sample.get("box")):
-            matched_pairs += 1
-        else:
+        # One box comparison per sample, including CSS hiding when captured.
+        # Adding matching fields must not dilute unrelated property failures.
+        before, after = reference_sample["box"], candidate_sample["box"]
+        matching_geometry = _box_matches(before, after)
+        if not matching_geometry:
             pair_failures.append(f"samples[{sample_index}].box mismatch")
+        different = [key for key in ("visibility", "zeroOpacity") if before.get(key) != after.get(key)]
+        for key in different:
+            pair_failures.append(f"samples[{sample_index}].box.{key} mismatch")
+        if matching_geometry and not different:
+            matched_pairs += 1
 
     score = matched_pairs / total_pairs if total_pairs else 0.0
     return _comparison_result(

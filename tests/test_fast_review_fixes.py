@@ -185,11 +185,32 @@ def test_unmeasurable_height_or_width_fails_width(
     assert "unmeasurable" in report["scrollIssue"]
 
 
-@pytest.mark.parametrize("stuck", [False, True])
-def test_renamed_scroll_elements_measure_lower_slices_and_still_require_progress(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stuck: bool,
+def test_timeout_output_preserves_partial_diagnostics() -> None:
+    assert qa._timeout_output(None) == ""
+    assert qa._timeout_output("partial") == "partial"
+    assert qa._timeout_output(b"context\xff") == "context\ufffd"
+
+
+@pytest.mark.parametrize(("text", "code"), [
+    ("", 0), ("null", 0), ("false", 0), ("NaN", 0), ("Infinity", 0),
+    ("3261", 124), ("3261", 1), ("{}", 0), ("9" * 400, 0),
+])
+def test_unreadable_scroll_does_not_become_zero(
+    monkeypatch: pytest.MonkeyPatch, text: str, code: int,
 ) -> None:
-    _patch_run_width(monkeypatch, height=2700, inner=1440)
+    import math
+
+    result = subprocess.CompletedProcess([], code, text, "")
+    monkeypatch.setattr(qa, "_run_agent_browser", lambda _args: result)
+    assert math.isnan(qa._scroll_position("test"))
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+@pytest.mark.parametrize("last", [3261.0, float("nan")])
+def test_renamed_scroll_elements_measure_lower_slices_and_still_require_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stuck: bool, last: float,
+) -> None:
+    _patch_run_width(monkeypatch, height=4161, inner=1440)
 
     def capture(_ref: str, _impl: str, offset: int, **kwargs: Any) -> dict[str, Any]:
         slice_dir = kwargs["slice_dir"]
@@ -205,7 +226,14 @@ def test_renamed_scroll_elements_measure_lower_slices_and_still_require_progress
     monkeypatch.setattr(qa, "capture_and_compare_slice", capture)
     positions: dict[str, float] = {}
     monkeypatch.setattr(qa, "_scroll_to", lambda session, offset: positions.update({session: offset}))
-    monkeypatch.setattr(qa, "_scroll_position", lambda session: 0.0 if stuck else positions[session])
+    def read_position(session: str) -> float:
+        if stuck:
+            return 0.0
+        if positions[session] == 3600:
+            return last if session == "r" else 3261.0
+        return positions[session]
+
+    monkeypatch.setattr(qa, "_scroll_position", read_position)
     monkeypatch.setattr(qa, "_scroll_driver", lambda session: {
         "driver": "element", "via": "dominant", "descriptor": {
             "tag": "div", "id": session, "classes": f"{session}-content", "dataSlot": "",
@@ -216,12 +244,26 @@ def test_renamed_scroll_elements_measure_lower_slices_and_still_require_progress
         recon=None, intro_settle_ms=None,
         slice_threshold=qa.DEFAULT_SLICE_THRESHOLD, ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD,
     )
-    assert report["pass"] is (not stuck)
-    assert [row["offset"] for row in report["slices"]] == ([0] if stuck else [0, 900, 1800])
+    passed = not stuck and last == 3261
+    assert report["pass"] is passed
+    assert [row["offset"] for row in report["slices"]] == (
+        [0] if stuck else [0, 900, 1800, 2700] + ([3600] if passed else [])
+    )
+    readings = report["scrollObservations"][-2:]
+    json.dumps(readings, allow_nan=False)
     if stuck:
         assert "did not reach requested scroll offset" in report["scrollIssue"]
+        assert readings[0]["observedOffset"] == 0.0
+        assert report["scrollStatus"] == "unmeasurable"
+    elif not passed:
+        assert "reference scroll offset unavailable" in report["scrollIssue"]
+        assert readings[0]["observedOffset"] is None
+        assert readings[1]["observedOffset"] == 3261
         assert report["scrollStatus"] == "unmeasurable"
     else:
+        assert readings[0] == {
+            "side": "reference", "requestedOffset": 3600, "expectedOffset": 3261, "observedOffset": 3261,
+        }
         assert report["scrollStatus"] == "measured"
         assert report["scrollIssueCode"] is None
 

@@ -766,3 +766,99 @@ def test_no_expansions_no_key(tmp_path: Path) -> None:
     (bundles / "plain.js").write_text("console.log(1)", encoding="utf-8")
     plan = mod.parse_bundles(tmp_path)
     assert "hoverSizeExpansions" not in plan["extractions"]
+
+
+def test_chained_tweens_preserve_configs_and_source_ids(tmp_path: Path) -> None:
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    (bundles / "chain.js").write_text(
+        'gsap.timeline().fromTo(".a, .b",{opacity:0},{opacity:1},0)'
+        '.to(".label",{y:48,duration:.5},"+=0.1");'
+        'tl.to(".panel",{duration:.2},"intro").to(".caption",{duration:.3});'
+        'unrelated().to(".bad",{duration:.8});'
+    )
+    rows = _load_module().parse_bundles(tmp_path)["extractions"]["gsap"]
+    assert len(rows) == len({r["sourceId"] for r in rows}) == 5
+    timeline = next(row for row in rows if row["kind"] == "timeline")
+    linked = [row["config"] for row in rows if row.get("chainRoot") == timeline["sourceId"]]
+    assert linked == [["{opacity:0}", "{opacity:1}"], ["{y:48,duration:.5}"]]
+    panel = next(row for row in rows if row["config"] == ["{duration:.2}"])
+    caption = next(row for row in rows if row["config"] == ["{duration:.3}"])
+    assert caption["chainRoot"] == panel["sourceId"]
+
+
+@pytest.mark.parametrize(
+    ("prefix", "recovered"),
+    [
+        ('const motion={duration:1,scrollTrigger:{start:"top 90%"}};', True),
+        ('let motion={duration:1};', False),
+        ('const motion={duration:1}; motion.duration=2;', False),
+        ('const motion=makeVars();', False),
+        ('const motion={duration:1}; if (enabled) ', False),
+    ],
+)
+def test_gsap_adjacent_literal_is_not_dynamic_evaluation(
+    tmp_path: Path, prefix: str, recovered: bool
+) -> None:
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    (bundles / "app.js").write_text(prefix + 'gsap.to(".label",motion);')
+    row = _load_module().parse_bundles(tmp_path)["extractions"]["gsap"][0]
+    assert bool(row["config"]) == recovered
+    assert row["scrollLinked"] is recovered
+    assert row.get("configBinding") == ("motion" if recovered else None)
+
+
+def test_gsap_never_binds_literal_or_chain_from_another_bundle(tmp_path: Path) -> None:
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    (bundles / "a.js").write_text("const motion={duration:1};")
+    (bundles / "b.js").write_text('gsap.to(".hero",motion);gsap.timeline()')
+    (bundles / "c.js").write_text('.to(".extra",{duration:1});')
+    rows = _load_module().parse_bundles(tmp_path)["extractions"]["gsap"]
+    assert len(rows) == 2
+    assert all(not row["config"] and row["source"] == "bundles/b.js" for row in rows)
+
+
+def test_bundle_character_offsets_include_separators_and_unicode(tmp_path: Path) -> None:
+    mod = _load_module()
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    texts = ["// 한글😀\ngsap.to('.a',{duration:1});", "// café\neventTypeId:'PAGE_SCROLL'", "gsap.to('.c',{duration:3});"]
+    for index, text in enumerate(texts):
+        (bundles / f"{index}.js").write_text(text)
+    combined, offsets, parts = mod._build_text_index(bundles, tmp_path)
+    assert combined == "\n".join(texts)
+    assert parts == texts
+    assert [offset for _, offset in offsets] == [0, len(texts[0]) + 1, len(texts[0]) + len(texts[1]) + 2]
+    for index, text in enumerate(texts):
+        start = offsets[index][1]
+        assert mod._find_file_for_offset(offsets, start) == f"bundles/{index}.js"
+        assert mod._find_file_for_offset(offsets, start + len(text) - 1) == f"bundles/{index}.js"
+    # Reproduce the former missing-separator arithmetic at the second EOF.
+    old_offsets = [(name, offset - index) for index, (name, offset) in enumerate(offsets)]
+    second_eof = len(texts[0]) + len(texts[1])
+    assert mod._find_file_for_offset(old_offsets, second_eof) == "bundles/2.js"
+    assert mod._find_file_for_offset(offsets, second_eof) == "bundles/1.js"
+    plan = mod.parse_bundles(tmp_path)
+    assert [row['source'] for row in plan['extractions']['gsap']] == ['bundles/0.js', 'bundles/2.js']
+    assert plan['extractions']['webflowIX2']['events'][0]['source'] == 'bundles/1.js'
+
+
+@pytest.mark.parametrize('prefix,suffix', [
+    ('gsap.to(".x",', '{duration:99});'),
+    ('gsap.to(".x",{duration:', '99});'),
+    ('gsap.fromTo(".x",{x:0},', '{x:99,duration:1});'),
+    ('gsap.timeline(', '{defaults:{duration:99}});'),
+    ('ScrollTrigger.create(', '{trigger:".wrong",scrub:99});'),
+    ('Webflow.require("ix2").init(', '{events:{},actionLists:{}});'),
+])
+def test_no_config_borrowed_from_adjacent_bundle(tmp_path: Path, prefix: str, suffix: str) -> None:
+    mod = _load_module()
+    bundles = tmp_path / 'bundles'
+    bundles.mkdir()
+    (bundles / 'a.js').write_text('// 한글😀\n' + prefix)
+    (bundles / 'b.js').write_text(suffix)
+    plan = mod.parse_bundles(tmp_path)
+    assert not any(row.get('config') for row in plan['extractions'].get('gsap', []))
+    assert not plan['extractions'].get('webflowIX2', {}).get('associations')

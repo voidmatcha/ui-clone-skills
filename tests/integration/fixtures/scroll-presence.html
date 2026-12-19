@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Inherited visibility and ancestor opacity</title>
+<style>
+  body { height: 2400px; margin: 0 }
+  section { position: fixed; top: 100px; left: 80px }
+  h1 { margin: 0; width: 240px; height: 54px; background: #225389; color: white }
+</style>
+<section><h1>Seasonal menu</h1></section>
+<script>
+(() => {
+  const card = document.querySelector("h1");
+  const layer = card.parentElement;
+  const omit = location.search === "?omit";
+  addEventListener("scroll", () => {
+    card.style.transform = "translateY(" + scrollY / 2 + "px)";
+    if (omit) return;
+    layer.style.visibility = scrollY >= 60 && scrollY < 110 ? "hidden" : "visible";
+    layer.style.opacity = scrollY >= 130 && scrollY < 170 ? "0" : "1";
+  });
+})();
+</script>

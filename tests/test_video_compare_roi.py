@@ -4146,6 +4146,66 @@ def _extract_bash_function(script: str, name: str) -> str:
     raise AssertionError(f"function {name} did not terminate")
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="video tools unavailable")
+@pytest.mark.parametrize("side,dimensions", [
+    ("refcal", (1440, 712)), ("impl", (1280, 900)), ("refcal", (1440, 900)), ("refcal", None),
+])
+def test_recording_geometry_guard_rejects_incompatible_or_unknown_sources(
+    tmp_path: Path, side: str, dimensions: tuple[int, int] | None,
+) -> None:
+    # Vucko copy capture: ref/impl 1440x900, refcal 1440x712. CSS ROI cropping
+    # previously erased the unequal frame sizes and mislabeled this noise-bound.
+    def make_video(path: Path, size: tuple[int, int]) -> None:
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+            f"color=c=red:s={size[0]}x{size[1]}:r=1", "-frames:v", "1",
+            "-c:v", "mpeg4", "-y", str(path),
+        ], check=True, capture_output=True, timeout=30)
+
+    paths = {name: tmp_path / f"{name}.mp4" for name in ("ref", "impl", "refcal")}
+    make_video(paths["ref"], (1440, 900))
+    for name in ("impl", "refcal"):
+        if name == side and dimensions is None:
+            paths[name].write_bytes(b"invalid video")
+        elif name == side and dimensions != (1440, 900):
+            assert dimensions is not None
+            make_video(paths[name], dimensions)
+        else:
+            shutil.copyfile(paths["ref"], paths[name])
+    before = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
+    script = VIDEO_COMPARE.read_text(encoding="utf-8")
+    harness = tmp_path / "geometry.sh"
+    harness.write_text(
+        "set -euo pipefail\nOUT_DIR=$1\nshift\n"
+        + _extract_bash_function(script, "validate_recording_geometry")
+        + '\nvalidate_recording_geometry "$@"\ntouch "$OUT_DIR/comparison-reached"\n',
+        encoding="utf-8",
+    )
+    proc = subprocess.run(["bash", str(harness), str(tmp_path), *map(str, paths.values())],
+                          capture_output=True, text=True, timeout=30, check=False)
+    compatible = dimensions == (1440, 900)
+    assert proc.returncode == (0 if compatible else 2), proc.stderr
+    receipt = json.loads((tmp_path / "recording-geometry.json").read_text())
+    assert receipt["status"] == ("compatible" if compatible else "unmeasurable")
+    assert (tmp_path / "comparison-reached").exists() is compatible
+    if not compatible:
+        assert "UNMEASURABLE: recording geometry" in proc.stderr
+        assert "noise-bound" not in proc.stderr
+    if dimensions is not None:
+        row = next(row for row in receipt["recordings"] if row["path"] == str(paths[side]))
+        assert (row["width"], row["height"]) == dimensions
+    assert before == {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
+
+
+def test_recording_geometry_guard_precedes_roi_extraction_in_both_calibration_paths() -> None:
+    script = VIDEO_COMPARE.read_text(encoding="utf-8")
+    first = script.index('validate_recording_geometry "${GEOMETRY_SOURCES[@]}" || exit 2')
+    assert first < script.index('_extract_frames "$REF_VIDEO_SOURCE"')
+    assert 'GEOMETRY_SOURCES+=("$REFCAL_RAW_VIDEO_SOURCE")' in script[:first]
+    late = script.index('validate_recording_geometry "${GEOMETRY_SOURCES[@]}" "$OUT_DIR/refcal-video/raw.webm" || exit 2')
+    assert late < script.index('_extract_frames "$OUT_DIR/refcal-video/raw.webm"')
+
+
 def _hover_receipt_payload(
     *,
     selector: str = ".target",

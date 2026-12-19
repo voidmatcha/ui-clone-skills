@@ -1,0 +1,229 @@
+"""Trusted wheel replay preserves its input history and missing response evidence."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope="module")
+def recordings(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    candidates = [
+        os.getenv("UI_CLONE_CHROMIUM_PATH"),
+        os.getenv("AGENT_BROWSER_EXECUTABLE_PATH"),
+        shutil.which("chromium"),
+        shutil.which("google-chrome"),
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    ]
+    executable = next((p for p in candidates if p and Path(p).is_file()), None)
+    if not executable or not shutil.which("node"):
+        pytest.skip("A local Chromium and Node are required")
+    out = tmp_path_factory.mktemp("input-wheel")
+    harness = r"""
+import {chromium} from 'playwright-core';
+import {pathToFileURL} from 'node:url';
+const {recordWheel}=await import(pathToFileURL(process.env.WHEEL_MODULE));
+const browser=await chromium.launch({executablePath:process.env.WHEEL_BROWSER});
+const results={},options={selector:'#target',width:800,height:600,startPx:0,endPx:500,durationMs:240,readyWaitMs:0};
+try{
+ for(const variant of ['healthy','replay','blocked','replaced','still','hidden','isolated','nested','gallery','masked']){
+  const page=await browser.newPage({viewport:{width:800,height:600}});
+  await page.setContent(`<!doctype html><style>body{margin:0;height:2500px}#target{position:absolute;top:700px;width:220px;height:120px;background:blue;opacity:.1;transition:opacity 180ms linear}#target.active{opacity:1}</style><div id="target">Target</div>`);
+  await page.evaluate(variant=>(()=>{
+    addEventListener('scroll',()=>{if(variant!=='still')document.querySelector('#target')?.classList.toggle('active',scrollY>200)});
+    if(variant==='hidden'){const el=document.querySelector('#target');el.style.visibility='hidden';addEventListener('scroll',()=>{if(scrollY>200)el.style.visibility='visible'})}
+    if(variant==='nested'){
+      const pane=document.createElement('div');pane.id='scroll-owner';pane.style.cssText='position:fixed;inset:0;overflow-y:auto';
+      const spacer=document.createElement('div');spacer.style.height='2500px';pane.append(spacer,document.querySelector('#target'));document.body.append(pane);
+    }
+    if(variant==='blocked')addEventListener('wheel',e=>e.preventDefault(),{passive:false});
+    if(variant==='gallery'||variant==='masked'){
+      const wall=document.createElement('div'),target=document.querySelector('#target');
+      wall.style.cssText='position:fixed;inset:0';
+      if(variant==='masked')wall.style.opacity='0';
+      target.style.top='280px';wall.append(target);document.body.append(wall);
+      wall.addEventListener('wheel',event=>{
+        event.preventDefault();
+        wall.style.transform='translate(32px,-128px)';
+      },{passive:false});
+    }
+    if(variant==='replaced')addEventListener('wheel',()=>document.querySelector('#target')?.remove(),{once:true});
+  })(),variant);
+  const inputs=variant==='replay'?results.healthy.inputs:['isolated','gallery','masked'].includes(variant)?[{ms:0,deltaY:500}]:null;
+  results[variant]=await recordWheel(page,options,'a',process.env.WHEEL_OUT+'/'+variant,inputs);
+  results[variant].observers=await page.evaluate(()=>(()=>Object.keys(window).filter(k=>k.startsWith('__uiCloneWheel_')).length)());
+  if(variant==='healthy'){
+    try{await recordWheel(page,options,'a',process.env.WHEEL_OUT+'/'+variant,null)}catch(error){results.overwrite=error.message}
+  }
+  await page.close();
+ }
+ for(const [name,inputs]of Object.entries({invalid:[{ms:3,deltaY:1}],duplicate:[{ms:0,deltaY:1},{ms:0,deltaY:2}]})){
+  try{await recordWheel(null,options,'a',process.env.WHEEL_OUT+'/invalid-'+name,inputs)}catch(error){results[name]=error.message}
+ }
+}finally{await browser.close()}
+process.stdout.write(JSON.stringify(results));
+"""
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", harness],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "WHEEL_MODULE": str(ROOT / "scripts/extract/input-wheel.mjs"),
+            "WHEEL_BROWSER": executable,
+            "WHEEL_OUT": str(out),
+        },
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return cast(dict[str, Any], json.loads(result.stdout))
+
+
+def test_native_wheel_records_trusted_history_and_three_legs(recordings: dict[str, Any]) -> None:
+    row = recordings["healthy"]
+    assert row["status"] == "observed", row["issues"]
+    assert row["diagnosticOnly"] and row["driver"] == "native-wheel"
+    assert len(row["inputs"]) == len(row["plannedInputs"]) == 21
+    assert 0 < row["frameIntervalMs"] <= 100
+    assert len(row["deliveries"]) == 21
+    times = [d["frameMs"] for d in row["deliveries"]]
+    assert times[0] == 0 and times == sorted(set(times))
+    assert all(d["ackDurationMs"] >= 0 for d in row["deliveries"])
+    assert all(isinstance(e["eventMs"], int | float) for e in row["events"] if e["type"] == "wheel")
+    assert row["inputs"][0]["ms"] == 0
+    assert all(row["coverage"].values())
+    assert row["scrollObserved"] and row["motionObserved"]
+    assert row["samples"][0]["ms"] == 0
+    assert row["maxFrameGapMs"] <= 100
+    assert all(abs(f["top"] + f["y"] - f["documentTop"]) < 1e-6 for f in row["samples"])
+    assert any(e["type"] == "first-change" for e in row["events"])
+    assert all(e["trusted"] and e["deltaMode"] == 0 for e in row["events"] if e["type"] == "wheel")
+
+
+def test_actual_reference_inputs_can_be_replayed(recordings: dict[str, Any]) -> None:
+    row = recordings["replay"]
+    assert row["status"] == "observed", row["issues"]
+    assert row["plannedInputs"] == recordings["healthy"]["inputs"]
+    assert [f["deltaY"] for f in row["inputs"]] == [f["deltaY"] for f in row["plannedInputs"]]
+    assert row["maxDeliveryErrorMs"] <= 100
+
+
+def test_blocked_wheel_and_replaced_target_stay_unmeasurable(recordings: dict[str, Any]) -> None:
+    blocked = recordings["blocked"]
+    assert blocked["status"] == "unmeasurable"
+    assert not blocked["scrollObserved"]
+    assert len(blocked["inputs"]) == 21
+    assert all(e["defaultPrevented"] for e in blocked["events"] if e["type"] == "wheel")
+    replaced = recordings["replaced"]
+    assert replaced["status"] == "unmeasurable"
+    assert any("replaced" in item for item in replaced["issues"])
+    assert all(
+        recordings[k]["observers"] == 0
+        for k in ("healthy", "replay", "blocked", "replaced", "still")
+    )
+
+
+def test_gallery_pan_is_separate_from_native_scroll(recordings: dict[str, Any]) -> None:
+    row = recordings["gallery"]
+    (event,) = [e for e in row["events"] if e["type"] == "wheel"]
+    assert event["trusted"] and event["cancelable"] and event["defaultPrevented"]
+    assert event["checkedAfterMs"] >= 0 and event["ms"] == 0
+    assert not row["scrollObserved"] and row["status"] == "unmeasurable"
+    assert row["observers"] == 0 and not row["scrollEvents"]
+    detail = row["stationaryWindowSubject"]
+    assert detail["diagnosticOnly"] and not detail["acceptanceEligible"]
+    assert detail["observed"] > 0 and detail["baselineMs"] <= event["eventMs"]
+    assert (detail["maxAbsLeftPx"], detail["maxAbsTopPx"]) == (32, 128)
+    assert recordings["masked"]["stationaryWindowSubject"] is None
+    ordinary = recordings["isolated"]
+    assert ordinary["stationaryWindowSubject"] is None
+    assert all(e["defaultPrevented"] is False for e in ordinary["events"] if e["type"] == "wheel")
+
+
+def test_static_target_does_not_borrow_scroll_motion(recordings: dict[str, Any]) -> None:
+    row = recordings["still"]
+    assert row["scrollObserved"] and not row["motionObserved"]
+    assert row["status"] == "observed", row["issues"]
+
+
+def test_overwrite_and_invalid_input_are_rejected(recordings: dict[str, Any]) -> None:
+    assert "overwrite" in recordings["overwrite"]
+    assert "zero" in recordings["invalid"]
+    assert "schedule" in recordings["duplicate"]
+
+
+def test_initial_hidden_subject_must_reveal(recordings: dict[str, Any]) -> None:
+    capture = recordings["hidden"]
+    assert capture["status"] == "observed"
+    assert not capture["samples"][0]["displayed"]
+    assert capture["samples"][-1]["displayed"]
+
+
+def test_single_wheel_records_preroll_independently(recordings: dict[str, Any]) -> None:
+    row = recordings["isolated"]
+    (wheel,) = [e for e in row["events"] if e["type"] == "wheel"]
+    assert wheel["ms"] == 0 and wheel["trusted"]
+    assert row["eventClockSamples"][0]["ms"] < wheel["eventMs"]
+    assert row["eventClockSamples"][-1]["y"] == 500
+    assert row["samples"][0]["ms"] == 0
+    assert "eventClockSamples" not in recordings["healthy"]
+
+
+def test_scroll_event_observations_preserve_native_owner(recordings: dict[str, Any]) -> None:
+    ordinary = recordings["isolated"]
+    assert ordinary["scrollEvents"] and not ordinary["scrollEventsTruncated"]
+    assert all(e["owner"]["kind"] == "document" for e in ordinary["scrollEvents"])
+    assert all(isinstance(e["eventMs"], int | float) for e in ordinary["scrollEvents"])
+    assert ordinary["scrollEvents"][-1]["y"] == ordinary["scrollEvents"][-1]["windowY"] == 500
+    nested = recordings["nested"]
+    assert nested["status"] == "unmeasurable" and not nested["scrollObserved"]
+    assert any(h.get("id") == "scroll-owner" for h in nested["scrollOwnerHints"])
+    events = [e for e in nested["scrollEvents"] if e["owner"].get("id") == "scroll-owner"]
+    assert events and max(e["y"] for e in events) > 0
+    assert all(e["windowY"] == 0 for e in events)
+    assert nested["observers"] == 0
+
+
+def test_wheel_timestamp_collisions_preserve_changed_samples() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js unavailable")
+    # Repeated timestamps before and after the impulse were observed in native traces.
+    subprocess.run(
+        [
+            node,
+            "--input-type=module",
+            "-e",
+            """
+import assert from 'node:assert/strict';
+import {compactWheelSamples} from './scripts/extract/input-wheel.mjs';
+const a={ms:-227.39999997615814,y:0,opacity:1}, b={ms:326,y:640,opacity:1};
+const input=[a,{...a},b,{...b},{...b},{...b,ms:327}];
+const out=compactWheelSamples(input);
+assert.deepEqual(out.samples,[a,b,{...b,ms:327}]);
+assert.deepEqual(out.repeatedIndices,[1,3,4]);
+assert.deepEqual(out.issues,[]);
+assert.equal(input.length,6);
+for(const changed of [{y:1},{opacity:0},{hidden:true},{ms:a.ms-1},{ms:NaN}]){
+  const rows=[a,{...a,...changed},b];
+  const result=compactWheelSamples(rows);
+  assert.deepEqual(result.samples,rows);
+  assert.ok(result.issues.length);
+}
+assert.deepEqual(compactWheelSamples([{ms:1,y:0},{ms:1,y:0}]).samples,[{ms:1,y:0}]);
+""",
+        ],
+        cwd=ROOT,
+        check=True,
+        timeout=15,
+    )

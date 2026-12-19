@@ -295,6 +295,8 @@ def test_padding_at_distinct_offsets_still_fails(tmp_path: Path) -> None:
     ok, reason = verify_side(frames, manifest, "ref", 10)
     assert ok is False, reason
     assert "padding" in reason or "duplicate" in reason
+    # A pre-entry measurement may have seen only a viewport-sized cover.
+    assert not verify_side(frames, {**manifest, "hasScrollRange": False}, "ref", 10)[0]
 
 
 def test_static_sticky_region_at_same_offset_passes(tmp_path: Path) -> None:

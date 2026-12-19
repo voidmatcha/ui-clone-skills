@@ -87,17 +87,116 @@ def _nodes(node: dict[str, Any]) -> Iterator[dict[str, Any]]:
         yield from _nodes(child)
 
 
-def _run(tmp_path: Path, tree: dict[str, Any], sections: list[dict[str, Any]]) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+def _run(tmp_path: Path, tree: dict[str, Any], sections: list[dict[str, Any]],
+         css: str | None = None, css_complete: bool | None = None,
+         ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     ref, impl = tmp_path / "ref", tmp_path / "impl"
     ref.mkdir()
     out = impl / "src/components"
     out.mkdir(parents=True)
     (ref / "structure.json").write_text(json.dumps(tree))
     (ref / "section-map.json").write_text(json.dumps({"sections": sections}))
+    if css is not None:
+        (ref / "css").mkdir()
+        (ref / "css/main.css").write_text(css)
+    if css_complete is not None:
+        (ref / "head.json").write_text(json.dumps({"cssCoverage": {"complete": css_complete}}))
     proc = subprocess.run(["python3", str(PRODUCER), str(ref / "structure.json"),
                            str(ref / "section-map.json"), str(out)],
                           capture_output=True, text=True, timeout=30)
     return proc, ref, impl
+
+
+@pytest.mark.parametrize("guard", [None, "partial", "missing-css", "missing-coverage", "inline",
+                                  "inline-block", "flex-parent", "grid-parent", "absolute", "float", "css-width"])
+def test_allan_normal_flow_wrappers_release_only_proven_auto_width(
+    tmp_path: Path, guard: str | None,
+) -> None:
+    # Reduced from Allan's retained body -> #root -> .page-shell -> .page-stage.
+    # Their authored CSS omits width; getComputedStyle captured 1440px on each.
+    styles = {"display": "block", "position": "relative", "width": "1440px"}
+    stage = {"tag": "div", "class": "page-stage is-in", "styles": dict(styles),
+             "children": [{"tag": "section", "class": "work", "children": [{"tag": "p", "text": "Work"}]}]}
+    shell: dict[str, Any] = {"tag": "div", "class": "page-shell", "styles": dict(styles), "children": [stage]}
+    root: dict[str, Any] = {"tag": "div", "id": "root", "styles": dict(styles), "children": [shell]}
+    tree: dict[str, Any] = {"tag": "body", "styles": dict(styles), "children": [root]}
+    css = ("html,body{width:100%}.page-shell{height:100dvh;position:relative;overflow:hidden}"
+           ".page-stage{height:100%;position:relative}")
+    if guard == "inline":
+        root["inlineProps"] = ["width"]
+    elif guard in {"inline-block", "absolute", "float"}:
+        prop = {"inline-block": "display", "absolute": "position", "float": "float"}[guard]
+        root["styles"][prop] = "left" if guard == "float" else guard
+    elif guard in {"flex-parent", "grid-parent"}:
+        tree["styles"]["display"] = guard.split("-")[0]
+    elif guard == "css-width":
+        css += "#root{width:1440px}"
+    proc, _, impl = _run(
+        tmp_path, tree, [{"tag": "section", "className": "work"}],
+        css=None if guard == "missing-css" else css,
+        css_complete=None if guard == "missing-coverage" else guard != "partial",
+    )
+    assert proc.returncode == 0, proc.stderr
+    app = (impl / "src/App.tsx").read_text()
+    root_line = next(line for line in app.splitlines() if 'id={"root"}' in line)
+    assert ('width: "1440px"' in root_line) == (guard is not None), root_line
+    if guard is None:
+        for cls in ("page-shell", "page-stage is-in"):
+            line = next(line for line in app.splitlines() if f'className="{cls}"' in line)
+            assert 'width: "1440px"' not in line, line
+
+
+@pytest.mark.parametrize("guard", [None, "partial", "missing-css", "inline", "one-inset", "auto-inset", "css-width"])
+def test_allan_absolute_face_restores_css_opposing_inset_stretch(
+    tmp_path: Path, guard: str | None,
+) -> None:
+    face: dict[str, Any] = {
+        "tag": "div", "class": "page-face", "styles": {
+            "display": "block", "position": "absolute", "width": "1440px", "height": "900px",
+        },
+        "children": [{"tag": "section", "class": "work", "children": [{"tag": "p", "text": "Work"}]}],
+    }
+    if guard == "inline":
+        face["inlineProps"] = ["width"]
+    tree = {"tag": "body", "styles": {"width": "1440px"}, "children": [
+        {"tag": "div", "class": "page-stage", "styles": {"position": "relative"}, "children": [face]},
+    ]}
+    insets = "left:0" if guard == "one-inset" else "left:0;right:auto" if guard == "auto-inset" else "inset:0"
+    css = f".page-face{{position:absolute;{insets};overflow:hidden}}"
+    if guard == "css-width":
+        css += ".page-face[data-role=from]{width:1440px}"
+    proc, _, impl = _run(
+        tmp_path, tree, [{"tag": "section", "className": "work"}],
+        css=None if guard == "missing-css" else css, css_complete=guard != "partial",
+    )
+    assert proc.returncode == 0, proc.stderr
+    line = next(line for line in (impl / "src/App.tsx").read_text().splitlines() if 'className="page-face"' in line)
+    assert ('width: "1440px"' in line) == (guard is not None), line
+    assert 'position: "absolute"' in line
+
+
+@pytest.mark.parametrize("guard", [None, "partial", "inline", "unknown-media"])
+def test_allan_fixed_ribbon_ancestor_uses_css_mobile_anchor_and_scale(
+    tmp_path: Path, guard: str | None,
+) -> None:
+    ribbon = {
+        "tag": "div", "class": "awwwards-ribbon is-live", "inlineProps": ["top", "transform"] if guard == "inline" else [],
+        "styles": {"display": "block", "position": "fixed", "top": "450px", "right": "1386.92px",
+                   "bottom": "278.656px", "width": "53.0781px", "transform": "matrix(1, 0, 0, 1, 0, -85.6719)"},
+        "children": [{"tag": "section", "class": "badge", "children": [{"tag": "p", "text": "Awwwards"}]}],
+    }
+    media = "(hover:hover)" if guard == "unknown-media" else "(width<=720px)"
+    css = (".awwwards-ribbon{position:fixed;top:50%;left:0;transform:translate(-100%,-50%)}"
+           f"@media {media}{{.awwwards-ribbon{{top:0;transform:translate(-100%)scale(.52)}}}}")
+    proc, _, impl = _run(tmp_path, {"tag": "body", "children": [ribbon]},
+                         [{"tag": "section", "className": "badge"}], css=css, css_complete=guard != "partial")
+    assert proc.returncode == 0, proc.stderr
+    line = next(line for line in (impl / "src/App.tsx").read_text().splitlines() if 'className="awwwards-ribbon is-live"' in line)
+    assert ('top: "450px"' in line) == (guard in {"partial", "inline"}), line
+    assert ("transform:" in line) == (guard is not None), line
+    # The unscaled intrinsic width remains; the source's .52 mobile transform
+    # computes the smaller visual box instead of an invented numeric width.
+    assert 'width: "53.0781px"' in line, line
 
 
 def test_char_density_does_not_erase_section_media_or_semantic_copy(tmp_path: Path) -> None:

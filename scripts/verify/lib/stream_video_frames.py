@@ -11,12 +11,12 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
-from typing import BinaryIO
+from typing import IO
 
 MODE = "streamed-lossless-deduplicated"
 
 
-def read_frame(stream: BinaryIO, limit: int) -> bytes | None:
+def read_frame(stream: IO[bytes], limit: int) -> bytes | None:
     """Read one complete PNG without buffering the recording."""
     signature = stream.read(8)
     if not signature:
@@ -39,6 +39,21 @@ def read_frame(stream: BinaryIO, limit: int) -> bytes | None:
         chunks.extend((header, data))
         if header[4:] == b"IEND":
             return b"".join(chunks)
+
+
+def _signal_decoder(process: subprocess.Popen[bytes], signum: int) -> None:
+    """Only tolerate a failed group signal after confirming the decoder exited."""
+    if process.poll() is not None:
+        return
+    try:
+        os.killpg(process.pid, signum)
+    except (ProcessLookupError, PermissionError) as error:
+        # An exiting process group can disappear or reject a signal between
+        # poll and killpg. A live decoder must still surface the original error.
+        try:
+            process.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            raise error from None
 
 
 def extract(
@@ -113,21 +128,20 @@ def extract(
     assert process.stdout is not None
 
     def stop() -> None:
-        if process.poll() is None:
-            os.killpg(process.pid, signal.SIGTERM)
-            try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
+        _signal_decoder(process, signal.SIGTERM)
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            _signal_decoder(process, signal.SIGKILL)
+            process.wait(timeout=2)
 
     def interrupted(signum: int, _frame: object) -> None:
         stop()
         save("interrupted")
         raise SystemExit(128 + signum)
 
-    signal.signal(signal.SIGINT, interrupted)
-    signal.signal(signal.SIGTERM, interrupted)
+    previous_int = signal.signal(signal.SIGINT, interrupted)
+    previous_term = signal.signal(signal.SIGTERM, interrupted)
     try:
         while True:
             if not check():
@@ -160,6 +174,8 @@ def extract(
         save("extraction-failed")
         raise
     finally:
+        signal.signal(signal.SIGINT, previous_int)
+        signal.signal(signal.SIGTERM, previous_term)
         process.stdout.close()
 
 

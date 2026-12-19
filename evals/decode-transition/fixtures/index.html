@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Field Notes — Evening Studio</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #e1ebf8; color: #20324a; font: 17px/1.5 Optima, Candara, sans-serif; }
+    main { max-width: 1120px; margin: auto; padding: 48px; }
+    header { display: flex; justify-content: space-between; border-bottom: 1px solid #b6bcac; padding-bottom: 18px; }
+    #issue-mark { color: #435976; transition: color 900ms ease; }
+    #issue-mark:hover { color: #963d25; }
+    article { display: grid; grid-template-columns: 1.1fr 1fr; gap: 48px; padding-top: 54px; align-items: start; }
+    .poster { min-height: 390px; padding: 32px; background: #a34228; color: #f7edcf; border-radius: 160px 160px 4px 4px; }
+    .poster p { max-width: 8ch; margin: 40px 0; font: 62px/.95 Georgia, serif; letter-spacing: -.05em; }
+    .eyebrow { font-size: 12px; letter-spacing: .12em; text-transform: uppercase; }
+    h1 { margin: 20px 0 18px; font: 54px/1.05 Georgia, serif; letter-spacing: -.035em; }
+    .intro { max-width: 32ch; margin-bottom: 28px; }
+    button { padding: 12px 20px; border: 1px solid currentColor; border-radius: 28px; color: inherit; background: transparent; font: inherit; cursor: pointer; }
+    button:focus-visible { outline: 3px solid #bb583b; outline-offset: 5px; }
+    #visit-panel { margin-top: 24px; padding-top: 16px; border-top: 1px solid #b6bcac; opacity: 0; transform: translateY(24px); pointer-events: none; transition: opacity 180ms linear, transform 240ms ease-in; }
+    #visit-panel p { margin: 0 0 10px; }
+    #visit-card.is-open #visit-panel { opacity: 1; transform: translateY(0); pointer-events: auto; transition: opacity 360ms linear 120ms, transform 600ms cubic-bezier(.16,1,.3,1); }
+    @media (max-width: 700px) {
+      main { padding: 24px; }
+      header { gap: 12px; font-size: 14px; }
+      article { grid-template-columns: 1fr; gap: 28px; padding-top: 32px; }
+      .poster { min-height: 250px; padding: 28px; }
+      .poster p { font-size: 48px; margin: 24px 0; }
+      h1 { font-size: 44px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header><strong>Field Notes</strong><span id="issue-mark">Issue 08 · Autumn</span></header>
+    <article id="visit-card">
+      <div class="poster" aria-label="Evening Studio event poster"><span class="eyebrow">An open studio evening</span><p>Make room for ideas.</p><span>14 November · 18–21h</span></div>
+      <div class="copy">
+        <span class="eyebrow">Workshops and conversation</span>
+        <h1>Evening Studio</h1>
+        <p class="intro">Meet the makers, explore works in progress and share a quiet evening around the studio table.</p>
+        <button id="visit-toggle" type="button" aria-expanded="false" aria-controls="visit-panel">Visit information</button>
+        <div id="visit-panel" aria-hidden="true">
+          <p><strong>Thursday, 14 November</strong><br>Doors open at 18h. Drop in until 21h.</p>
+          <p>North Studio, 24 Orchard Lane.<br>Step-free access through the courtyard.</p>
+        </div>
+      </div>
+    </article>
+  </main>
+  <script>
+    (() => {
+      const card = document.querySelector('#visit-card');
+      const button = document.querySelector('#visit-toggle');
+      const panel = document.querySelector('#visit-panel');
+      button.addEventListener('click', () => {
+        const open = button.getAttribute('aria-expanded') !== 'true';
+        button.setAttribute('aria-expanded', String(open));
+        panel.setAttribute('aria-hidden', String(!open));
+        card.classList.toggle('is-open', open);
+        button.textContent = open ? 'Hide visit information' : 'Visit information';
+      });
+    })();
+  </script>
+</body>
+</html>

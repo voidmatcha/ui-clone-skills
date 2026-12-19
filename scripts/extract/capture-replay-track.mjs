@@ -4,11 +4,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createRequire } from "node:module";
-import { chromium } from "playwright-core";
+import {loadMotionRuntime} from './motion-runtime.mjs';
 
-const require = createRequire(import.meta.url);
-const { version: playwrightVersion } = require("playwright-core/package.json");
+const {chromium,playwrightVersion} = loadMotionRuntime();
 
 const SAMPLE_COUNT = 21;
 const SAMPLE_DENOMINATOR = SAMPLE_COUNT - 1;
@@ -18,6 +16,7 @@ const SETTLE_TIMEOUT_MS = 3000;
 const ACTION_DETECTION_FRAMES = 10;
 const MIN_ACTION_DENOMINATOR_MS = 50;
 const MAX_ACTION_DENOMINATOR_MS = 5000;
+const STATIONARY_GRACE_MS = 1000;
 const MIN_VIRTUAL_DENOMINATOR_MS = 320;
 const MAX_VIRTUAL_DENOMINATOR_MS = 4800;
 const VIRTUAL_DENOMINATOR_STEP_MS = 320;
@@ -53,6 +52,9 @@ function parseArgs(argv) {
     ["--transport", "transport"],
     ["--ready-wait-ms", "readyWaitMs"],
     ["--url", "url"],
+    ["--repeat-out", "repeatOut"],
+    ["--against", "against"],
+    ["--candidate-out", "candidateOut"],
     ["--selector", "selector"],
     ["--out", "out"],
     ["--baseline-sha", "baselineSha"],
@@ -103,6 +105,12 @@ function parseArgs(argv) {
     fail("--url must use http or https");
   }
 
+  if (Boolean(args.against) !== Boolean(args.candidateOut) || (args.against && !args.repeatOut)) {
+    fail("--against requires --repeat-out and --candidate-out");
+  }
+  if (args.against && !["http:", "https:"].includes(new URL(args.against).protocol)) {
+    fail("--against must use http or https");
+  }
   args.startPx = parseFiniteNumber("--start-px", args.startPx);
   args.endPx = parseFiniteNumber("--end-px", args.endPx);
   if (args.endPx <= args.startPx) {
@@ -432,6 +440,25 @@ function roundNumber(value) {
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
+// A visible browser can stop delivering rAF entirely. A frame counter or
+// a timer inside that page cannot reliably bound the wait. The caller closes
+// the context on failure, which also cancels the pending evaluation.
+async function withFrameDeadline(observation, timeoutMs, phase) {
+  let timer;
+  try {
+    return await Promise.race([
+      observation,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(
+          `${phase}: frame sampling did not finish within ${timeoutMs}ms`,
+        )), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function sampleSettled(page, selector, sampleMeta, options = {}) {
   const driveNativeScroll = options.driveNativeScroll !== false;
   const recordActualScrollY = options.recordActualScrollY === true;
@@ -440,7 +467,7 @@ async function sampleSettled(page, selector, sampleMeta, options = {}) {
   let frames = 0;
 
   while (frames < SETTLE_FRAME_CAP && Date.now() - startedAt <= SETTLE_TIMEOUT_MS) {
-    const observation = await page.evaluate(
+    const observation = await withFrameDeadline(page.evaluate(
       async ({ targetSelector, targetScrollY, shouldDriveNativeScroll }) => {
         const round = (value) => {
           if (!Number.isFinite(value)) return value;
@@ -499,6 +526,10 @@ async function sampleSettled(page, selector, sampleMeta, options = {}) {
         }
         const style = getComputedStyle(element);
         const rect = element.getBoundingClientRect();
+        let zeroOpacity = false;
+        for (let node = element; node; node = node.parentElement) {
+          if (getComputedStyle(node).opacity === "0") { zeroOpacity = true; break; }
+        }
         return {
           properties: {
             transform: transform(style.transform),
@@ -509,6 +540,8 @@ async function sampleSettled(page, selector, sampleMeta, options = {}) {
             position: style.position,
           },
           box: {
+            visibility: style.visibility,
+            zeroOpacity,
             x: round(rect.x),
             y: round(rect.y),
             width: round(rect.width),
@@ -523,7 +556,7 @@ async function sampleSettled(page, selector, sampleMeta, options = {}) {
         };
       },
       { targetSelector: selector, targetScrollY: sampleMeta.scrollY, shouldDriveNativeScroll: driveNativeScroll },
-    );
+    ), SETTLE_TIMEOUT_MS, `scroll-progress sample ${sampleMeta.index}`);
 
     frames += 1;
     const { timedAnimations, ...measured } = observation;
@@ -586,14 +619,15 @@ async function sampleLenisWheelSettled(page, selector, sampleMeta) {
   });
 }
 
-async function captureScrollAction(page, selector, startPx, endPx) {
-  return page.evaluate(
+async function captureScrollAction(page, selector, startPx, endPx, stationaryWindowMs = 0) {
+  return withFrameDeadline(page.evaluate(
     async ({
       targetSelector,
       targetStartPx,
       targetEndPx,
       sampleDenominator,
       detectionFrames,
+      stationaryWindowMs,
       minDenominatorMs,
       maxDenominatorMs,
     }) => {
@@ -650,6 +684,10 @@ async function captureScrollAction(page, selector, startPx, endPx) {
       const observe = (element) => {
         const style = getComputedStyle(element);
         const rect = element.getBoundingClientRect();
+        let zeroOpacity = false;
+        for (let node = element; node; node = node.parentElement) {
+          if (getComputedStyle(node).opacity === "0") { zeroOpacity = true; break; }
+        }
         return {
           properties: {
             transform: transform(style.transform),
@@ -660,6 +698,8 @@ async function captureScrollAction(page, selector, startPx, endPx) {
             position: style.position,
           },
           box: {
+            visibility: style.visibility,
+            zeroOpacity,
             x: round(rect.x),
             y: round(rect.y),
             width: round(rect.width),
@@ -699,13 +739,31 @@ async function captureScrollAction(page, selector, startPx, endPx) {
       const beforeObservation = observe(target);
 
       window.scrollTo({ top: targetEndPx, left: 0, behavior: "instant" });
+      const started = performance.now();
+      const frameTimes = [];
+      let stationary = stationaryWindowMs > 0 && beforeAnimations.size === 0;
       let freshAnimations = [];
-      for (let frame = 0; frame < detectionFrames; frame += 1) {
+      // A missing Animation object is inconclusive. Only a comparison can
+      // observe an unchanged node over a known reference time window.
+      for (let frame = 0; frame < detectionFrames || stationary; frame += 1) {
         await raf();
         freshAnimations = target
           .getAnimations({ subtree: true })
           .filter((animation) => !beforeAnimations.has(animation));
-        if (freshAnimations.length > 0) break;
+        if (freshAnimations.length > 0) {
+          if (frame >= detectionFrames) failInPage("scroll-action: animation started outside the detection window");
+          break;
+        }
+        if (!stationary) continue;
+        const elapsed = round(performance.now() - started);
+        const gap = elapsed - (frameTimes.at(-1) || 0);
+        stationary = gap > 0 && gap <= 100 && frame < 1500 &&
+          Math.round(scrollY) === targetEndPx && document.querySelector(targetSelector) === target &&
+          stableString(observe(target)) === stableString(beforeObservation);
+        frameTimes.push(elapsed);
+        if (stationary && elapsed >= stationaryWindowMs && frameTimes.length >= detectionFrames) {
+          return { stationary: { frameTimes, beforeObservation, scrollY: Math.round(scrollY) } };
+        }
       }
       if (freshAnimations.length === 0) {
         failInPage(
@@ -811,6 +869,16 @@ async function captureScrollAction(page, selector, startPx, endPx) {
       return {
         denominatorMs,
         animationCount: freshAnimations.length,
+        timings: freshAnimations.slice(0, 32).map((animation) => {
+          const timing = animation.effect.getComputedTiming();
+          return {
+            property: String(animation.transitionProperty || animation.animationName || "keyframes").slice(0, 160),
+            durationMs: timing.duration,
+            delayMs: timing.delay,
+            easing: timing.easing,
+            keyframeEasings: animation.effect.getKeyframes().slice(0, 32).map((frame) => frame.easing),
+          };
+        }),
         animationConstructors: Array.from(new Set(freshAnimations.map((animation) => animation.constructor?.name ?? ""))).sort(),
         beforeObservation,
         samples,
@@ -822,10 +890,11 @@ async function captureScrollAction(page, selector, startPx, endPx) {
       targetEndPx: endPx,
       sampleDenominator: SAMPLE_DENOMINATOR,
       detectionFrames: ACTION_DETECTION_FRAMES,
+      stationaryWindowMs: stationaryWindowMs > 0 ? stationaryWindowMs + STATIONARY_GRACE_MS : 0,
       minDenominatorMs: MIN_ACTION_DENOMINATOR_MS,
       maxDenominatorMs: MAX_ACTION_DENOMINATOR_MS,
     },
-  );
+  ), MAX_ACTION_DENOMINATOR_MS + STATIONARY_GRACE_MS + SETTLE_TIMEOUT_MS, "scroll-action");
 }
 
 function realGap(ms = VIRTUAL_REAL_GAP_MS) {
@@ -848,6 +917,8 @@ function observationsMatch(left, right) {
       closeNumber(value, right.properties.backgroundColor[index]),
     ) &&
     closeNumber(left.properties.height, right.properties.height) &&
+    left.box.visibility === right.box.visibility &&
+    left.box.zeroOpacity === right.box.zeroOpacity &&
     closeNumber(left.box.x, right.box.x) &&
     closeNumber(left.box.y, right.box.y) &&
     closeNumber(left.box.width, right.box.width) &&
@@ -913,6 +984,10 @@ async function observeTarget(page, selector) {
     }
     const style = getComputedStyle(target);
     const rect = target.getBoundingClientRect();
+    let zeroOpacity = false;
+    for (let node = target; node; node = node.parentElement) {
+      if (getComputedStyle(node).opacity === "0") { zeroOpacity = true; break; }
+    }
     return {
       scrollY: Math.round(window.scrollY),
       properties: {
@@ -924,6 +999,8 @@ async function observeTarget(page, selector) {
         position: style.position,
       },
       box: {
+        visibility: style.visibility,
+        zeroOpacity,
         x: round(rect.x),
         y: round(rect.y),
         width: round(rect.width),
@@ -1098,31 +1175,20 @@ async function atomicWriteJson(outPath, data) {
   }
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  let browser;
+async function record(browser, args) {
+  const context = await browser.newContext({
+    viewport: { width: args.viewportWidth, height: args.viewportHeight },
+    colorScheme: "light",
+    reducedMotion: "no-preference",
+  });
   try {
-    const launchOptions = {
-      headless: true,
-      args: ["--disable-smooth-scrolling"],
-    };
-    if (args.executablePath) {
-      launchOptions.executablePath = args.executablePath;
-    } else {
-      launchOptions.channel = args.channel;
-    }
-    browser = await chromium.launch(launchOptions);
-    const context = await browser.newContext({
-      viewport: { width: args.viewportWidth, height: args.viewportHeight },
-      colorScheme: "light",
-      reducedMotion: "no-preference",
-    });
     const page = await context.newPage();
     await installScrollTransportProbe(page);
     if (args.mode === "scroll-action" && args.driver === "virtual-clock") {
       await page.clock.install({ time: new Date(VIRTUAL_EPOCH_MS) });
     }
-    await page.goto(args.url, { waitUntil: "domcontentloaded" });
+    const response = await page.goto(args.url, { waitUntil: "domcontentloaded" });
+    if (!response?.ok()) fail(`navigation failed (HTTP ${response?.status() ?? "unknown"})`);
     await assertReady(page);
     await waitAfterReady(page, args.readyWaitMs);
     const scrollTransport = await detectScrollTransport(page);
@@ -1152,7 +1218,15 @@ async function main() {
               args.endPx,
               args.denominatorMs,
             )
-          : await captureScrollAction(page, args.selector, args.startPx, args.endPx);
+          : await captureScrollAction(page, args.selector, args.startPx, args.endPx, args.stationaryWindowMs);
+      if (actionMeta.stationary) {
+        return {
+          stationary: {
+            ...actionMeta.stationary, fingerprint: await fingerprint(page, args.selector),
+            baselineSha: args.baselineSha,
+          },
+        };
+      }
       samples = actionMeta.samples;
     } else {
       samples = [];
@@ -1207,19 +1281,57 @@ async function main() {
     }
 
     await atomicWriteJson(args.out, track);
-    process.stdout.write(
-      `${JSON.stringify({
-        out: args.out,
-        browserVersion: browser.version(),
-        playwrightVersion,
-        samples: samples.length,
-        mode: args.mode,
-        driver: args.mode === "scroll-action" ? args.driver : undefined,
-        transport: args.transport,
-        scrollTransport: scrollTransport.name,
-        scrollTransportReason: scrollTransport.reason,
-      })}\n`,
-    );
+    return {
+      out: args.out,
+      browserVersion: browser.version(),
+      playwrightVersion,
+      samples: samples.length,
+      mode: args.mode,
+      driver: args.mode === "scroll-action" ? args.driver : undefined,
+      transport: args.transport,
+      scrollTransport: scrollTransport.name,
+      scrollTransportReason: scrollTransport.reason,
+      timings: actionMeta?.timings ?? [],
+      durationMs: actionMeta?.denominatorMs,
+      baselineSha: track.baseline.trackSha256,
+    };
+  } finally {
+    await context.close();
+  }
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  let browser;
+  try {
+    const launchOptions = {
+      headless: true,
+      args: ["--disable-smooth-scrolling"],
+    };
+    if (args.executablePath) {
+      launchOptions.executablePath = args.executablePath;
+    } else {
+      launchOptions.channel = args.channel;
+    }
+    browser = await chromium.launch(launchOptions);
+    const reference = await record(browser, args);
+    if (args.repeatOut) {
+      // A repeat must earn its own hash in a fresh context. Only the
+      // implementation is pinned to the first recording.
+      reference.repeat = await record(browser, { ...args, out: args.repeatOut, baselineSha: "" });
+      if (args.against && reference.baselineSha === reference.repeat.baselineSha) {
+        try {
+          reference.candidate = await record(browser, {
+            ...args, url: args.against, out: args.candidateOut, baselineSha: reference.baselineSha,
+            stationaryWindowMs: reference.durationMs,
+          });
+        } catch (error) {
+          // Retain both successful reference captures even for an unsupported candidate.
+          reference.candidate = { error: String(error.message).slice(0, 1500) };
+        }
+      }
+    }
+    process.stdout.write(JSON.stringify(reference) + "\n");
   } finally {
     if (browser) {
       await browser.close();

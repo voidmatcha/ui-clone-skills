@@ -1,6 +1,6 @@
 # Auto-Crop: Remove Blank Intro
 
-Sub-doc of [capture-transitions.md](../capture-transitions.md). Run after every recording.
+Sub-doc of [capture-transitions.md](capture-transitions.md). Run after every recording.
 
 **Run this after EVERY recording.** `record start` always adds 1–4s of blank/wrong-state frames at the beginning. Crop them out before saving the final file.
 

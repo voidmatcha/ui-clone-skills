@@ -3,10 +3,12 @@
 import importlib.util
 import io
 import json
+import signal
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
@@ -75,9 +77,34 @@ def test_stream_guard_stops_before_starting_writer(
     assert not list((tmp_path / "frames").glob("*.png"))
 
 
+@pytest.mark.parametrize("failure", [PermissionError, ProcessLookupError])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGKILL])
+def test_decoder_exit_during_group_signal(
+    monkeypatch: pytest.MonkeyPatch, failure: type[OSError], signum: int
+) -> None:
+    child = Mock(pid=123)
+    child.poll.return_value = None
+    child.wait.return_value = 0
+    signal_group = Mock(side_effect=failure("exiting decoder"))
+    monkeypatch.setattr(module.os, "killpg", signal_group)
+    module._signal_decoder(child, signum)
+    signal_group.assert_called_once_with(child.pid, signum)
+    child.wait.assert_called_once_with(timeout=0.25)
+
+
+def test_live_decoder_permission_failure_is_preserved(monkeypatch: pytest.MonkeyPatch) -> None:
+    child = Mock(pid=123)
+    child.poll.return_value = None
+    child.wait.side_effect = subprocess.TimeoutExpired("decoder", 0.25)
+    monkeypatch.setattr(module.os, "killpg", Mock(side_effect=PermissionError("live decoder")))
+    with pytest.raises(PermissionError, match="live decoder"):
+        module._signal_decoder(child, signal.SIGTERM)
+
+
 def test_stream_checks_reserve_after_decoder_before_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    prior = tuple(signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM))
     available = iter([10**9, 10**9, 0])
     monkeypatch.setattr(
         module.shutil, "disk_usage", lambda _: SimpleNamespace(free=next(available))
@@ -100,6 +127,7 @@ def test_stream_checks_reserve_after_decoder_before_write(
     assert result == 2
     assert not list((tmp_path / "frames").glob("*.png"))
     assert json.loads((tmp_path / "frame-storage-impl.json").read_text())["frames"] == 0
+    assert tuple(signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)) == prior
 
 
 @pytest.mark.parametrize(

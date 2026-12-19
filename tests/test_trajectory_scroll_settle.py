@@ -33,6 +33,16 @@ def test_trajectory_realigns_fraction_after_layout_settles() -> None:
     assert source.count('settle_scroll_fraction "$pct"') == 3
 
 
+def test_trajectory_keeps_slides_visible_when_only_clone_names_the_wrapper() -> None:
+    """A local carousel class must not blank the entire implementation viewport."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    default = next(line for line in source.splitlines() if line.startswith("DYN_SELECTORS="))
+    assert "carousel" not in default and "slideshow" not in default
+    assert "video" in default and "canvas" in default
+    assert 't.get("dynamic") is True' in source
+    assert 'DYN_SELECTORS="$DYN_SELECTORS, $EXTRA_DYN"' in source
+
+
 def test_trajectory_warms_raster_before_authoritative_screenshot() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
     capture = source.split("Chromium can defer rasterizing", 1)[1]

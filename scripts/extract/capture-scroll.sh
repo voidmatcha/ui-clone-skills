@@ -491,10 +491,10 @@ failure_path.unlink(missing_ok=True)
 staging = Path(tempfile.mkdtemp(prefix=f".{outdir.name}.tmp-", dir=outdir.parent))
 atexit.register(shutil.rmtree, staging, ignore_errors=True)
 
-# Trajectory entries — drop outerHTML; keep pct + scrollY + visibleSections + digest.
+# Keep DOM and precise inline geometry only in the per-pct files.
 trajectory = []
 for s in stops:
-    entry = {k: v for k, v in s.items() if k != "outerHTML"}
+    entry = {k: v for k, v in s.items() if k not in ("outerHTML", "inlinePercentageGeometry", "adjacentTextRuns")}
     trajectory.append(entry)
 
 (staging / "trajectory.json").write_text(
@@ -527,6 +527,8 @@ for s in stops:
             "traversalDirection": s.get("traversalDirection", "unknown"),
             "captureSequence": s.get("captureSequence"),
             "outerHTML": html,
+            "inlinePercentageGeometry": s.get("inlinePercentageGeometry", {"supported": False, "entries": [], "readErrors": 0}),
+            "adjacentTextRuns": s.get("adjacentTextRuns", {"supported": False, "truncated": False, "entries": []}),
             "visibleSections": s.get("visibleSections", []),
         }, ensure_ascii=False),
         encoding="utf-8",

@@ -96,6 +96,7 @@ def test_hover_exit_working_video_keeps_exit_and_rejects_truncation(tmp_path: Pa
         "_recorded_duration() { ffprobe -v error -show_entries format=duration "
         '-of default=noprint_wrappers=1:nokey=1 "$1"; }\n'
         "write_video_source_metadata() { return 0; }\n"
+        'guard_materialization() { shift 3; "$@"; }\n'
         + function
         + "_selector_working_video ref\n",
         encoding="utf-8",
@@ -113,7 +114,7 @@ def test_hover_exit_working_video_keeps_exit_and_rejects_truncation(tmp_path: Pa
             "-f",
             "lavfi",
             "-i",
-            "color=c=red:s=32x32:r=20:d=1.5",
+            "testsrc2=s=32x32:r=20:d=1.5",
             "-f",
             "lavfi",
             "-i",
@@ -146,6 +147,19 @@ def test_hover_exit_working_video_keeps_exit_and_rejects_truncation(tmp_path: Pa
     receipt = json.loads((full / "ref-video" / "working-video.json").read_text())
     assert receipt["recordDurationSeconds"] == 2
     assert receipt["workingDurationSeconds"] >= 1.75
+    assert receipt["workingCodec"] == "ffv1"
+    assert receipt["workingLossless"] is True
+    # Compare every decoded pixel with the same window of the retained source.
+    def decoded(path: Path, start: str = "0") -> bytes:
+        return subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", start, "-i", str(path),
+             "-t", "2", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            check=True, capture_output=True, timeout=30,
+        ).stdout
+
+    assert decoded(full / "ref-video" / "working.mkv") == decoded(
+        full / "ref-video" / "raw.mp4", str(receipt["trimStartSeconds"])
+    )
     late_pixel = subprocess.run(
         [
             "ffmpeg",
@@ -154,7 +168,7 @@ def test_hover_exit_working_video_keeps_exit_and_rejects_truncation(tmp_path: Pa
             "-ss",
             "1.8",
             "-i",
-            str(full / "ref-video" / "working.mp4"),
+            str(full / "ref-video" / "working.mkv"),
             "-frames:v",
             "1",
             "-f",

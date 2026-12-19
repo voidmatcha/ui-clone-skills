@@ -1,15 +1,22 @@
-"""`python -m ui_clone.fast <recon|gpu|qa|repair-plan|completion|routes|stamp> ...` entry point."""
+"""`python -m ui_clone.fast <inspect|motion|compare|clone|recon|gpu|qa|slice|repair-plan|repair-cycle|candidate-qa|completion|routes|stamp> ...` entry point."""
 
 from __future__ import annotations
 
 import sys
 
 USAGE = """usage:
+  python -m ui_clone.fast inspect <url> [--out <dir>]
+  python -m ui_clone.fast motion <url> --selector <css> [--against <url>] [--out <dir>]
+  python -m ui_clone.fast compare <ref-url> <impl-url> [--impl-root <dir>] [--out <dir>]
+  python -m ui_clone.fast clone <url> [--section <selector-or-index>] [--out <dir>]  (agent handoff)
   python -m ui_clone.fast recon <url> <component> <session> [options]
   python -m ui_clone.fast gpu <impl-url> <component> <session> [options]
   python -m ui_clone.fast qa <ref-url> <impl-url> <component> <session> [options]
+  python -m ui_clone.fast slice <ref-url> <impl-url> <component> <session> --width <px> --offset <y> --impl-root <dir>
+  python -m ui_clone.fast repair-cycle <protocol> <baseline> <candidate>... --protocol-sha256 <hash> --out <file>
+  python -m ui_clone.fast candidate-qa <protocol> <baseline> <candidate>... --protocol-sha256 <hash> --component <name> --session <name> --out <file>
   python -m ui_clone.fast repair-plan <ref-url> <impl-url> <component> <session> [options]
-  python -m ui_clone.fast completion <component> [--ref-root <dir>]   (final tier, after the motion checks)
+  python -m ui_clone.fast completion <component> [--ref-root <dir>] [--require-experience <spec-sha256>]   (final tier, after the motion checks)
   python -m ui_clone.fast routes <ref-url> <impl-url> <component> <session> [options]
   python -m ui_clone.fast stamp [--root <dir>]   (checker build stamp JSON of this checkout or <dir>)
 Run a subcommand with --help for its options."""
@@ -21,6 +28,14 @@ def main(argv: list[str] | None = None) -> int:
         print(USAGE)
         return 0 if args else 2
     command, rest = args[0], args[1:]
+    if command in {"inspect", "compare", "clone"}:
+        from ui_clone.fast import quick
+
+        return quick.main(args)
+    if command == "motion":
+        from ui_clone.fast import motion
+
+        return motion.main(rest)
     if command == "recon":
         from ui_clone.fast import recon
 
@@ -29,10 +44,22 @@ def main(argv: list[str] | None = None) -> int:
         from ui_clone.fast import qa
 
         return qa.main(rest)
+    if command == "slice":
+        from ui_clone.fast import slice
+
+        return slice.main(rest)
     if command == "gpu":
         from ui_clone.fast import gpu
 
         return gpu.main(rest)
+    if command == "repair-cycle":
+        from ui_clone.fast import repair_cycle
+
+        return repair_cycle.main(rest)
+    if command == "candidate-qa":
+        from ui_clone.fast import candidate_qa
+
+        return candidate_qa.main(rest)
     if command == "repair-plan":
         from ui_clone.fast import repair_plan
 

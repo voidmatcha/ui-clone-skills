@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Input and animation clocks</title>
+<style>
+  main { width: 120px; height: 60px; background: #eee }
+  .card { width: 24px; height: 24px; background: navy; animation: move 1000ms 250ms linear both paused }
+  @keyframes move { from { transform: translateX(0) } to { transform: translateX(64px) } }
+</style>
+<div id="radius" style="clip-path:circle(0.000012px at 0 0)"></div>
+<main><span>1</span><div class="card"></div></main>
+<script>
+(() => {
+  addEventListener('wheel', e => {
+    if (e.isTrusted && e.deltaY === 300) {
+      setTimeout(() => {
+        document.querySelector('span').textContent = '2';
+        document.querySelector('#radius').style.clipPath = 'circle(2px at 0 0)';
+      }, 50);
+    }
+  }, { passive: true });
+})();
+</script>

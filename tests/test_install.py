@@ -26,6 +26,24 @@ def _extract_shell_quote() -> str:
     return match.group(0)
 
 
+def test_source_smoke_bytecode_does_not_trigger_plugin_eviction(tmp_path: Path) -> None:
+    script = INSTALL_SH.read_text(encoding="utf-8")
+    helper = script.split("plugin_content_mismatches() {", 1)[1].split("\n}\n", 1)[0]
+    source = tmp_path / "source"
+    cache = tmp_path / "cache"
+    (source / "ui_clone/__pycache__").mkdir(parents=True)
+    (source / "ui_clone/__pycache__/__init__.cpython-313.pyc").write_bytes(b"runtime")
+    (source / "ui_clone/recorder.py").write_text("new")
+    (cache / "ui_clone").mkdir(parents=True)
+    (cache / "ui_clone/recorder.py").write_text("old")
+    command = 'CLAUDE_PLUGIN_SRC_PRUNE=__pycache__\nplugin_content_mismatches() {' + helper
+    command += '\n}\nplugin_content_mismatches "$1" "$2"'
+    output = subprocess.check_output(
+        ["bash", "-c", command, "test", source, cache], text=True, timeout=10
+    )
+    assert output.splitlines() == ["changed:ui_clone/recorder.py"]
+
+
 def test_codex_install_does_not_register_working_repo_as_marketplace() -> None:
     text = INSTALL_SH.read_text(encoding="utf-8")
 
@@ -123,6 +141,7 @@ def test_codex_install_uses_personal_projection_marketplace() -> None:
 
     assert 'CODEX_PERSONAL_MARKETPLACE="$HOME/.agents/plugins/marketplace.json"' in text
     assert 'CODEX_PLUGIN_DIR="$HOME/plugins/$PLUGIN_NAME"' in text
+    assert 'codex plugin list --marketplace "$CODEX_MARKETPLACE_NAME"' in text
     assert 'codex plugin add "$PLUGIN_NAME@$CODEX_MARKETPLACE_NAME"' in text
 
     # The marketplace source must NOT be the projection. Codex copies the source
@@ -695,8 +714,8 @@ def test_uninstall_removes_owned_artifacts_and_preserves_conflicts(
     legacy_capture = legacy_claude_source / "skills" / "ui-capture"
     shutil.copytree(REPO_ROOT / "skills" / "ui-capture", legacy_capture)
     for path in (
-        agents_skills / "ui-capture" / "detection.md",
-        legacy_capture / "detection.md",
+        agents_skills / "ui-capture" / "references" / "detection.md",
+        legacy_capture / "references" / "detection.md",
     ):
         with path.open("a", encoding="utf-8") as handle:
             handle.write("\nlegacy installed version\n")
@@ -882,6 +901,8 @@ def test_codex_install_migrates_owned_direct_skills_and_preserves_edits(
     command_log = tmp_path / "commands.log"
     _write_python_wrapper(fake_bin / "python3")
     _write_cache_faking_codex(fake_bin / "codex")
+    # A Codex-only install must not invoke a second host from the user's PATH.
+    _write_executable(fake_bin / "claude", '#!/bin/sh\necho "unexpected-claude" >> "$COMMAND_LOG"\n')
     env = os.environ.copy()
     env.update(
         {
@@ -932,6 +953,7 @@ def test_codex_install_migrates_owned_direct_skills_and_preserves_edits(
     assert (customized / "user-notes.md").read_text(encoding="utf-8") == "keep me\n"
     remaining = json.loads(ownership.read_text(encoding="utf-8"))["skills"]
     assert set(remaining) == {"visual-debug"}
+    assert "unexpected-claude" not in command_log.read_text()
 
 
 def test_legacy_skill_history_removes_untouched_and_preserves_unknown(
@@ -993,7 +1015,7 @@ def test_legacy_skill_history_removes_untouched_and_preserves_unknown(
         checkout / "skills" / "ui-capture",
         legacy_home / ".agents" / "skills" / "ui-capture",
     )
-    with (checkout / "skills" / "ui-capture" / "detection.md").open(
+    with (checkout / "skills" / "ui-capture" / "references" / "detection.md").open(
         "a", encoding="utf-8"
     ) as handle:
         handle.write("\nsource version N+1\n")
@@ -1051,7 +1073,6 @@ def test_marketplace_rewrite_is_atomic_and_preserves_permissions(
     shutil.copy2(REPO_ROOT / "pyproject.toml", checkout / "pyproject.toml")
     shutil.copytree(REPO_ROOT / ".claude-plugin", checkout / ".claude-plugin")
     shutil.copytree(REPO_ROOT / ".codex-plugin", checkout / ".codex-plugin")
-    shutil.copytree(REPO_ROOT / ".codex", checkout / ".codex")
     shutil.copytree(REPO_ROOT / "skills", checkout / "skills")
     shutil.copytree(REPO_ROOT / "bin", checkout / "bin")
     # hooks/hooks.json is the file that decides whether the installed plugin
@@ -1125,7 +1146,6 @@ def test_marketplace_symlink_survives_install_and_uninstall(tmp_path: Path) -> N
     shutil.copy2(REPO_ROOT / "pyproject.toml", checkout / "pyproject.toml")
     shutil.copytree(REPO_ROOT / ".claude-plugin", checkout / ".claude-plugin")
     shutil.copytree(REPO_ROOT / ".codex-plugin", checkout / ".codex-plugin")
-    shutil.copytree(REPO_ROOT / ".codex", checkout / ".codex")
     shutil.copytree(REPO_ROOT / "skills", checkout / "skills")
     shutil.copytree(REPO_ROOT / "bin", checkout / "bin")
     # hooks/hooks.json is the file that decides whether the installed plugin
@@ -1204,7 +1224,6 @@ def test_marketplace_broken_symlink_install_fails_closed(tmp_path: Path) -> None
     shutil.copy2(INSTALL_SH, checkout / "install.sh")
     shutil.copy2(REPO_ROOT / "pyproject.toml", checkout / "pyproject.toml")
     shutil.copytree(REPO_ROOT / ".claude-plugin", checkout / ".claude-plugin")
-    shutil.copytree(REPO_ROOT / ".codex", checkout / ".codex")
     shutil.copytree(REPO_ROOT / "skills", checkout / "skills")
     shutil.copytree(REPO_ROOT / "bin", checkout / "bin")
     # hooks/hooks.json is the file that decides whether the installed plugin

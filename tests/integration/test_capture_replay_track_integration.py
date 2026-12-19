@@ -175,6 +175,8 @@ def test_scroll_action_waapi_animation_is_deterministic(
         "denominatorMs": 640,
     }
     assert first_track["samples"][0]["properties"]["transform"]["translateY"] == 0
+    assert all(s["box"]["visibility"] == "visible" for s in first_track["samples"])
+    assert all(s["box"]["zeroOpacity"] is False for s in first_track["samples"])
     assert first_track["samples"][-1]["properties"]["transform"]["translateY"] == 80
     assert validate_track(first_track) == []
     assert validate_track(second_track) == []
@@ -420,6 +422,8 @@ def test_scroll_action_virtual_clock_raf_spring_is_deterministic(
         "settled",
     ]
     assert first_track["samples"][-1]["properties"]["height"] == 121
+    assert all(s["box"]["visibility"] == "visible" for s in first_track["samples"])
+    assert all(s["box"]["zeroOpacity"] is False for s in first_track["samples"])
     assert validate_track(first_track) == []
     assert validate_track(second_track) == []
     assert first_track == second_track
@@ -694,3 +698,24 @@ def test_scroll_action_rejects_scroll_timeline(
     assert proc.returncode != 0
     assert "ScrollTimeline" in proc.stderr or "no fresh CSS Animation objects" in proc.stderr
     assert not (tmp_path / "timeline.json").exists()
+
+
+def test_matching_geometry_with_different_ancestor_visibility(
+    tmp_path: Path, http_server: str, repo_root: Path
+) -> None:
+    url = f"{http_server}scroll-presence.html"
+    records = []
+    for label, suffix in (("ref", ""), ("impl", "?omit")):
+        out = tmp_path / f"{label}.json"
+        proc = _run_recorder(repo_root, url + suffix, out, mode="scroll-progress", selector="h1")
+        assert proc.returncode == 0, proc.stderr
+        records.append(json.loads(out.read_bytes()))
+    reference, candidate = records
+    candidate["baseline"] = reference["baseline"].copy()
+    comparison = compare_tracks(reference, candidate, minimum_score=1.0)
+    assert comparison["status"] == "fail"
+    assert (comparison["matchedPairs"], comparison["totalPairs"]) == (138, 147)
+    assert comparison["failures"] == [
+        *(f"samples[{i}].box.visibility mismatch" for i in range(6, 11)),
+        *(f"samples[{i}].box.zeroOpacity mismatch" for i in range(13, 17)),
+    ]

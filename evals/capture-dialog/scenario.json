@@ -1,0 +1,4 @@
+{
+  "description": "Capture a native booking dialog through mouse opening, keyboard focus, Escape dismissal, keyboard reopening and focus restoration.",
+  "include": ["./fixtures"]
+}

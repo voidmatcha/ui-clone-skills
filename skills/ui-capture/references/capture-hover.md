@@ -1,6 +1,6 @@
 # Hover and CSS-State Transition Capture — Step 2C (css-hover)
 
-Sub-doc of [capture-transitions.md](../capture-transitions.md). Read for `css-hover` regions; other trigger types are in [capture-js-triggers.md](capture-js-triggers.md).
+Sub-doc of [capture-transitions.md](capture-transitions.md). Read for `css-hover` regions; other trigger types are in [capture-js-triggers.md](capture-js-triggers.md).
 
 **Capture idle/active two states via eval + selector screenshot instead of video.**
 Use video only when mid-transition frames matter — most hover/class/intersection comparisons need only two states.
@@ -130,5 +130,4 @@ Rules that keep the pair honest:
 - If the delta is still zero, the effect usually belongs to an ancestor rather
   than the probed element — re-probe the activation ancestor before writing the
   region off. Record a genuinely inert region under `discarded` with its reason,
-  per `../detection.md` Step 2A-3.
-
+  per [detection](detection.md) Step 2A-3.

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Still House collection</title>
+  <style>
+    * { box-sizing: border-box; }
+    html { color-scheme: light; }
+    body { margin: 0; background: #f4f0e8; color: #253a32; font: 18px/1.5 system-ui, sans-serif; }
+    header { position: sticky; top: 0; z-index: 3; display: flex; justify-content: space-between; align-items: center; height: 72px; padding: 0 64px; background: #f4f0e8; border-bottom: 1px solid #c8cfc6; }
+    header a { color: inherit; }
+    main { max-width: 1280px; margin: auto; }
+    .intro { min-height: 728px; padding: 44px 64px 54px; }
+    .eyebrow { margin: 0 0 12px; font-size: 13px; letter-spacing: .17em; }
+    h1 { margin: 0 0 16px; max-width: 800px; font-size: 64px; line-height: 1.03; font-weight: 500; letter-spacing: -.045em; }
+    .lead { max-width: 640px; margin: 20px 0 28px; }
+    .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+    .card { display: flex; width: 100%; min-height: 142px; padding: 24px; justify-content: space-between; align-items: center; text-align: left; border: 1px solid #a5b2a5; border-radius: 8px; background: #e0e6dc; color: #253a32; font: inherit; transition: transform 220ms ease, background-color 220ms ease, color 220ms ease; }
+    .card small { display: block; margin-top: 5px; font-size: 14px; }
+    .card:not(:disabled) { cursor: pointer; }
+    .card:not(:disabled):hover { background: #284d3d; color: #f4f0e8; transform: translateY(-8px); }
+    .card:disabled { opacity: 1; cursor: default; color: #55645b; background: #e2e2d9; }
+    .arrow { font-size: 28px; }
+    .details { margin-top: 30px; border-top: 1px solid #a5b2a5; }
+    #details-toggle { width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 17px 0; border: 0; background: transparent; color: inherit; text-align: left; font: inherit; cursor: pointer; }
+    #details-toggle span { transition: transform 700ms cubic-bezier(.22,.61,.36,1); }
+    #details-toggle[aria-expanded="true"] span { transform: rotate(45deg); }
+    #room-details { height: 0; overflow: hidden; opacity: 0; background: #d8e4d9; transition: height 700ms cubic-bezier(.22,.61,.36,1), opacity 700ms ease; }
+    #room-details.open { height: 168px; opacity: 1; }
+    .details-content { display: flex; justify-content: space-between; gap: 24px; padding: 20px 24px; }
+    .details-content p { max-width: 680px; margin: 0; }
+    .details-content strong { font-size: 25px; white-space: nowrap; }
+    .between { display: flex; align-items: center; min-height: 480px; padding: 64px; background: #d5dfd3; }
+    .between p { max-width: 760px; font-size: 38px; line-height: 1.25; }
+    #materials { min-height: 720px; padding: 90px 64px; background: #284d3d; color: #f4f0e8; scroll-margin-top: 72px; }
+    #materials h2 { margin: 0 0 24px; font-size: 54px; font-weight: 500; letter-spacing: -.035em; }
+    #materials p { max-width: 660px; font-size: 24px; }
+    .swatches { display: flex; gap: 18px; margin-top: 40px; }
+    .swatches div { display: grid; place-items: center; width: 160px; height: 130px; border-radius: 5px; font-size: 16px; color: #253a32; }
+    footer { min-height: 180px; padding: 56px 64px; }
+  </style>
+</head>
+<body>
+  <header><strong>STILL HOUSE</strong><a href="#materials">Materials</a></header>
+  <main>
+    <section class="intro" aria-labelledby="collection-title">
+      <p class="eyebrow">THE AUTUMN COLLECTION</p>
+      <h1 id="collection-title">Space to stay<br>a little longer.</h1>
+      <p class="lead">Quiet rooms, natural textures and furniture made for the everyday. Discover the collection at your own pace.</p>
+      <div class="cards">
+        <button class="card" id="explore" type="button"><span>Explore the collection<small>Textures for a slower home</small></span><span class="arrow" aria-hidden="true">↗</span></button>
+        <button class="card" id="coming-soon" type="button" disabled><span>Coming soon<small>The winter collection</small></span><span class="arrow" aria-hidden="true">—</span></button>
+      </div>
+      <div class="details">
+        <button id="details-toggle" type="button" aria-expanded="false" aria-controls="room-details">View room details<span aria-hidden="true">+</span></button>
+        <div id="room-details" aria-hidden="true">
+          <div class="details-content"><p>Oak shelving, a linen reading chair and a handwoven wool rug bring warmth to a compact living room.</p><strong>18 m²</strong></div>
+        </div>
+      </div>
+    </section>
+    <section class="between" aria-label="Our approach"><p>Choose fewer things.<br>Give each one room to breathe.</p></section>
+    <section id="materials" aria-labelledby="materials-title">
+      <p class="eyebrow">MADE TO BE LIVED WITH</p>
+      <h2 id="materials-title">Honest materials.</h2>
+      <p>Warm oak, woven linen and soft clay create a palette that feels at home across the seasons.</p>
+      <div class="swatches" aria-label="Material samples"><div style="background:#ccb58f">Oak</div><div style="background:#d9d6c5">Linen</div><div style="background:#be8f76">Clay</div></div>
+    </section>
+    <footer>Still House · Room for everyday life.</footer>
+  </main>
+  <script>
+    (() => {
+      const toggle = document.querySelector('#details-toggle');
+      const panel = document.querySelector('#room-details');
+      toggle.addEventListener('click', () => {
+        const open = toggle.getAttribute('aria-expanded') !== 'true';
+        toggle.setAttribute('aria-expanded', String(open));
+        panel.setAttribute('aria-hidden', String(!open));
+        panel.classList.toggle('open', open);
+      });
+      document.querySelector('#explore').addEventListener('click', () => {
+        document.querySelector('#materials').scrollIntoView({ behavior: 'smooth' });
+      });
+    })();
+  </script>
+</body>
+</html>

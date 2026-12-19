@@ -1,0 +1,321 @@
+"""Readiness is observed, never inferred from stable pixels or a recon delay."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PIL import Image
+
+from ui_clone.fast import intro_readiness, qa
+
+
+def _clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    now = [0.0]
+    monkeypatch.setattr(qa.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(qa.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
+    monkeypatch.setattr(qa, "_screenshot", lambda *_a: pytest.fail("pixels do not prove readiness"))
+    return now
+
+
+@pytest.mark.parametrize("ready_at,budget,expected", [(0, 15000, True), (41.3, 15000, False), (41.3, 90000, True)])
+def test_recon_4051ms_does_not_certify_static_loader(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ready_at: float, budget: int, expected: bool,
+) -> None:
+    now = _clock(monkeypatch)
+    monkeypatch.setenv("UI_CLONE_INTRO_READY_TIMEOUT_MS", str(budget))
+    def evaluate(*_a: Any) -> str:
+        ready = now[0] >= ready_at
+        return json.dumps({"ready": ready, "overlays": [] if ready else [{"selector": "div.experience-loader"}]})
+    monkeypatch.setattr(qa, "_eval_text", evaluate)
+    assert qa.wait_intro_settle("ref", tmp_path, 4051) is expected
+    receipt = json.loads((tmp_path / "intro-readiness.json").read_text())
+    assert receipt["status"] == ("ready" if expected else "unmeasurable")
+    assert receipt["budgetMs"] == budget
+    assert now[0] < 43 if expected else now[0] == pytest.approx(19.051)
+
+
+@pytest.mark.parametrize("sample", [None, {}, {"ready": "true", "overlays": []}])
+def test_probe_unavailable_is_not_ready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sample: Any) -> None:
+    _clock(monkeypatch)
+    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps(sample))
+    assert qa.wait_intro_settle("ref", tmp_path, None) is False
+    assert "error" in json.loads((tmp_path / "intro-readiness.json").read_text())["observations"][-1]
+
+
+@pytest.mark.parametrize("sample", [
+    {"ready": True, "overlays": [{"selector": ".loader"}]},
+    {"ready": True, "overlays": [], "scanLimited": True},
+    {"ready": True, "overlays": [], "ambiguousMatches": [{"selector": "div"}]},
+    {"ready": True, "overlays": [], "unmeasurable": True},
+])
+def test_contradictory_probe_is_not_ready(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sample: dict[str, Any],
+) -> None:
+    _clock(monkeypatch)
+    monkeypatch.setenv("UI_CLONE_INTRO_READY_TIMEOUT_MS", "300")
+    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps(sample))
+    assert qa.wait_intro_settle("ref", tmp_path, None) is False
+    assert json.loads((tmp_path / "intro-readiness.json").read_text())["status"] == "unmeasurable"
+
+
+@pytest.mark.parametrize("value,expected", [("90000", 90000), ("999999999", 120000), ("no", 15000)])
+def test_observation_budget_is_bounded(monkeypatch: pytest.MonkeyPatch, value: str, expected: int) -> None:
+    monkeypatch.setenv("UI_CLONE_INTRO_READY_TIMEOUT_MS", value)
+    assert intro_readiness.timeout_ms() == expected
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node unavailable")
+@pytest.mark.parametrize("kind,ready", [
+    ("static-loader", False), ("fading-loader", False), ("hidden-loader", True),
+    ("hidden-parent", True), ("animated-canvas", True), ("fullscreen-hero", True),
+    ("consent-wrapper", True), ("long-page", True), ("no-loader", True), ("observed-overlay", False),
+])
+def test_live_probe_distinguishes_loader_from_page_surfaces(tmp_path: Path, kind: str, ready: bool) -> None:
+    if kind == "observed-overlay":
+        (tmp_path / "load-lifecycle-summary.json").write_text(json.dumps({"overlays": [
+            {"selector": "#cover", "exitMs": 6000}, {"selector": "#scene", "exitMs": None},
+        ]}))
+    script = intro_readiness.probe(tmp_path)
+    harness = r"""
+const kind = process.argv[1];
+global.innerWidth=1440;global.innerHeight=900;global.CSS={escape:s=>s};
+const style={position:'fixed',display:'block',visibility:'visible',opacity:'1',zIndex:'999',transform:'none'};
+const node=(id,cls,tag='DIV',extra={})=>({id,className:cls,classList:cls.split(' ').filter(Boolean),tagName:tag,attributes:[],parentElement:null,
+ getBoundingClientRect:()=>({left:0,top:0,right:1440,bottom:900,width:1440,height:900}),style:{...style,...extra}});
+const loader=node('', 'experience-loader');
+let nodes=[];
+if(kind==='static-loader'||kind==='fading-loader'||kind==='hidden-loader'||kind==='hidden-parent')nodes=[loader];
+if(kind==='fading-loader')loader.style.opacity='.01';
+if(kind==='hidden-loader')loader.style.opacity='0';
+if(kind==='hidden-parent')loader.parentElement=node('parent','', 'DIV',{opacity:'0'});
+if(kind==='animated-canvas')nodes=[node('canvas','','CANVAS')];
+if(kind==='fullscreen-hero')nodes=[node('scene','hero'),node('canvas','','CANVAS')];
+if(kind==='consent-wrapper')nodes=[node('iubenda-cs-banner','consent')];
+if(kind==='long-page')nodes=Array.from({length:2000},(_,i)=>node('item'+i,'content'));
+if(kind==='observed-overlay')nodes=[node('cover',''),node('scene','')];
+global.getComputedStyle=el=>el.style;
+global.document={body:{},readyState:'complete',fonts:{status:'loaded'},querySelectorAll:s=>
+ s.startsWith('#')?nodes.filter(n=>'#'+n.id===s):nodes.filter(n=>/load|splash/i.test(n.id+' '+n.className))};
+console.log(JSON.stringify(eval(process.argv[2])));
+"""
+    result = subprocess.run(["node", "-e", harness, kind, script], capture_output=True, text=True, check=True, timeout=10)
+    sample = json.loads(result.stdout)
+    assert sample["ready"] is ready
+    assert sample["scanLimited"] is False
+
+
+@pytest.mark.parametrize("blocked", ["ref", "impl"])
+def test_width_stops_before_measurements_if_either_intro_unready(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, blocked: str,
+) -> None:
+    monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa, "_inner_width", lambda *_a: 1440)
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda session, *_a: session != blocked)
+    monkeypatch.setattr(qa, "_doc_height", lambda *_a: pytest.fail("unready height must not be measured"))
+    row = qa.run_width("ref", "impl", 1440, ref_url="https://ref", impl_url="http://impl", ref_root=tmp_path,
+                       recon=None, intro_settle_ms=4051, slice_threshold=.03, ssim_threshold=.9)
+    assert row["pass"] is False
+    assert row["slices"][0]["status"] == "unmeasurable"
+    assert row["scrollIssueCode"] == "intro-not-ready"
+
+
+def test_unready_reload_is_excluded_from_calibration(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(qa, "_reload", lambda *_a: None)
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: False)
+    monkeypatch.setattr(qa, "install_gpu_toggle", lambda *_a: pytest.fail("unready sample must not be captured"))
+    stats: dict[str, Any] = {"reloads": 0}
+    assert qa.capture_reload_frames("ref", [{"offset": 0}], requested=2, width=1440,
+        slice_dir=tmp_path, ref_root=tmp_path, gpu_selectors=[], hidden=False, intro_settle_ms=4051, stats=stats) == [[]]
+    assert len(stats["unreadyReloads"]) == 2
+
+
+def test_health_stops_before_blank_check_when_intro_unready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(qa, "_fetch_impl_page", lambda *_a: (200, "<html>ok</html>", None))
+    monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: False)
+    monkeypatch.setattr(qa, "_screenshot", lambda *_a: pytest.fail("unready screenshot must not be graded"))
+    result = qa.run_health("ref", "impl", "https://ref", "http://impl", tmp_path,
+                           impl_root=None, intro_settle_ms=4051)
+    assert result["pass"] is False
+    assert result["checks"][-1]["unmeasurable"] is True
+
+
+def test_gpu_stops_before_frame_capture_when_intro_unready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: False)
+    monkeypatch.setattr(qa, "capture_motion_frames", lambda *_a, **_k: pytest.fail("unready GPU frames"))
+    result = qa.check_gpu_surface("ref", "impl", {
+        "selector": "canvas", "bbox": {"x": 0, "y": 0, "width": 1440, "height": 900},
+    }, tmp_path, ref_url="https://ref", impl_url="http://impl")
+    assert result["verdict"] == "incomplete"
+    assert "UNMEASURABLE" in result["reason"]
+
+
+def test_variant_reload_cannot_align_loader_pixels(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    shots: list[str] = []
+    def screenshot(session: str, path: Path) -> bool:
+        shots.append(session)
+        Image.new("RGB", (10, 10), "red" if session == "impl" else "blue").save(path)
+        return True
+    monkeypatch.setattr(qa, "_screenshot", screenshot)
+    monkeypatch.setattr(qa, "_reload", lambda *_a: None)
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: False)
+    result = qa.align_reference_variant("ref", "impl", tmp_path, 4051)
+    assert result["unmeasurable"] is True
+    assert result["aligned"] is False
+    assert shots == ["impl", "ref"]
+
+
+def test_gpu_liveness_cannot_certify_context_behind_loader(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    commands: list[list[str]] = []
+    monkeypatch.setattr(qa, "_run_agent_browser", lambda args: commands.append(args))
+    monkeypatch.setattr(qa, "_set_viewport", lambda *_a: None)
+    monkeypatch.setattr(qa, "_reload", lambda *_a: None)
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: False)
+    monkeypatch.setattr(qa, "_eval_text", lambda *_a: pytest.fail("context probe before readiness"))
+    assert qa.impl_gpu_surfaces("impl", "http://impl", tmp_path / "init.js", 4051) is None
+    assert commands[-1][-1] == "close"
+
+
+@pytest.mark.parametrize("settle_ms", [15000, 16000])
+def test_minimum_delay_preserves_two_clear_observation_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settle_ms: int,
+) -> None:
+    now = _clock(monkeypatch)
+    monkeypatch.setenv("UI_CLONE_INTRO_READY_TIMEOUT_MS", "15000")
+    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps({"ready": True, "overlays": []}))
+    assert qa.wait_intro_settle("ref", tmp_path, settle_ms) is True
+    receipt = json.loads((tmp_path / "intro-readiness.json").read_text())
+    assert len(receipt["observations"]) == 2
+    assert receipt["minimumWaitMs"] == 15000
+    assert receipt["observedMs"] == qa.INTRO_SETTLE_POLL_MS
+    assert now[0] == pytest.approx(15 + qa.INTRO_SETTLE_POLL_MS / 1000)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node unavailable")
+@pytest.mark.parametrize("selector,positions,ready", [
+    ("div", ["static"], True),
+    ("div", ["fixed-full"], False),
+    ("div.shared", ["static", "static"], True),
+    ("div.shared", ["fixed", "static"], False),
+    ("div.shared", ["fixed-full", "static"], False),
+    ("div:nth-of-type(1)", ["static"], True),
+    ("div:nth-of-type(1)", ["fixed"], False),
+])
+def test_transient_selector_cannot_reclassify_ordinary_content(
+    tmp_path: Path, selector: str, positions: list[str], ready: bool,
+) -> None:
+    (tmp_path / "load-lifecycle-summary.json").write_text(json.dumps({"overlays": [
+        {"selector": selector, "exitMs": 1500},
+    ]}))
+    harness = r"""
+global.innerWidth=1440;global.innerHeight=900;global.CSS={escape:s=>s};
+const nodes=JSON.parse(process.argv[2]).map((position,i)=>({id:'content'+i,className:'shared',
+ classList:['shared'],tagName:'DIV',attributes:[],parentElement:null,position:position.replace('-full',''),
+ getBoundingClientRect:()=>({left:0,top:0,right:position.endsWith('-full')?1440:500,
+ bottom:position.endsWith('-full')?900:500,width:500,height:500})}));
+global.getComputedStyle=el=>({display:'block',visibility:'visible',opacity:'1',position:el.position});
+global.document={body:{},readyState:'complete',fonts:{status:'loaded'},
+ querySelectorAll:s=>s===process.argv[1]?nodes:[]};
+console.log(JSON.stringify(eval(process.argv[3])));
+"""
+    result = subprocess.run(["node", "-e", harness, selector, json.dumps(positions),
+                             intro_readiness.probe(tmp_path)],
+                            capture_output=True, text=True, check=True, timeout=10)
+    sample = json.loads(result.stdout)
+    assert sample["ready"] is ready
+    assert sample["scanLimited"] is False
+    assert sample["overlays"] == []
+    assert bool(sample["ambiguousMatches"]) is not ready
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node unavailable")
+def test_anonymous_lifecycle_overlay_gets_structural_selector() -> None:
+    probe = Path(__file__).resolve().parents[1] / "skills/ui-reverse-engineering/scripts/probes/load-lifecycle.js"
+    harness = r"""
+const fs=require('fs');let tick;
+global.performance={now:()=>100};global.setInterval=fn=>(tick=fn,1);
+global.clearInterval=()=>{};global.setTimeout=()=>1;
+global.MutationObserver=class{observe(){}disconnect(){}};
+global.innerWidth=1440;global.innerHeight=900;global.CSS={escape:s=>s};
+const body={nodeType:1,tagName:'BODY',parentElement:null};
+const sibling={tagName:'DIV',previousElementSibling:null};
+const overlay={nodeType:1,tagName:'DIV',id:'',classList:[],attributes:[],childNodes:[],
+ isConnected:true,parentElement:body,previousElementSibling:sibling,
+ getBoundingClientRect:()=>({left:0,top:0,right:1440,bottom:900})};
+global.getComputedStyle=()=>({position:'fixed',display:'block',visibility:'visible',opacity:'1'});
+global.document={body,documentElement:{},createTreeWalker:()=>{
+ let read=false;return{nextNode:()=>read?null:(read=true,overlay)};}};
+eval(fs.readFileSync(process.argv[1],'utf8'));tick();
+console.log(JSON.stringify(global.__uiCloneLoadLifecycle.stop()));
+"""
+    result = subprocess.run(["node", "-e", harness, str(probe)], capture_output=True,
+                            text=True, check=True, timeout=10)
+    row = json.loads(result.stdout)["overlays"][0]
+    assert row["selector"] == "body:nth-of-type(1) > div:nth-of-type(2)"
+    assert row["identity"] == {"schemaVersion": 1, "tag": "div", "id": "", "classes": [],
+                               "attributes": {}, "childTags": [], "truncated": False}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node unavailable")
+@pytest.mark.parametrize("kind", [
+    "anonymous-loader", "reused-hero", "progress-update", "legacy-hero",
+    "returned", "duplicate", "partial",
+])
+def test_positioned_selector_requires_captured_identity(tmp_path: Path, kind: str) -> None:
+    selector = "html:nth-of-type(1) > body:nth-of-type(1) > div:nth-of-type(1)"
+    identity: dict[str, Any] | None = {
+        "schemaVersion": 1, "tag": "div", "id": "", "classes": [],
+        "attributes": {}, "childTags": ["span"], "truncated": False,
+    }
+    if kind == "progress-update":
+        assert identity is not None
+        identity["classes"] = ["intro-cover"]
+    if kind == "legacy-hero":
+        selector, identity = "div", None
+    row: dict[str, Any] = {"selector": selector, "identity": identity, "exitMs": 1500}
+    if kind in ("returned", "duplicate", "partial"):
+        row["postExit"] = {
+            "schemaVersion": 1, "diagnosticOnly": True, "acceptanceEligible": False,
+            "events": [{"ms": 1500, "visible": False, "reason": "display"},
+                       {"ms": 1600, "visible": True, "reason": "visible"}],
+            "truncated": False, "visibleAtStop": True, "returnCount": 1, "visibleSamples": 8,
+            "firstReturnMs": 1600, "lastReturnMs": 1600, "lastSampleMs": 2300, "maxGapMs": 100,
+        }
+    (tmp_path / "load-lifecycle-summary.json").write_text(json.dumps({
+        "status": "captured", "scanLimited": kind == "partial",
+        "overlaysTruncated": False, "selfStopped": False, "overlays": [row],
+    }))
+    harness = r"""
+const kind=process.argv[1];global.innerWidth=1440;global.innerHeight=900;global.CSS={escape:s=>s};
+const isHero=kind.endsWith('hero');
+const node={id:'',className:isHero?'hero':kind==='progress-update'?'intro-cover active':'',
+ classList:isHero?['hero']:kind==='progress-update'?['intro-cover','active']:[],
+ tagName:'DIV',attributes:[{name:'aria-valuenow',value:'98'}],parentElement:null,
+ textContent:'98%',getAttribute:()=>null,
+ children:(isHero?['H1','IMG']:kind==='progress-update'?['SPAN','SPAN']:['SPAN']).map(tagName=>({tagName})),
+ getBoundingClientRect:()=>({left:0,top:0,right:1440,bottom:900,width:1440,height:900})};
+global.getComputedStyle=()=>({display:'block',visibility:'visible',opacity:'1',position:'absolute'});
+global.document={body:{},readyState:'complete',fonts:{status:'loaded'},
+ querySelectorAll:s=>s===process.argv[2]?(kind==='duplicate'?[node,{...node}]:[node]):[]};
+console.log(JSON.stringify(eval(process.argv[3])));
+"""
+    result = subprocess.run(["node", "-e", harness, kind, selector, intro_readiness.probe(tmp_path)],
+                            capture_output=True, text=True, check=True, timeout=10)
+    sample = json.loads(result.stdout)
+    assert sample["ready"] is False
+    if kind in {"anonymous-loader", "progress-update", "returned", "duplicate", "partial"}:
+        assert sample["overlays"][0]["observedTransient"] is True
+        assert sample["overlays"][0]["reconHistory"] == {
+            "returned": "returned-visible", "duplicate": "selector-ambiguous", "partial": "partial",
+        }.get(kind, "not-recorded")
+        assert sample["ambiguousMatches"] == []
+    else:
+        assert sample["overlays"] == []
+        assert sample["unmeasurable"] is True
+        assert sample["ambiguousMatches"] == [{"selector": selector, "reason":
+            "captured-identity-mismatch" if kind == "reused-hero" else "captured-identity-unavailable"}]

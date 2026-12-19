@@ -35,6 +35,7 @@ def _make_fake_agent_browser(tmp_path: Path) -> Path:
         "shift || true\n"
         "case \"$cmd\" in\n"
         "  open)\n"
+        "    [ \"$#\" -eq 1 ] || exit 1\n"
         "    echo \"$1\" > \"$STATE/current_url\"\n"
         "    exit 0\n"
         "    ;;\n"
@@ -134,21 +135,48 @@ def test_click_capture_uses_isolated_agent_browser_sessions_and_navigation_guard
     assert modal["bodyClassAfter"] == "modal-open"
 
     calls = (tmp_path / "calls.log").read_text()
-    assert "--session sess1-click-discovery open https://example.test/" in calls
-    assert "--session sess1-click-0 open https://example.test/" in calls
+    for suffix in ("discovery", "0", "2"):
+        session = f"--session sess1-click-{suffix}"
+        assert f"{session} open https://example.test/\n{session} wait 1500\n" in calls
     assert "--session sess1-click-1 open https://example.test/" not in calls
     assert "--session sess1-click-1 click a.mail" not in calls
-    assert "--session sess1-click-2 open https://example.test/" in calls
     assert "--session sess1-click-0 click a.external" in calls
     assert "--session sess1-click-0 back" in calls or (
         "--session sess1-click-0 open https://example.test/" in calls
     )
 
 
-def test_mutation_budget_stops_after_comparable_click_not_first_candidate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("failed_step", [None, "open", "wait"])
+def test_navigation_restore_reopens_and_settles_in_same_session(
+    monkeypatch: pytest.MonkeyPatch, failed_step: str | None,
 ) -> None:
     module = _capture_module()
+    target, outside = "https://example.test/", "https://outside.test/"
+    calls: list[tuple[str, ...]] = []
+
+    def run(session: str, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        assert session == "owned" and not check
+        calls.append(args)
+        reopening = ("open", target) in calls
+        rc = int(reopening and args[0] == failed_step)
+        return subprocess.CompletedProcess(args, rc, target if reopening else outside, "")
+
+    monkeypatch.setattr(module, "_run_agent", run)
+    assert module._restore_if_needed("owned", target, outside) is (failed_step is None)
+    expected = [("back",), ("wait", "500"), ("get", "url"), ("open", target)]
+    if failed_step != "open":
+        expected.append(("wait", "500"))
+    if failed_step is None:
+        expected.append(("get", "url"))
+    assert calls == expected
+
+
+@pytest.mark.parametrize("redirected", [False, True])
+def test_mutation_budget_stops_after_comparable_click_not_first_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, redirected: bool,
+) -> None:
+    module = _capture_module()
+    loaded_url = "https://www.example.test/" if redirected else "https://example.test/"
     calls: list[tuple[str, str]] = []
     clicked: dict[str, str] = {}
     monkeypatch.setenv("UI_CLONE_CLICK_DISCOVERY_MUTATIONS", "1")
@@ -169,14 +197,17 @@ def test_mutation_budget_stops_after_comparable_click_not_first_candidate(
                     {"id": "mutation-b", "selector": "#b"},
                 ]})
             else:
-                changed = clicked.get(session) in {"#a", "#b"}
+                # A background animation can change the DOM even when the click fails.
+                changed = clicked.get(session) in {"#a", "#b"} or (redirected and session in clicked)
                 payload = json.dumps({
-                    "url": "https://example.test/", "domHash": 2 if changed else 1,
+                    "url": loaded_url, "domHash": 2 if changed else 1,
                 })
         elif args[0] == "click":
             clicked[session] = args[1]
+            if redirected and args[1] == "#noop":
+                return subprocess.CompletedProcess(args, 1, "", "not visible")
         elif args[0] == "get":
-            payload = "https://example.test/"
+            payload = loaded_url
         return subprocess.CompletedProcess(args, 0, payload, "")
 
     monkeypatch.setattr(module, "_run_agent", run)
@@ -185,6 +216,10 @@ def test_mutation_budget_stops_after_comparable_click_not_first_candidate(
     manifest = json.loads((click_dir / "manifest.json").read_text())
     summary = json.loads((click_dir / "summary.json").read_text())
     assert [entry["id"] for entry in manifest["entries"]] == ["noop", "mutation-a"]
+    assert [entry["changedCount"] for entry in manifest["entries"]] == [0, 1]
+    assert all(entry["navigationType"] == "same-page" for entry in manifest["entries"])
+    mutation = json.loads((click_dir / manifest["entries"][1]["file"]).read_text())
+    assert mutation["guard"]["urlBefore"] == mutation["guard"]["urlAfter"] == loaded_url
     assert manifest["status"] == "complete"
     assert manifest["sampling"] == summary["sampling"] == {
         "stoppedEarly": True,

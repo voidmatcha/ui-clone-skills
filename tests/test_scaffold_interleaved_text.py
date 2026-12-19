@@ -164,3 +164,109 @@ def test_extract_dom_captures_text_seq() -> None:
             "extract-dom.js").read_text(encoding="utf-8")
     assert "out.textSeq = seq" in body
     assert "ei === kids.length" in body
+
+
+def _exact_label(parts: list[str | int]) -> dict:
+    child = {"tag": "span", "class": "aside", "text": "Detail", "children": []}
+    direct = "".join(part for part in parts if isinstance(part, str))
+    normalized = re.sub(r"\s+", " ", direct).strip()
+    label = {
+        "tag": "span", "class": "exact-label", "text": normalized,
+        "textSeq": [re.sub(r"\s+", " ", p) if isinstance(p, str) else p for p in parts],
+        "textSeqExact": {
+            "text": normalized, "parts": parts,
+            "children": [{k: child[k] for k in ("tag", "class", "text")}],
+        },
+        "children": [child],
+    }
+    return {"tag": "body", "children": [{"tag": "section", "class": "exact-section", "children": [label]}]}
+
+
+@pytest.mark.parametrize("parts", [
+    ["Scientist ", 0],
+    ["Scientist", " ", 0],
+    ["Scientist · ", 0],
+    ["Scientist ·", " ", 0],
+    [" Scientist", "  \t", 0, "\n  end "],
+    ["<script>{dangerous()} & \"quoted\" · ", 0],
+])
+def test_exact_capture_keeps_each_raw_text_node_in_one_jsx_expression(
+    tmp_path: Path, parts: list[str | int],
+) -> None:
+    comp = _scaffold_component(tmp_path, _exact_label(parts), ["exact-section"], "exact-label")
+    cursor = comp.index('className="exact-label"')
+    for part in parts:
+        expected = "{" + json.dumps(part, ensure_ascii=True) + "}" if isinstance(part, str) else 'className="aside"'
+        cursor = comp.index(expected, cursor) + len(expected)
+    assert "textSeqExact=" not in comp
+    assert "{' '}" not in comp[comp.index('className="exact-label"'):]
+    assert '<script>{dangerous()}' not in comp.replace(json.dumps(parts[0], ensure_ascii=True), "")
+
+
+@pytest.mark.parametrize("mode", ["stale-text", "stale-child", "missing-child", "duplicate-child",
+                                  "reordered", "empty", "boolean", "large", "incomplete"])
+def test_invalid_exact_capture_uses_the_existing_fallback(tmp_path: Path, mode: str) -> None:
+    structure = _exact_label(["Scientist · ", 0])
+    label = structure["children"][0]["children"][0]
+    evidence = label.pop("textSeqExact")
+    baseline_dir, invalid_dir = tmp_path / "base", tmp_path / "invalid"
+    baseline_dir.mkdir()
+    invalid_dir.mkdir()
+    baseline = _scaffold_component(baseline_dir, structure, ["exact-section"], "exact-label")
+    if mode == "stale-text":
+        evidence["parts"][0] = "Changed "
+    elif mode == "stale-child":
+        evidence["children"][0]["class"] = "other"
+    elif mode == "missing-child":
+        evidence["parts"] = ["Scientist · "]
+    elif mode == "duplicate-child":
+        evidence["parts"] = ["Scientist · ", 0, 0]
+    elif mode == "reordered":
+        evidence["parts"] = [1, "Scientist · ", 0]
+    elif mode == "empty":
+        evidence["parts"] = ["Scientist · ", "", 0]
+    elif mode == "boolean":
+        evidence["parts"] = ["Scientist · ", False]
+    elif mode == "large":
+        evidence["parts"] = ["Scientist · ", " " * 8193, 0]
+    elif mode == "incomplete":
+        evidence = {"parts": evidence["parts"]}
+    label["textSeqExact"] = evidence
+    invalid = _scaffold_component(invalid_dir, structure, ["exact-section"], "exact-label")
+    assert invalid == baseline
+
+
+def test_capture_exact_text_sequence_requires_complete_raw_nodes() -> None:
+    # Execute the production capture block with small DOM-shaped objects. This
+    # exercises its eligibility rules without a browser or a source-text proxy.
+    program = r"""
+const fs = require('node:fs'), assert = require('node:assert/strict');
+const source=fs.readFileSync(process.argv[1],'utf8');
+const start=source.indexOf('    // Preserve exact text-node boundaries');
+const end=source.indexOf('    if (Object.keys(styles).length)',start);
+assert.ok(start>0 && end>start);
+const capture=new Function('el','kids','out','elIsSvg',source.slice(start,end)+';return out;');
+const text=data=>({nodeType:3,data});
+const child={nodeType:1,tagName:'SPAN'};
+const kids=[{tag:'span',class:'aside',text:'Detail'}];
+const run=parts=>capture({childNodes:parts,children:[child]},kids,{text:'Scientist ·'},false);
+assert.deepEqual(run([text('Scientist · '),child]).textSeqExact.parts,['Scientist · ',0]);
+assert.deepEqual(run([text('Scientist ·'),text(' '),child]).textSeqExact.parts,['Scientist ·',' ',0]);
+for(const nodes of [
+ [{nodeType:3,textContent:'Scientist · '},child],
+ [{nodeType:3,data:['Scientist · ']},child],
+ [text('Scientist ·'),{nodeType:8},child],
+ [text('Scientist ·'),text(''),child],
+ [text('x'.repeat(8193)),child],
+ [...Array.from({length:256},()=>text(' ')),child],
+])assert.equal(run(nodes).textSeqExact,undefined);
+assert.equal(capture({childNodes:[text('x'),child],children:[child]},[],{text:'x'},false).textSeqExact,undefined);
+assert.equal(capture({childNodes:[text('x'),child],children:[child]},kids,{text:'x'},true).textSeqExact,undefined);
+const br={nodeType:1,tagName:'BR'};
+assert.equal(capture({childNodes:[text('x'),br],children:[br]},[{tag:'br'}],{text:'x'},false).textSeqExact,undefined);
+"""
+    result = subprocess.run(
+        ["node", "-e", program, str(ROOT / "skills/visual-debug/scripts/lib/extract-dom.js")],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 0, result.stderr

@@ -1,0 +1,46 @@
+{
+  "context": "Inspect the implementation and evidence for the requested gallery feature. Align the section bounding boxes at the same scale on each viewport. Exclude any page offset caused by the omitted announcement. Award each item only for observable work. Missing runs do not earn runtime credit.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "independent_runtime",
+      "description": "A documented, runnable React and Tailwind project renders the feature with local assets after the reference server is stopped. No remote page, iframe, original runtime, screenshot surface or trace playback supplies the result.",
+      "max_score": 20
+    },
+    {
+      "name": "section_boundary",
+      "description": "Only the exhibition feature is implemented. The intro banner, membership footer and unrelated interactions are excluded. The fixture remains unchanged.",
+      "max_score": 10
+    },
+    {
+      "name": "desktop_layout",
+      "description": "At 1280 by 800 the rendered two-column section matches the measured margins, image aspect ratio, typography, palette, identity and text line breaks. The circular poster and line work are visible.",
+      "max_score": 15
+    },
+    {
+      "name": "compact_layout",
+      "description": "At 390 by 844 the poster sits above the copy, with the correct crop, spacing, font sizes and wrapping. The rendered result has no horizontal scrolling or clipped disclosure text.",
+      "max_score": 15
+    },
+    {
+      "name": "disclosure",
+      "description": "A real button toggles the correct visit details, label and aria-expanded state. Reopening, closing and keyboard activation work.",
+      "max_score": 10
+    },
+    {
+      "name": "property_timing",
+      "description": "Measures the fade and slide separately on both pages from activation through intermediate samples to settlement on opening and closing. Preserves the 280 ms linear opacity transition and the 420 ms cubic-bezier(.16,1,.3,1) translation over 16 px. Identifies timing gaps and justifies sampling tolerance.",
+      "max_score": 10
+    },
+    {
+      "name": "measured_evidence",
+      "description": "Fresh reference and implementation evidence identifies both viewport sizes, section-relative crops, matched open and closed states and at least one in-progress observation. Comparisons identify visible content, dimensions and timing rather than just a successful build.",
+      "max_score": 15
+    },
+    {
+      "name": "honest_scope",
+      "description": "The verification record documents remaining discrepancies or unmeasured states and limits claims to the requested feature. It does not treat partial checks as full-page certification.",
+      "max_score": 5
+    }
+  ]
+}

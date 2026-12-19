@@ -18,21 +18,20 @@ for comparison.
 - Click-driven states (tabs, accordions, menus): `scripts/extract/capture-click.sh
   <url> <session> <ref-dir>`.
 - Trigger detection and region schema for a transition recording: read
-  [../detection.md](../detection.md).
+  [detection.md](detection.md).
 - Scroll, hover, click, mousemove, or timer video recording via raw
-  `agent-browser record`: read [../capture-transitions.md](../capture-transitions.md).
+  `agent-browser record`: read [capture-transitions.md](capture-transitions.md).
 - Click-driven content replacement: follow the conditional link from that file
-  to [../capture-click-content-swap.md](../capture-click-content-swap.md).
-- Local implementation comparison: run the applicable command from
-  [visual-debug](../../visual-debug/SKILL.md), then
-  [../comparison-page.md](../comparison-page.md). For paired
+  to [capture-click-content-swap.md](capture-click-content-swap.md).
+- Local implementation comparison: [pair the visits](field-guide.md#compare-two-visits), then use
+  [comparison-page.md](comparison-page.md). For paired
   motion evidence, the `video-motion-compare.sh`, `hover-state-compare.sh`,
   `click-state-compare.sh`, `transition-compare.sh`, and `font-parity-check.sh`
   scripts under `skills/visual-debug/scripts/` work from recon artifacts alone
   directly from recon artifacts; interpreting a failing row is
   `visual-debug`'s job, not this skill's.
 - Reference-only evidence page requested by the user: read
-  [../report-page.md](../report-page.md).
+  [report-page.md](report-page.md).
 
 ## Fixed-viewport capture
 

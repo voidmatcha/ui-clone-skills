@@ -1,6 +1,6 @@
 # Swiper, js-class and Intersection Capture — Step 2C
 
-Sub-doc of [capture-transitions.md](../capture-transitions.md). Read for Swiper carousels, `js-class` toggles, and scroll-triggered `intersection` entries.
+Sub-doc of [capture-transitions.md](capture-transitions.md). Read for Swiper carousels, `js-class` toggles, and scroll-triggered `intersection` entries.
 
 ### Swiper carousel
 

@@ -19,7 +19,7 @@ INTERNAL_SKILLS: set[str] = set()
 # a budget only with a documented reason; the default clone currently loads six
 # docs and about 3,900 words after separating those branches.
 SKILL_READ_BUDGETS = {
-    "reverse-engineering-default-clone": 4_000,
+    "reverse-engineering-default-clone": 2_500,
     "capture-baseline-only": 1_400,
     "visual-debug-single-mismatch": 1_100,
 }
@@ -176,11 +176,15 @@ def skill_read_budget_lines() -> list[str]:
             f"{name}: mandatory path {words} words / {result['mandatory_docs']} docs"
             f" (budget {budget}; heaviest: {heavy})"
         )
+        for root, group in result["by_root"].items():
+            lines.append(
+                f"  {root}/: mandatory {group['mandatory_words']} words / {group['mandatory_docs']} docs;"
+                f" reachable {group['reachable_words']} words / {group['reachable_docs']} docs"
+            )
         if budget is not None and words > budget:
             lines.append(
                 f"WARNING: {name} mandatory path grew to {words} words (budget {budget})"
-                " — run scripts/ci/skill_read_graph.py and move the growth behind a"
-                " conditional link or trim the heaviest doc"
+                " — run scripts/ci/skill_read_graph.py and trim or deduplicate required reading"
             )
     return lines
 
@@ -356,9 +360,7 @@ def count_subprocess_without_timeout() -> int:
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 module_names.update(
-                    alias.asname or alias.name
-                    for alias in node.names
-                    if alias.name == "subprocess"
+                    alias.asname or alias.name for alias in node.names if alias.name == "subprocess"
                 )
             elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
                 direct_names.update(
@@ -376,9 +378,7 @@ def count_subprocess_without_timeout() -> int:
                 and isinstance(func.value, ast.Name)
                 and func.value.id in module_names
             ) or (isinstance(func, ast.Name) and func.id in direct_names)
-            if is_subprocess_call and "timeout" not in {
-                keyword.arg for keyword in node.keywords
-            }:
+            if is_subprocess_call and "timeout" not in {keyword.arg for keyword in node.keywords}:
                 count += 1
     print(count)
     return 0

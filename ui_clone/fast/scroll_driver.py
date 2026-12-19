@@ -11,10 +11,21 @@ import json
 from typing import Any
 
 _LOCOMOTIVE = (
-    "const locomotiveRoot = Array.from(document.querySelectorAll('*')).find(el => "
-    "typeof el.scroller?.scrollTo === 'function' && "
-    "Number.isFinite(el.scroller?.scroll?.instance?.limit?.y));"
-    " const locomotive = locomotiveRoot?.scroller;"
+    "const locomotiveElements = Array.from(document.querySelectorAll('*'));"
+    " const isLocomotive = value => value && typeof value === 'object' && "
+    "typeof value.scrollTo === 'function' && "
+    "Number.isFinite(value.scroll?.instance?.limit?.y) && value.scroll.instance.limit.y >= 0 && "
+    "Number.isFinite(value.scroll?.instance?.scroll?.y);"
+    " const locomotiveRoot = locomotiveElements.find(el => isLocomotive(el.scroller));"
+    # Classic scripts often store the instance in top-level `let scroll`, which
+    # is visible to eval but is not window.scroll (the native browser function).
+    # Require the known instance shape and a live root binding before using it.
+    " const lexicalLocomotive = (() => { try {"
+    " return typeof scroll === 'undefined' ? null : scroll; } catch (_) { return null; } })();"
+    " const locomotive = locomotiveRoot?.scroller || (isLocomotive(lexicalLocomotive) && "
+    "locomotiveElements.some(el => el === lexicalLocomotive.el || "
+    "el === lexicalLocomotive.options?.el || el === lexicalLocomotive.scroll?.el) "
+    "? lexicalLocomotive : null);"
 )
 _ELEMENT_ROOT = (
     "const root = Array.from(document.querySelectorAll('.lenis, [data-scroll-container]'))"
@@ -60,7 +71,13 @@ def height_script() -> str:
         " if (l && typeof l.scrollTo === 'function') return custom && Number.isFinite(l.limit)"
         " ? l.limit + innerHeight : nativeHeight;"
         f" {_LOCOMOTIVE}"
-        " if (locomotive) return locomotive.scroll.instance.limit.y + innerHeight;"
+        # Locomotive 4 Core/Native stores the initial document height in limit.y.
+        # Only Smooth owns setScrollLimit(), replacing it with height - viewport.
+        # Inspect the active engine, not smooth options that mobile can override.
+        " if (locomotive) {"
+        " const nativeEngine = locomotive.scroll.namespace === 'locomotive' && "
+        "typeof locomotive.scroll.setScrollLimit !== 'function';"
+        " return nativeEngine ? nativeHeight : locomotive.scroll.instance.limit.y + innerHeight; }"
         f" {_ELEMENT_ROOT} {_DOMINANT}"
         " return scroller ? scroller.scrollHeight : nativeHeight; })()"
     )

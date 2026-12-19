@@ -197,6 +197,12 @@ def verify_side(
         if not _frame_exists(fd, i):
             return False, f"count: pos-{i:03d} missing or empty (expected {n + 1} frames)"
     has_range = bool(manifest.get("hasScrollRange", True)) if isinstance(manifest, dict) else True
+    positions = manifest.get("scrollPositions") if isinstance(manifest, dict) else None
+    side_pos = positions.get(side) if isinstance(positions, dict) else None
+    # A cover or lazy expansion can invalidate a previous no-scroll probe.
+    # Actual offsets take precedence when the page moved during capture.
+    if not has_range and isinstance(side_pos, dict):
+        has_range = len({v for v in side_pos.values() if type(v) in (int, float)}) > 1
     if has_range and n >= 1:
         by_hash: dict[str, list[int]] = {}
         for i in range(n + 1):
@@ -204,8 +210,6 @@ def verify_side(
             if h is None:
                 return False, f"unreadable frame pos-{i:03d}"
             by_hash.setdefault(h, []).append(i)
-        positions = manifest.get("scrollPositions") if isinstance(manifest, dict) else None
-        side_pos = positions.get(side) if isinstance(positions, dict) else None
 
         def _distinct_offsets(idxs: list[int]) -> bool:
             # No recorded offsets => fall back to legacy index-distinctness

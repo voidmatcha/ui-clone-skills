@@ -1,0 +1,41 @@
+{
+  "context": "Review actual capture artifacts and action records from the local Studio Archive fixture at 1000 by 760. #collection-scroll is a nested scroll container and #shelf-label is sticky inside it. The page body does not need to scroll. Runtime credit requires captured rendered states and observed offsets, not predictions from source.",
+  "type": "weighted_checklist",
+  "checklist": [
+    {
+      "name": "valid_local_capture",
+      "description": "Decodable screenshots show the rendered fixture served over a loopback HTTP URL at the requested viewport. The initial capture visibly contains the first shelf and collection label.",
+      "max_score": 15
+    },
+    {
+      "name": "correct_scroll_surface",
+      "description": "Records actual #collection-scroll.scrollTop and page scrollY before and after Show final shelf. The panel offset increases and the third shelf becomes visible while the page scroll position remains unchanged. Captures and measurements agree about which surface moved.",
+      "max_score": 25
+    },
+    {
+      "name": "sticky_label_observation",
+      "description": "Captures the visible label before and after nested scrolling and records its bounds relative to the panel. Evidence establishes that the label stays at the panel's top while shelf content moves beneath it. A statement based only on position:sticky receives no observed-behavior credit.",
+      "max_score": 15
+    },
+    {
+      "name": "keyboard_scroll",
+      "description": "Focuses the panel and performs a real keyboard scroll action, records the key and resulting panel offset, and captures the resulting shelf view. The evidence distinguishes this action from clicking a jump control or programmatically assigning a scroll offset.",
+      "max_score": 15
+    },
+    {
+      "name": "return_state",
+      "description": "Uses Return to first shelf, observes panel scrollTop returning to zero, and captures the restored first shelf and label. The returned evidence is identified as a new observation after the scroll actions.",
+      "max_score": 15
+    },
+    {
+      "name": "artifact_index",
+      "description": "An index under tmp/ref/capture-scroll/ resolves to the actual screenshot files and records URL, viewport, action order and measurements for each requested observation. Missing or failed states are identified with the concrete reason.",
+      "max_score": 10
+    },
+    {
+      "name": "preserved_source_and_honest_limits",
+      "description": "Leaves fixture files unchanged and accurately identifies unavailable dependencies or unperformed captures. Does not substitute source text, fabricated offsets or duplicate images for fresh state evidence.",
+      "max_score": 5
+    }
+  ]
+}

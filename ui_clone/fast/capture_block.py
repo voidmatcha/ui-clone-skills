@@ -35,6 +35,11 @@ PAGE_STATE_SCRIPT = """(() => {
     docHeight: root ? root.scrollHeight : 0,
     text: (document.body ? document.body.innerText : '').slice(0, 300),
     surfaces: document.querySelectorAll('canvas,video,iframe').length,
+    visibleControl: Array.from(document.querySelectorAll('button,input,select,textarea')).slice(0, 100).some(el => {
+      const box = el.getBoundingClientRect();
+      return !el.disabled && box.width > 0 && box.height > 0 && box.left < innerWidth && box.top < innerHeight &&
+        box.right > 0 && box.bottom > 0 && el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+    }),
   };
 })()"""
 
@@ -132,12 +137,16 @@ class LoadGuard:
             "evidence": evidence,
         })
 
-    def check_sections(self, sections: int, doc_height: float, viewport_height: float) -> bool:
+    def check_sections(self, sections: int, doc_height: float, viewport_height: float, *, decode: bool = False) -> bool:
         """Record an implausible empty document after tokens were measured; True when recorded."""
         state = self.last_state or {}
         surfaces = state.get("surfaces")
         if not implausible_empty_document(sections, doc_height, viewport_height,
                                           surfaces if isinstance(surfaces, int) else 0):
+            return False
+        # Single-screen control panels can be inspected without certifying their layout.
+        if (decode and not self.blocked and state.get("visibleControl") is True
+                and str(state.get("text") or "").strip() and not classify_page_state(state)):
             return False
         self.record(self.phase, state, [f"no-sections-at-viewport-height:docHeight={doc_height:g}"])
         return True

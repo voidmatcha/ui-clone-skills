@@ -1,0 +1,4 @@
+{
+  "description": "Capture reversible local UI behavior and a disabled control without fabricating motion or changing the source.",
+  "include": ["./fixtures"]
+}

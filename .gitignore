@@ -47,6 +47,10 @@ research/
 # Handover session scratch — carries local paths and handshake tokens
 .handover/
 
+# Capture hooks write these local session and implementation pointers in ref trees.
+.ui-re-sessions/
+.default-done-impl-root
+
 # Driver-session bypass marker — local-only maintainer state. Stop hook
 # releases when this file's content matches the current
 # CLAUDE_CODE_SESSION_ID env. Driver sessions may create it locally.

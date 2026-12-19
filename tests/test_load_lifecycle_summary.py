@@ -28,6 +28,49 @@ def evidence_fixture() -> dict[str, Any]:
     }
 
 
+def _return_record() -> dict[str, Any]:
+    return dict(
+        schemaVersion=1, diagnosticOnly=True, acceptanceEligible=False,
+        events=[
+            dict(ms=3600, visible=False, reason="opacity"),
+            dict(ms=3650, visible=False, reason="display"),
+            dict(ms=3700, visible=True, reason="visible"),
+        ],
+        truncated=False, visibleAtStop=True, returnCount=1, visibleSamples=3,
+        firstReturnMs=3700, lastReturnMs=3700, lastSampleMs=3900, maxGapMs=100,
+    )
+
+
+def test_post_exit_identity_and_visibility_remain_diagnostic(tmp_path: Path) -> None:
+    spec = evidence_fixture()
+    spec["overlays"][0]["postExit"] = _return_record()
+    raw = spec["overlays"][0]["postExit"]
+    raw["events"][0]["markup"] = "private-full-tree"
+    summary = recon.summarize_load_lifecycle(spec, tmp_path / "raw")
+    row = summary["overlays"][0]
+    assert row["exitMs"] == 3600 and summary["hasTransientOverlay"]
+    assert row["postExit"] == {**_return_record(), "status": "captured"}
+    assert "private-full-tree" not in json.dumps(summary)
+    assert "markup" in raw["events"][0]
+
+
+@pytest.mark.parametrize("patch", [
+    {"returnCount": True}, {"events": []}, {"visibleAtStop": False},
+    {"firstReturnMs": 3800}, {"lastReturnMs": None}, {"visibleSamples": -1},
+    {"maxGapMs": float("inf")}, {"lastSampleMs": 3699}, {"truncated": True},
+    {"events": [{"visible": False, "ms": 3600, "reason": "hidden"}] * 13},
+])
+def test_malformed_returns_preserve_first_exit(tmp_path: Path, patch: dict[str, Any]) -> None:
+    spec = evidence_fixture()
+    spec["overlays"][0]["postExit"] = {**_return_record(), **patch}
+    summary = recon.summarize_load_lifecycle(spec, tmp_path / "raw")
+    row = summary["overlays"][0]
+    assert row["exitMs"] == 3600
+    assert row["postExit"]["status"] == "invalid"
+    assert row["postExit"]["acceptanceEligible"] is False
+    json.dumps(summary, allow_nan=False)
+
+
 def test_compact_metadata_preserves_evidence_without_markup(tmp_path: Path) -> None:
     evidence = evidence_fixture()
     original = json.dumps(evidence, indent=2)
@@ -66,6 +109,18 @@ def test_summary_bounds_and_labels_large_selectors_and_overlay_lists(tmp_path: P
     assert len(json.dumps(summary).encode()) < 50000
     assert len(evidence["overlays"]) == 100
     assert len(evidence["overlays"][0]["selector"]) == 20001
+
+
+def test_summary_preserves_bounded_identity_and_marks_oversized_signature(tmp_path: Path) -> None:
+    evidence = evidence_fixture()
+    identity = {"schemaVersion": 1, "tag": "div", "id": "", "classes": [],
+                "attributes": {}, "childTags": ["span"], "truncated": False}
+    evidence["overlays"][0]["identity"] = identity
+    summary = recon.summarize_load_lifecycle(evidence, tmp_path / "raw.json")
+    assert summary["overlays"][0]["identity"] == identity
+    evidence["overlays"][0]["identity"] = {**identity, "classes": ["x" * 9000]}
+    summary = recon.summarize_load_lifecycle(evidence, tmp_path / "raw.json")
+    assert summary["overlays"][0]["identity"] == {"schemaVersion": 1, "truncated": True}
 
 
 def test_missing_or_malformed_detail_is_explicit_not_absence(tmp_path: Path) -> None:

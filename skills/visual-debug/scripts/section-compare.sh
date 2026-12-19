@@ -606,7 +606,7 @@ if [ "$EXCLUDE_DYNAMIC" = "1" ]; then
     TSPEC_FILE="${REF_ROOT_DIR}/transition-spec.json"
   fi
   if [ -f "$TSPEC_FILE" ]; then
-    EXTRA_TARGETS=$(python3 -c "import sys; 
+    EXTRA_TARGETS=$(python3 -c "import sys;
 import json
 try:
     d = json.loads(open(sys.argv[1]).read())
@@ -822,7 +822,7 @@ if [ -f "$SUBSTITUTION_FILE" ]; then
   # section, AE explodes to 1M+, gate never clears. Forgiving fallback: when
   # fonts/images/videos are non-empty but structuralOnlySections is missing,
   # auto-default to ["*"] and log a hint so the agent can promote it next run.
-  PARSED=$(python3 -c "import sys; 
+  PARSED=$(python3 -c "import sys;
 import json
 try:
     d = json.loads(open(sys.argv[1]).read())
@@ -2367,7 +2367,7 @@ NON_STRUCTURAL_PASS_COUNT=0
 
 # Build a lookup of wrapper-only sections so the AE loop can skip them.
 # These have no ref content of their own (sticky-image holders, spacer wrappers).
-WRAPPER_NAMES=$(python3 -c "import sys; 
+WRAPPER_NAMES=$(python3 -c "import sys;
 import json
 m = json.loads(open(sys.argv[1]).read())
 print(' '.join(x['name'] for x in m if x.get('wrapper')))
@@ -3250,7 +3250,7 @@ PY
 echo ""
 echo "▸ Structure comparison..."
 
-PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -c "import sys; 
+PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -c "import sys;
 import json
 from ui_clone.section_compare_sections import has_grid_layout_mismatch
 
@@ -3439,7 +3439,7 @@ if [ "$SUBSTITUTION_ALL" = "1" ]; then
   if [ ! -f "$SECTION_MAP" ] && [ -n "${REF_ROOT_DIR:-}" ] && [ -f "${REF_ROOT_DIR}/section-map.json" ]; then
     SECTION_MAP="${REF_ROOT_DIR}/section-map.json"
   fi
-  EXPECTED_SECTIONS=$(python3 -c "import sys; 
+  EXPECTED_SECTIONS=$(python3 -c "import sys;
 import json
 try:
     d = json.loads(open(sys.argv[1]).read())

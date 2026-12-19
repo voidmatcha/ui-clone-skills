@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -253,6 +254,23 @@ def _line_matches(rule: Rule, line: str) -> bool:
     return False
 
 
+def _local_hook_cache(root: Path, relative: Path) -> bool:
+    """Exclude only the local design hook's untracked, ignored runtime cache."""
+    if relative.as_posix() != ".impeccable/hook.cache.json" or not (root / ".git").exists():
+        return False
+    try:
+        ignored = subprocess.check_output(
+            ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", str(relative)],
+            cwd=root,
+            env={k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")},
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return ignored == b".impeccable/hook.cache.json\0"
+
+
 def find_hits(root: Path) -> dict[str, list[str]]:
     hits: dict[str, list[str]] = {rule.label: [] for rule in RULES}
     for current_root, dir_names, file_names in os.walk(root):
@@ -265,6 +283,8 @@ def find_hits(root: Path) -> dict[str, list[str]]:
             if path.name in EXCLUDED_FILES:
                 continue
             relative = path.relative_to(root)
+            if _local_hook_cache(root, relative):
+                continue
             top_dir = relative.parts[0] if len(relative.parts) > 1 else ""
             rules = [rule for rule in RULES if rule.applies_to(path.suffix, top_dir)]
             if not rules:

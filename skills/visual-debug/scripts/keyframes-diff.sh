@@ -12,7 +12,7 @@
 #
 # Usage: bash keyframes-diff.sh <session> <orig-url> <impl-url> [out-dir]
 
-set -uo pipefail
+set -euo pipefail
 
 if ! command -v agent-browser &>/dev/null; then
   echo "ERROR: agent-browser not found"; exit 2
@@ -26,6 +26,22 @@ OUT_DIR="${4:-tmp/keyframes-diff}"
 VIEW_W="${VIEW_W:-1440}"
 VIEW_H="${VIEW_H:-900}"
 WAIT_MS="${WAIT_MS:-3000}"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${UI_CLONE_ROOT:-}"
+if [ -z "$ROOT" ]; then
+  for root in "$SCRIPT_DIR/../../.." "${PLUGIN_ROOT:-}" "${CODEX_PLUGIN_ROOT:-}" "${CLAUDE_PLUGIN_ROOT:-}"; do
+    if [ -n "$root" ] && [ -f "$root/ui_clone/fast/keyframes.py" ]; then
+      ROOT="$root"
+      break
+    fi
+  done
+fi
+if [ -z "$ROOT" ] || [ ! -f "$ROOT/ui_clone/fast/keyframes.py" ]; then
+  echo "ERROR: set UI_CLONE_ROOT to a checkout with ui_clone/fast/keyframes.py" >&2
+  exit 2
+fi
+EXTRACT_JS=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from ui_clone.fast.keyframes import EXTRACT_JS; print(EXTRACT_JS)' "$ROOT")
 
 mkdir -p "$OUT_DIR"
 
@@ -53,53 +69,25 @@ echo "  orig: $ORIG_URL"
 echo "  impl: $IMPL_URL"
 echo ""
 
-agent-browser --session "$REF_SESS" open "$ORIG_URL" >/dev/null 2>&1
-agent-browser --session "$IMPL_SESS" open "$IMPL_URL" >/dev/null 2>&1
-agent-browser --session "$REF_SESS"  set viewport "$VIEW_W" "$VIEW_H" >/dev/null 2>&1 || true
-agent-browser --session "$IMPL_SESS" set viewport "$VIEW_W" "$VIEW_H" >/dev/null 2>&1 || true
-agent-browser --session "$REF_SESS"  wait "$WAIT_MS" >/dev/null 2>&1
-agent-browser --session "$IMPL_SESS" wait "$WAIT_MS" >/dev/null 2>&1
+capture() {
+  local session="$1" url="$2" output="$3"
+  agent-browser --session "$session" open "$url" >/dev/null
+  agent-browser --session "$session" set viewport "$VIEW_W" "$VIEW_H" >/dev/null
+  agent-browser --session "$session" wait "$WAIT_MS" >/dev/null
+  agent-browser --session "$session" eval "$EXTRACT_JS" > "$output"
+}
 
-EXTRACT_JS=$(cat <<'JSEOF'
-(() => {
-  const out = {};
-  for (const sheet of document.styleSheets) {
-    let rules;
-    try { rules = sheet.cssRules; } catch (e) { continue; }
-    if (!rules) continue;
-    for (const rule of rules) {
-      if (rule.type !== CSSRule.KEYFRAMES_RULE && rule.constructor.name !== 'CSSKeyframesRule') continue;
-      const name = rule.name;
-      const steps = [];
-      for (const kf of rule.cssRules) {
-        const obj = { stop: kf.keyText };
-        const decl = kf.style;
-        for (let i = 0; i < decl.length; i++) {
-          const prop = decl[i];
-          obj[prop] = decl.getPropertyValue(prop).trim();
-        }
-        steps.push(obj);
-      }
-      out[name] = steps;
-    }
-  }
-  return JSON.stringify(out);
-})()
-JSEOF
-)
-
-agent-browser --session "$REF_SESS"  eval "$EXTRACT_JS" > "$TMP_REF"  2>&1
-agent-browser --session "$IMPL_SESS" eval "$EXTRACT_JS" > "$TMP_IMPL" 2>&1
+capture "$REF_SESS" "$ORIG_URL" "$TMP_REF"
+capture "$IMPL_SESS" "$IMPL_URL" "$TMP_IMPL"
 
 if [ ! -s "$TMP_REF" ] || [ ! -s "$TMP_IMPL" ]; then
   echo "ERROR: keyframes extraction returned empty"; exit 2
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-python3 - "$TMP_REF" "$TMP_IMPL" "$OUT_DIR" "$SCRIPT_DIR/../../.." <<'PYEOF'
+python3 -I - "$TMP_REF" "$TMP_IMPL" "$OUT_DIR" "$ROOT" live <<'PYEOF'
 import json, sys, os
 sys.path.insert(0, sys.argv[4])
-from ui_clone.fast.qa_motion import values_equivalent
+from ui_clone.fast.keyframes import compare_captures, keyframes_diff_result
 
 def parse(path):
     with open(path) as f: raw = f.read().strip()
@@ -111,33 +99,20 @@ ref  = parse(sys.argv[1])
 impl = parse(sys.argv[2])
 out_dir = sys.argv[3]
 
-ref_names  = set(ref.keys())
-impl_names = set(impl.keys())
-
-only_ref  = sorted(ref_names  - impl_names)
+# Retain the plain rule-map format for previously exported declaration-only reports.
+live = len(sys.argv) > 5 or any(isinstance(d, dict) and isinstance(d.get("keyframes"), dict) for d in (ref, impl))
+if live:
+    result = compare_captures(ref, impl, tol=0)
+    if "missing" not in result:
+        sys.exit("Invalid keyframe capture")
+    ref, impl = ref["keyframes"], impl["keyframes"]
+else:
+    result = keyframes_diff_result(ref, set(ref), impl, tol=0)
+ref_names, impl_names = set(ref), set(impl)
+only_ref = sorted(ref_names - impl_names)
 only_impl = sorted(impl_names - ref_names)
-shared    = sorted(ref_names & impl_names)
-
-# Diff shared keyframes step-by-step
-shared_diffs = []
-for name in shared:
-    rs = ref[name]; ist = impl[name]
-    rs_by_stop  = {s["stop"]: s for s in rs}
-    ist_by_stop = {s["stop"]: s for s in ist}
-    stops = sorted(set(rs_by_stop) | set(ist_by_stop))
-    diffs = []
-    for stop in stops:
-        rs_step  = rs_by_stop.get(stop, {})
-        is_step  = ist_by_stop.get(stop, {})
-        keys = (set(rs_step) | set(is_step)) - {"stop"}
-        for k in sorted(keys):
-            rv = rs_step.get(k, "")
-            iv = is_step.get(k, "")
-            equivalent = values_equivalent(str(rv), str(iv), k, 0) if k == "stroke-dashoffset" else rv == iv
-            if not equivalent:
-                diffs.append({"stop": stop, "prop": k, "ref": rv, "impl": iv})
-    if diffs:
-        shared_diffs.append({"name": name, "diffs": diffs})
+shared_diffs = result["different"]
+status = "PASS" if result["pass"] else "WARN"
 
 # ── Markdown ──
 md = os.path.join(out_dir, "keyframes-diff.md")
@@ -149,8 +124,16 @@ with open(md, "w") as f:
     f.write(f"**Only impl**: {len(only_impl)}  ")
     f.write(f"**Shared with diffs**: {len(shared_diffs)}\n\n")
 
+    f.write(f"**{status}** {result['detail']}\n\n")
+    if live:
+        f.write("The rule inventory includes unused CSS. The verdict checks referenced rules and computed bindings.\n\n")
+    if result.get("renamed"):
+        f.write("## Identical declarations with changed names\n\n")
+        for original, candidate in result["renamed"].items():
+            f.write(f"- `{original}` → `{candidate}`\n")
+        f.write("\n")
     if only_ref:
-        f.write("## Only in ref (missing from impl)\n\n")
+        f.write("## Rule names only in ref\n\n")
         for n in only_ref:
             f.write(f"- `{n}` ({len(ref[n])} steps)\n")
         f.write("\n")
@@ -170,6 +153,7 @@ with open(md, "w") as f:
 
 # ── JSON ──
 payload = {
+    **result,
     "only_ref": only_ref,
     "only_impl": only_impl,
     "shared_diffs": shared_diffs,
@@ -187,40 +171,28 @@ if os.path.basename(out_dir) == "transitions":
 
 # ── Canonical result artifact ──
 # The stable result artifact is transitions/keyframes-diff-result.txt.
-# Verdict remains advisory:
-# PASS when ref and impl keyframes match, WARN when names are missing or
-# shared keyframes diverge.
-result = os.path.join(out_dir, "keyframes-diff-result.txt")
-status = "PASS" if not only_ref and not shared_diffs else "WARN"
-with open(result, "w") as f:
+result_path = os.path.join(out_dir, "keyframes-diff-result.txt")
+with open(result_path, "w") as f:
     f.write(
         f"keyframes-diff: ref={len(ref_names)} impl={len(impl_names)} "
         f"only_ref={len(only_ref)} only_impl={len(only_impl)} "
+        f"bindings_changed={result.get('bindingDiffCount', 0)} "
         f"shared_diffs={len(shared_diffs)} -> {status}\n"
     )
-    for n in only_ref:
+    f.write(result["detail"] + "\n")
+    for name, candidate in result.get("renamed", {}).items():
+        f.write(f"RENAMED {name} -> {candidate}\n")
+    for n in result["missing"]:
         f.write(f"MISSING {n}\n")
     for sd in shared_diffs:
         f.write(f"DIFF {sd['name']} ({len(sd['diffs'])} property diff(s))\n")
 
 print(f"  Ref: {len(ref_names)} keyframes, Impl: {len(impl_names)} keyframes")
-print(f"  Only ref:  {len(only_ref)}  (missing from impl)")
+print(f"  Only ref:  {len(only_ref)}  (rule names)")
 print(f"  Only impl: {len(only_impl)} (extra)")
 print(f"  Shared with diffs: {len(shared_diffs)}")
 print(f"  Report: {md}")
 
-if only_ref or shared_diffs:
-    print()
-    if only_ref[:6]:
-        print("  Missing keyframes (top 6):")
-        for n in only_ref[:6]:
-            print(f"    - {n}")
-    if shared_diffs[:3]:
-        print("  Diffed keyframes (top 3):")
-        for sd in shared_diffs[:3]:
-            print(f"    - {sd['name']}: {len(sd['diffs'])} prop diffs")
-
-sys.exit(1 if (only_ref or shared_diffs) else 0)
+print(f"  {status} {result['detail']}")
+sys.exit(0 if result["pass"] else 1)
 PYEOF
-PYEXIT=$?
-exit $PYEXIT

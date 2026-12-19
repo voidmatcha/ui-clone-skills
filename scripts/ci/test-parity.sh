@@ -339,7 +339,7 @@ append "$file" '{ broken'
 UI_CLONE_REVIEW_SKIP_SECURITY=0 assert_fails "Security — nested guard failure" "$REV" "pre-push-security: blockers found"
 restore "$file"
 
-file="skills/ui-reverse-engineering/bundle-analysis.md"
+file="skills/ui-reverse-engineering/references/bundle-analysis.md"
 backup "$file"
 mutate "$file" "Step 1" "Step 99"
 assert_fails "Step numbering — recon title" "$REV" "title should say Step 1"

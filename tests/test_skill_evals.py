@@ -149,3 +149,36 @@ def test_runner_referenced_eval_ids_exist() -> None:
         present = {entry["id"] for entry in data["evals"]}
         missing = expected_ids - present
         assert not missing, f"{skill}: runner-referenced eval ids missing: {sorted(missing)}"
+
+
+def test_shared_routing_examples_have_one_owner() -> None:
+    routes = {
+        _skill_name(path): {item["query"]: item["should_trigger"] for item in json.loads(path.read_text())}
+        for path in TRIGGER_FILES
+    }
+    shared = set.intersection(*(set(cases) for cases in routes.values()))
+    owners = set()
+    for query in shared:
+        selected = [skill for skill, cases in routes.items() if cases[query]]
+        assert len(selected) == 1, (query, selected)
+        owners.update(selected)
+    assert owners == set(routes)
+
+
+@pytest.mark.parametrize("path", EVAL_FILES, ids=_ids)
+def test_registry_metadata_uses_strings_and_matches_release(path: Path) -> None:
+    entry = path.parent.parent / "SKILL.md"
+    header = entry.read_text().split("\n---\n", 1)[0]
+    metadata = {}
+    for line in header.split("\nmetadata:\n", 1)[1].splitlines():
+        match = re.fullmatch(r"""  (\w+): (["'])(.*?)\2""", line)
+        assert match, (entry, line)
+        key, _, value = match.groups()
+        assert key not in metadata
+        metadata[key] = value
+    assert metadata["version"] == json.loads((ROOT / "package.json").read_text())["version"]
+    assert metadata["priority"].isdigit()
+    for field in ("filePattern", "bashPattern"):
+        patterns = json.loads(metadata[field])
+        assert isinstance(patterns, list) and patterns
+        assert all(isinstance(value, str) and value for value in patterns)

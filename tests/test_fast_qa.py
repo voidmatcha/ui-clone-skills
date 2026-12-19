@@ -756,7 +756,7 @@ def _passing_width(width: int) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("band_override", [None, "none", "1280", "1024,1280,1600"])
-def test_unscoped_qa_executes_canonical_widths_despite_narrow_recon(
+def test_responsive_qa_executes_declared_widths_despite_narrow_recon(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     band_override: str | None,
 ) -> None:
@@ -775,7 +775,7 @@ def test_unscoped_qa_executes_canonical_widths_despite_narrow_recon(
 
     argv = [
         "https://ref.test/", "http://impl.test/", "demo", "qa",
-        "--ref-root", str(tmp_path), "--jobs", "1",
+        "--ref-root", str(tmp_path), "--jobs", "1", "--scope", "responsive",
     ]
     if band_override is not None:
         argv.extend(["--band-widths", band_override])
@@ -830,6 +830,11 @@ def test_targeted_qa_writes_iteration_report_without_overwriting_final(
     assert (Path(scope.pop("artifactRoot")) / "fast-qa-iteration.json").is_file()
     assert scope == {
         "mode": "iteration",
+        "acceptanceScope": "desktop",
+        "requiredWidths": [1440],
+        "requiredRenderedWidths": [1440],
+        "requiredBandWidths": [],
+        "primaryWidth": 1440,
         "acceptanceEligible": False,
         "wholeCloneCertified": False,
         "requiresSeparateChecks": ["full-motion", "interaction", "routes"],
@@ -1024,46 +1029,31 @@ def test_section_height_report_no_selector_recorded() -> None:
 
 
 # --------------------------------------------------------------------------
-# intro settle: recon value short-circuits the poll loop
+# intro settle: recon delay is followed by live readiness observations
 # --------------------------------------------------------------------------
 
 
-def test_wait_intro_settle_uses_recon_value_without_polling(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    called = {"screenshot": 0}
-
-    def fake_screenshot(*a: object, **k: object) -> bool:
-        called["screenshot"] += 1
-        return True
-
-    monkeypatch.setattr(qa, "_screenshot", fake_screenshot)
+def test_wait_intro_settle_observes_readiness_after_recon(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    probes: list[str] = []
+    def evaluate(_session: str, script: str) -> str:
+        probes.append(script)
+        return '{"ready":true,"overlays":[]}'
+    monkeypatch.setattr(qa, "_eval_text", evaluate)
+    monkeypatch.setattr(qa, "_screenshot", lambda *_a: pytest.fail("stable pixels are not readiness"))
     slept: list[float] = []
-    monkeypatch.setattr(qa.time, "sleep", lambda s: slept.append(s))
-    qa.wait_intro_settle("sess", tmp_path, settle_ms=1200)
-    assert slept == [1.2]
-    assert called["screenshot"] == 0  # never polled — recon value trusted directly
+    monkeypatch.setattr(qa.time, "sleep", lambda seconds: slept.append(seconds))
+    assert qa.wait_intro_settle("sess", tmp_path, settle_ms=1200) is True
+    assert slept == [1.2, .3]
+    assert len(probes) == 2
 
 
-def test_wait_intro_settle_polls_until_stable_without_recon(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    frames = iter(
-        [
-            (10, 10, 10),  # initial screenshot
-            (200, 200, 200),  # 1st poll: different -> not settled
-            (200, 200, 200),  # 2nd poll: same -> settled
-        ]
-    )
-
-    def fake_screenshot(session: str, path: Path) -> bool:
-        rgb = next(frames, (200, 200, 200))
-        Image.new("RGB", (8, 8), rgb).save(path)
-        return True
-
-    monkeypatch.setattr(qa, "_screenshot", fake_screenshot)
-    monkeypatch.setattr(qa.time, "sleep", lambda s: None)
-    clock = iter(float(n) for n in range(100))
-    monkeypatch.setattr(qa.time, "monotonic", lambda: next(clock))
+def test_wait_intro_settle_requires_two_clear_observations(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    samples = iter([False, True, False, True, True])
+    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps({"ready": next(samples), "overlays": []}))
+    monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
     assert qa.wait_intro_settle("sess", tmp_path, settle_ms=None) is True
-    # Should have returned once two consecutive frames matched, well before
-    # the 15s poll cap logic would need to give up.
+    receipt = json.loads((tmp_path / "intro-readiness.json").read_text())
+    assert len(receipt["observations"]) == 5
 
 
 @pytest.mark.parametrize("contents", ["{corrupt", "[]", "null"])
@@ -1121,8 +1111,12 @@ def test_run_width_repeated_slices_guard(
     monkeypatch.setattr(qa, "_scroll_driver", lambda _s: {"kind": "window"})
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda *_a: False)
     monkeypatch.setattr(qa, "run_page_checks", lambda *_a, **_k: [])
-    monkeypatch.setattr(qa, "_scroll_to", lambda *_a: None)
-    monkeypatch.setattr(qa, "_scroll_position", lambda _s: 6000.0)
+    positions: dict[str, float] = {}
+    def scroll(session: str, offset: int) -> None:
+        height = qa._doc_height(session)
+        positions[session] = min(offset, max(0.0, height - qa.DEFAULT_VIEWPORT_HEIGHT))
+    monkeypatch.setattr(qa, "_scroll_to", scroll)
+    monkeypatch.setattr(qa, "_scroll_position", lambda session: positions[session])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *_a, **_k: 0.0)
     monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
     monkeypatch.setattr(qa, "run_independent_calibration", lambda *_a, **_k: None)
@@ -1198,6 +1192,7 @@ def test_run_width_without_recon_skips_sections_and_gpu(monkeypatch: pytest.Monk
     )
     monkeypatch.setattr(qa, "_scroll_to", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_doc_height", lambda session: 900.0)
+    monkeypatch.setattr(qa, "_scroll_position", lambda session: 0.0)
 
     def fake_screenshot(session: str, path: Path) -> bool:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1325,6 +1320,7 @@ def test_run_width_marks_uncovered_virtual_content_without_erasing_top_slice(
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda *a: False)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
     monkeypatch.setattr(qa, "_scroll_to", lambda *a: None)
+    monkeypatch.setattr(qa, "_scroll_position", lambda _session: 0.0)
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
     monkeypatch.setattr(qa.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(qa, "capture_and_compare_slice", lambda *a, **k: {"pass": True, "diffFraction": 0.0})
@@ -1391,6 +1387,10 @@ def test_check_gpu_surface_is_incomplete_without_selector(tmp_path: Path) -> Non
 def test_check_gpu_surface_compares_the_region_not_the_selector(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A clone's canvas rarely keeps the original selector path; the check
     crops the same screen region on both sides instead of requiring it."""
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
+    monkeypatch.setattr(qa, "gpu_sample_context", lambda _s: {
+        "status": "observed", "hidden": False, "visibilityState": "visible",
+    })
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_scroll_to", lambda *a, **k: None)
     monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
@@ -1456,6 +1456,7 @@ def test_align_reference_variant_reloads_until_theme_matches(monkeypatch: pytest
         Image.new("RGB", (64, 40), color).save(path)
         return True
 
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
     monkeypatch.setattr(qa, "_reload", fake_reload)
     monkeypatch.setattr(qa, "_screenshot", fake_screenshot)
     monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
@@ -1481,6 +1482,7 @@ def test_missing_section_selector_does_not_fail_width(monkeypatch: pytest.Monkey
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
     monkeypatch.setattr(qa, "_scroll_to", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_doc_height", lambda session: 900.0)
+    monkeypatch.setattr(qa, "_scroll_position", lambda session: 0.0)
     monkeypatch.setattr(
         qa,
         "normalize_perpetual_dom_animations",
@@ -1565,6 +1567,7 @@ def test_unaligned_variant_makes_palette_inconclusive(monkeypatch: pytest.Monkey
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: True)
     monkeypatch.setattr(qa, "_scroll_to", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_doc_height", lambda session: 900.0)
+    monkeypatch.setattr(qa, "_scroll_position", lambda session: 0.0)
     monkeypatch.setattr(
         qa, "align_reference_variant", lambda *a, **k: {"aligned": False, "reloads": 10, "distance": 95.0}
     )
@@ -1599,6 +1602,7 @@ def test_align_rejects_a_neighbouring_theme(monkeypatch: pytest.MonkeyPatch, tmp
         Image.new("RGB", (64, 40), color).save(path)
         return True
 
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
     monkeypatch.setattr(qa, "_reload", fake_reload)
     monkeypatch.setattr(qa, "_screenshot", fake_screenshot)
     monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
@@ -1632,6 +1636,34 @@ def test_dom_strategy_labels_captured_root_index_without_injector(tmp_path: Path
     assert qa.detect_dom_strategy(tmp_path) == {
         "strategy": "captured-markup", "markup": ["index.html"],
     }
+
+
+def test_dom_strategy_distinguishes_built_html_from_authored_source(tmp_path: Path) -> None:
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "entry.ts").write_text("export function attach() {}")
+    page = "<html><body>" + "<section>content</section>" * 500 + "</body></html>"
+    (tmp_path / "dist" / "index.html").write_text(page)
+    result = qa.detect_dom_strategy(tmp_path)
+    assert result == {"strategy": "unknown", "builtMarkup": ["dist/index.html"]}
+    report = qa.build_markdown({"component": "c", "domStrategy": result, "widths": {}})
+    assert "DOM strategy: unknown" in report
+    (tmp_path / "index.html").write_text(page)
+    result = qa.detect_dom_strategy(tmp_path)
+    assert result == {"strategy": "captured-markup", "markup": ["index.html"]}
+    report = qa.build_markdown({"component": "c", "domStrategy": result, "widths": {}})
+    assert "captured markup in index.html" in report
+    assert "injected" not in report
+
+
+def test_dom_strategy_ignores_inert_built_markup(tmp_path: Path) -> None:
+    (tmp_path / "dist").mkdir()
+    fake = "<body>" + "<section>content</section>" * 500 + "</body>"
+    (tmp_path / "dist" / "index.html").write_text(
+        f"<html><head><script>const tpl = '{fake}';</script></head>"
+        f"<body><!--{fake}--><div id='app'></div></body></html>"
+    )
+    assert qa.detect_dom_strategy(tmp_path) == {"strategy": "components"}
 
 
 def test_dom_strategy_ignores_large_css_in_empty_root_shell(tmp_path: Path) -> None:
@@ -1759,6 +1791,7 @@ def test_impl_gpu_surfaces_samples_requested_scroll_offset(
 ) -> None:
     commands: list[list[str]] = []
     scrolls: list[float] = []
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
     monkeypatch.setattr(qa, "_run_agent_browser", lambda args: commands.append(args))
     monkeypatch.setattr(qa, "_set_viewport", lambda *_args: None)
     monkeypatch.setattr(qa, "_reload", lambda *_args: None)
@@ -1775,6 +1808,7 @@ def test_impl_gpu_surfaces_samples_requested_scroll_offset(
 def test_impl_gpu_surfaces_waits_for_delayed_gpu_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
     monkeypatch.setattr(qa, "_run_agent_browser", lambda *_args: None)
     monkeypatch.setattr(qa, "_set_viewport", lambda *_args: None)
     monkeypatch.setattr(qa, "_reload", lambda *_args: None)
@@ -1959,9 +1993,13 @@ def test_run_health_skips_browser_checks_when_impl_unreachable(monkeypatch: pyte
     assert opened == []  # never opened a browser session once unreachable
 
 
-def test_run_health_runs_all_checks_when_reachable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("required_widths", [None, [1440, 768, 390], [390], [1280, 375]])
+def test_run_health_runs_all_checks_when_reachable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, required_widths: list[int] | None,
+) -> None:
+    opened: list[int] = []
     monkeypatch.setattr(qa, "_fetch_impl_page", lambda url, timeout=5.0: (200, "<html>hi</html>", None))
-    monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "_open_at_width", lambda session, url, width: opened.append(width))
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
@@ -1977,13 +2015,18 @@ def test_run_health_runs_all_checks_when_reachable(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(qa, "_console_and_error_lines", lambda session: [])
     monkeypatch.setattr(qa, "_overflow_metrics", lambda session: (390.0, 390.0))
 
-    health = qa.run_health("ref-s", "impl-s", "https://ref", "http://impl", tmp_path, impl_root=None, intro_settle_ms=100)
+    health = qa.run_health("ref-s", "impl-s", "https://ref", "http://impl", tmp_path, impl_root=None, intro_settle_ms=100,
+                           required_widths=required_widths)
     names = {c["name"] for c in health["checks"]}
     assert names == {
         "impl-reachable", "stale-build", "unresolved-imports",
         "blank-viewport", "console-errors", "mobile-overflow",
     }
     assert health["pass"] is True
+    expected_widths = required_widths or [1440]
+    assert opened == [width for width in expected_widths for _ in range(2)]
+    overflow = next(check for check in health["checks"] if check["name"] == "mobile-overflow")
+    assert overflow["widths"] == expected_widths
 
 
 def test_band_width_checks_dom_layer_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -1997,6 +2040,7 @@ def test_band_width_checks_dom_layer_only(monkeypatch: pytest.MonkeyPatch, tmp_p
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: True)
     monkeypatch.setattr(qa, "_scroll_to", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_doc_height", lambda session: 900.0)
+    monkeypatch.setattr(qa, "_scroll_position", lambda session: 0.0)
     seen: dict[str, object] = {}
 
     def fake_slice(*a: object, **k: object) -> dict[str, object]:
@@ -2017,7 +2061,9 @@ def test_band_widths_parse_and_disable() -> None:
     parser = qa.build_parser()
     args = parser.parse_args(["https://ref", "http://impl", "c", "s"])
     assert args.band_widths is None
-    assert qa._resolve_band_widths(args.band_widths, args.widths) == [1024, 1280, 1600]
+    assert args.scope == "desktop"
+    assert qa._resolve_band_widths(args.band_widths, args.widths) is None
+    assert qa._resolve_band_widths(None, None, "responsive") == [1024, 1280, 1600]
     targeted = parser.parse_args(["https://ref", "http://impl", "c", "s", "--widths", "390"])
     assert qa._resolve_band_widths(targeted.band_widths, targeted.widths) is None
     explicit = parser.parse_args(
@@ -2034,6 +2080,7 @@ def test_failing_page_check_fails_the_width(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: True)
     monkeypatch.setattr(qa, "_scroll_to", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_doc_height", lambda session: 900.0)
+    monkeypatch.setattr(qa, "_scroll_position", lambda session: 0.0)
     monkeypatch.setattr(
         qa, "run_page_checks", lambda *a, **k: [{"name": "typography-parity", "pass": False, "detail": "h1 weight"}]
     )
@@ -2065,3 +2112,120 @@ def test_slice_settle_waits_for_a_reveal_to_finish(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(qa, "_screenshot", fake_screenshot)
     waited = qa.wait_slice_settled("s", tmp_path, hide_gpu=True)
     assert 0.8 < waited < qa.SLICE_SETTLE_CAP_S
+
+
+@pytest.mark.parametrize(
+    ("options", "expected", "eligible", "declaration"),
+    [
+        ([], [(1440, False)], True, "desktop"),
+        (["--scope", "responsive"], [(1440, False), (768, False), (390, False),
+                                    (1024, True), (1280, True), (1600, True)], True, "responsive"),
+        (["--scope", "responsive", "--widths", "1440"], [(1440, False)], False, "responsive"),
+        (["--widths", "390"], [(390, False)], False, "desktop"),
+        (["--scope", "custom", "--required-widths", "390"], [(390, False)], True, "custom"),
+        (["--scope", "custom", "--required-widths", "1280,390", "--widths", "1280"],
+         [(1280, False)], False, "custom"),
+        (["--scope", "responsive", "--widths", "1440", "--band-widths", "768,390,1024,1280,1600"],
+         [(1440, False), (768, True), (390, True), (1024, True), (1280, True), (1600, True)], False, "responsive"),
+    ],
+)
+def test_qa_declared_scope_controls_capture_and_acceptance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    options: list[str], expected: list[tuple[int, bool]], eligible: bool, declaration: str,
+) -> None:
+    executed: list[tuple[int, bool]] = []
+    health_widths: list[int] = []
+
+    def width(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        executed.append((args[2], kwargs["band"]))
+        return _passing_width(args[2])
+
+    def health(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        health_widths.extend(kwargs["required_widths"])
+        return {"pass": True, "checks": []}
+
+    monkeypatch.setattr(qa, "run_health", health)
+    monkeypatch.setattr(qa, "run_width", width)
+    monkeypatch.setattr(qa, "_run_agent_browser", lambda *args, **kwargs: "")
+    assert qa.main(["https://ref", "http://impl", "demo", "qa", "--ref-root", str(tmp_path),
+                    "--jobs", "1", *options]) == 0
+    assert executed == expected
+    stem = "fast-qa" if eligible else "fast-qa-iteration"
+    report = json.loads((tmp_path / "demo" / f"{stem}.json").read_text())
+    assert report["scope"]["acceptanceScope"] == declaration
+    assert report["scope"]["acceptanceEligible"] is eligible
+    assert health_widths == report["scope"]["requiredRenderedWidths"]
+    assert report["scope"]["primaryWidth"] == health_widths[0]
+
+
+@pytest.mark.parametrize("options", [
+    ["--scope", "custom"], ["--scope", "custom", "--required-widths", "0"],
+    ["--required-widths", "390"], ["--scope", "responsive", "--required-widths", "1440"],
+])
+def test_qa_rejects_invalid_acceptance_contract(tmp_path: Path, options: list[str]) -> None:
+    assert qa.main(["https://ref", "http://impl", "demo", "qa", "--ref-root", str(tmp_path), *options]) == 2
+    assert not (tmp_path / "demo").exists()
+
+
+def test_custom_primary_width_runs_motion_checks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from ui_clone.fast import qa_content, qa_motion
+
+    (tmp_path / "motion.json").write_text('{"motions":[]}')
+    calls: list[str] = []
+    def motion_checks(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        calls.append("motion")
+        return []
+
+    monkeypatch.setattr(qa_motion, "run_motion_checks", motion_checks)
+    monkeypatch.setattr(qa_content, "run_content_checks", lambda *args, **kwargs: [])
+    qa.run_page_checks("ref", "impl", width=390, primary_width=390, ref_root=tmp_path, recon=None)
+    assert calls == ["motion"]
+    qa.run_page_checks("ref", "impl", width=1440, primary_width=390, ref_root=tmp_path, recon=None)
+    assert calls == ["motion"]
+
+
+def test_overflow_failure_names_actual_scoped_width() -> None:
+    result = qa.check_mobile_overflow(False, True, width=1440)
+    assert result["pass"] is False
+    assert "1440px" in result["detail"]
+    assert "390px" not in result["detail"]
+
+
+@pytest.mark.parametrize("context", ["CANVAS2D", "2D", "VIDEO", "CANVAS_UNKNOWN"])
+@pytest.mark.parametrize("verdict", ["pass", "fail", "incomplete"])
+def test_gpu_qa_never_claims_a_live_context_for_raster_samples(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, context: str, verdict: str,
+) -> None:
+    out = tmp_path / "demo"
+    out.mkdir()
+    (out / "init-wrapper.js").write_text("// probe")
+    box = dict(x=0, y=0, width=120, height=160)
+    (out / "recon.json").write_text(json.dumps({
+        "gpuSurfaces": [dict(selector="#hero", contextType=context, bbox=box)],
+    }))
+    monkeypatch.setattr(qa, "run_health", lambda *a, **kw: {"checks": [], "pass": True})
+    monkeypatch.setattr(qa, "run_width", lambda *a, **kw: _passing_width(a[2]))
+    monkeypatch.setattr(qa, "_run_agent_browser", lambda *a, **kw: "")
+    monkeypatch.setattr(qa, "impl_gpu_surfaces", lambda *a, **kw: pytest.fail("unneeded GL check"))
+    monkeypatch.setattr(qa, "check_gpu_surface", lambda *a, **kw: {
+        "surfaceIndex": 0, "selector": "#hero", "verdict": verdict, "reason": "frame evidence",
+        "refAnimates": True, "implAnimates": verdict == "pass",
+        "captureScrollY": 0, "liveReferenceRect": box,
+    })
+    qa.run_qa(
+        "https://ref.test/", "http://impl.test/", "demo", "qa", ref_root=tmp_path,
+        widths_override=None, slice_threshold=qa.DEFAULT_SLICE_THRESHOLD,
+        ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD, band_widths=list(qa.DEFAULT_BAND_WIDTHS), jobs=1,
+    )
+    report = json.loads((out / "fast-qa.json").read_bytes())
+    row = report["gpu"][0]
+    assert row["implLive"] is None
+    unknown = context == "CANVAS_UNKNOWN"
+    assert row["implLiveRequired"] is (None if unknown else False)
+    if unknown and verdict == "pass":
+        assert row["verdict"] == "incomplete" and "unknown" in row["reason"]
+    else:
+        assert (row["verdict"], row["reason"]) == (verdict, "frame evidence")
+    assert row["implAnimates"] is (verdict == "pass")
+    status = report["gpuTrack"]["surfaces"][0]["runtimeContext"]["status"]
+    assert status == ("unknown" if unknown else "not-required")

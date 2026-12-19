@@ -1,7 +1,537 @@
 # Changelog
 
-## [0.9.0] - 2026-10-01
+## [0.9.0] - 2026-12-19
 
+### Release highlights
+
+- Install any one public skill with its own capture, motion or diagnosis
+  guidance. A copied skill can use existing tools for bounded work. Recon,
+  shared extraction scripts and final QA require the complete runtime.
+  The test suite checks each skill's local links and section anchors in isolation.
+- Reproduce the [motion controls](docs/motion-pilot.md) from the README.
+  Compare [referral traffic](docs/referral-measurement.md) across two published
+  versions, with missing traffic kept separate from observed counts.
+- Capture named states, diagnose saved measurements or inspect one interaction
+  without starting a whole-site scan. Record entry and return on the same
+  clock. Full clone completion still requires scoped QA.
+- Find supporting guides under each skill's `references/` directory. Update
+  bookmarks to the new paths when upgrading.
+
+- Keep the default clone path under 2,500 words. The reading audit counts
+  linked guides under `docs/` and distinguishes required from optional reading.
+  [Choose a motion guide by symptom](docs/motion.md).
+- Inspect loader exit and content visibility after the reveal class changes.
+  The scroll report flags nearly solid clone frames when both original visits
+  show more detail. The diagnostic leaves raw scores and acceptance unchanged.
+- Keep the three public skills and existing CLI entrypoints. Existing links
+  to motion guide sections still resolve. Captured markup remains distinct
+  from a component rebuild.
+
+### Implementation and measurement
+
+- Flush the initial browser surface before recording hero frames at small
+  viewports. Preserve all recorded frames and check their dimensions.
+- Inspect [small-area activity](docs/motion-timing.md#inspect-small-area-motion)
+  in selector recordings. Diagnostic intervals leave the original alignment
+  and pass criteria unchanged. Compare opacity, visibility, clipping and
+  transforms for every element when rebuilding interactions.
+- Rebuild measured Canvas 2D paths, glyphs, repeated tiles and verified
+  image draws. Preserve dynamic WebGL float vectors and matrices, including
+  the original upload range. Keep unsupported surfaces explicit.
+- Recover literal ScrollTrigger tweens and nested timing as a reusable
+  GSAP factory. Validate selector identity before mounting any animation.
+- Preserve verified nonvisual sibling positions without retaining script
+  contents. Generate isolated Tailwind v4 imports for fresh captured markup,
+  repair confirmed flex shifts and keep script-split paragraphs intact
+  across a second HTML parse.
+
+- Diagnose responsive display conflicts and changes to flex sizing when a
+  removed sibling changes which element matches `:first-child`. Preserve
+  escaped class tokens and reject unreadable layout captures.
+
+- Flag single-color screenshots and locate dense local differences where
+  both original visits agree. Preserve raw RGB counts and timing criteria.
+
+- Use `--scroll-root` to check an inner scroll container through approach,
+  outbound and return motion. Preserve the outer window position and flag
+  replaced or ambiguous containers.
+
+- Capture more small, nested sections as scrolling inserts content.
+  Keep the per-width element budget and report the first skipped target
+  when a sweep runs out of elements or attempts.
+
+- Track when a loading layer disappears and the same node returns.
+  Keep the first exit and flag ambiguous matches on later visits.
+
+- Record seekable video ranges before and after synchronization. Flag
+  failed seeks outside those ranges without relaxing frame checks.
+
+- Measure scroll timing across visits from DOMContentLoaded. Use
+  `--cadence-ms` to keep later commands on schedule and report late
+  screenshots even when each local scroll wait looks correct.
+
+- Compare hero motion over common observed intervals while preserving
+  missing entry evidence. Distinguish looping and paused videos during
+  scroll and report held playback times separately from box visibility.
+
+- Capture fixed scroll frames with fast lossless PNG encoding. Verify
+  the start and end of each screenshot across three visits and retain
+  late pixels for diagnosis. Isolate oversized text targets so a large
+  container cannot erase measurements of neighboring cards.
+
+- Catch CSS visibility and zero-opacity differences in 21-sample replay
+  comparisons, including hidden ancestors. Keep the existing denominator
+  and require matching capture coverage across recordings.
+- Distinguish hidden, offscreen, disconnected and replaced scroll targets.
+  Inspect every stop on the return path and compare box states on a fixed
+  50 ms grid. Include seeded exit and return controls in a local benchmark.
+
+- Trace open cards, artwork and return states across ordered scroll stops
+  with `--return`. Keep gaps and unstable reference states visible when
+  comparing the same position in both directions.
+- Report where both original captures agree but the clone differs.
+  Flag missing reveals, easing changes and separated first observations
+  even when a scroll ends on matching pixels. Keep sampled effect counts
+  separate from variable delays and explain blocked endpoints. Compare
+  the first three frame callbacks for early card or menu changes. Also
+  flag later element arrivals without a CSS animation.
+- Record which elements an intersection observer watches, when callbacks
+  run and which elements change synchronously during each callback. Save
+  observations from each viewport sweep separately from page load.
+- Detect merged text nodes before inline labels. Preserve verified text
+  boundaries when generating JSX from component captures.
+- Compare timed scroll captures with natural per-target endpoints and a
+  reference revisit. Inspect animation intervals, fractional box deltas
+  and remaining pixel differences offline while preserving the QA result.
+- Replay explicitly reviewed entry buttons on fresh scroll probes. Bind partial
+  position comparisons to the QA attempt, the page visible after entry and
+  the requested settle time. Report that wait alongside position scores.
+- Separate unmeasurable motion from divergence. Show recorder delivery gaps,
+  offer native diagnostics on verified splash cadence failures and identify
+  missing samples by clock and source in the offline viewer.
+- Exclude known regressions from candidate nomination, explain selection
+  and adoption separately and recheck the baseline build after fresh QA.
+- Keep the three public skill IDs and clarify capture, analysis, repair and
+  diagnosis in their display names, prompts and shared routing examples.
+- Preserve links from packaged Tessl guides back to skill documents and
+  their section anchors.
+- Nominate verified builds for fresh QA with `candidate-qa`. Separate
+  provisional gains from adoption and retain frame regressions.
+- Compare click-to-enter covers before checking the page. Recheck the gate
+  after reloads and support paired native access to grouped disclosure targets.
+- Add `completion --require-experience` for pinned responsive page checks.
+  Report intro, real wheel input, click, hover and source repeatability
+  independently and bind wrapper results to their QA run.
+
+- Record wheel cancellation after dispatch and measure subject displacement
+  when the window stays still. Keep these diagnostics separate from native
+  document scroll coverage.
+- Report bounded CSS and image request timing during optional hero readiness
+  observation, including detached preloads. Keep URLs private and group
+  repeated requests with visit-local IDs.
+- Preserve adjacent text boundaries in full scroll snapshots. Restore them
+  on a matching detached parse before resolving geometry paths or measuring
+  counter labels. Reject incomplete and conflicting evidence.
+- Record and verify browser environment across hero-film visits. Optional
+  `--timezone` and `--locale` settings reproduce the earlier capture profile.
+- Keep PNG recordings contiguous after a rejected frame. Count subsequent
+  deliveries during teardown and charge each admitted payload only once,
+  including when its acknowledgement is pending.
+- Record repeated native wheel sample indices when the browser clock returns
+  the same timestamp and all measured properties agree. Conflicting samples
+  and backwards clocks keep the trace unmeasurable.
+- Flag late, mismatched and malformed capture windows in frame diagnosis.
+  Keep the 100 ms and 190 ms samples separate even when both visits run late.
+- Stop reporting live WebGL contexts for 2D canvas and video samples.
+  Retain their frame verdicts and skip redundant context probes.
+- Measure horizontal wheel input and inner `scrollLeft` in repeat audits.
+  Verify both input axes and keep a stationary carousel unresolved even if
+  its active counter changes.
+- Detect repeatable constant-speed wheel motion separately from damping.
+  Reject partial traces, mismatched scroll owners and inconsistent durations.
+- Reduce capture overhead for fixed-time viewport probes with faster lossless
+  PNG encoding. Keep the previous encoder selectable for existing baselines.
+- Keep grayscale SSIM in double precision for near-identical slices. Reject
+  out-of-range scores in both the comparison and its reference calibration.
+  Keep the exact SSIM threshold and the independent RGB difference count.
+- Add `repair-cycle` to compare up to three measured proposals against a frozen
+  plan. Keep earlier measurements immutable during later trials, reject shared
+  coverage gaps and retain the baseline when timing evidence is insufficient.
+- Withhold hero onset comparisons when sampling starts too late. Add a
+  serial browser soak with per-round coverage and failure histories.
+- Check CSS animation bindings, stagger order and active rule groups at the
+  failing viewport. Preserve transform axes, units and cascaded offsets.
+- Keep state timing and gaps visible alongside sequence and trajectory
+  comparisons. Compare repeat WebGL visits by clock and direction.
+- Reject stale or contradictory passing receipts and failed reference
+  calibrations. Preserve separate composite and DOM measurements.
+- Add nine local Tessl scenarios across capture, diagnosis, motion extraction
+  and section reconstruction. Stage one suite or the full set, lint the
+  package and check packed files and relative links. Test the browser tasks
+  and explicit checkout selection for skills-only installs.
+- Compare WebGL callback order on native and controlled clocks. Preserve
+  separate visit and direction results, including ambiguous or missing draws.
+- Clarify which requests need a working clone, a capture or a diagnosis.
+  Include common diff commands in the visual debugging entrypoint and
+  replace remote installer snippets in session setup with local steps.
+  Store skill metadata as strings. Pattern lists use JSON strings.
+  Release preparation keeps the three skill versions in sync.
+- Replay trusted wheel input and reversal on a controlled JavaScript
+  clock. Compare drawings before and after scroll updates using repeated
+  visits, paired PNGs and independent pixel and matrix coverage. Flag
+  different draw positions on comparable moving ticks across visits.
+  Keep native frame delivery as a separate measurement.
+- Inspect the first 600 ms of wheel motion in both directions. Separate
+  the input, listener and first moving compositor sample. Report bounded
+  four-visit skew, validate dual clocks and viewport size, and optionally
+  schedule trusted wheel input after an animation frame callback.
+- Follow a WebGL draw group during trusted wheel input and reversal. Compare
+  time, travel, model-view rotation and delivered pixels on separate clocks.
+  Keep the first reference, repeat reference and previous build visible.
+- Show signed startup differences with delivery bounds, time from readiness
+  and the range of observed starts across reference visits.
+- Align native frames to a declared CSS start event and report raw onset
+  differences, delivery delay and three-way coverage alongside the original
+  clocks. Reject ambiguous events and undeclared pseudo-elements.
+- Trace WebGL draw calls, projection and model-view matrices across scroll
+  visits. Compare rotation, draw counts and repeated reference observations.
+  Include a previous build in a GPU region audit with `--baseline`.
+- Preserve native Chromium PNG frames, timestamps and receipts. Scrub raw
+  navigation and readiness clocks in a local report. Track missing samples,
+  narrow timing bounds and exact RGB independently. An optional splash
+  recorder fallback leaves the original verdict intact.
+- Rebuild supported single-pass WebGL surfaces with local textures, captured
+  shader programs and measured uniform tracks. Check draw submissions
+  independently of canvas presence and composited screen similarity.
+
+- Report screen, interaction, timing and coverage independently with
+  `completion --criteria`. Keep exact RGB comparisons separate from slice
+  tolerances and show how much of each plan could be measured.
+- Trace pointer-transparent hover subjects to a reachable control and record
+  hidden disclosure targets. Native disclosure actions require explicit opt-in.
+- Compare navigation, readiness, CSS starts and trusted wheel progress with
+  timestamp ranges. Locate scroll pivots, clipping and opacity changes on
+  both legs of a scroll. Inspect GPU surfaces on two independent reference
+  visits and one implementation visit. These diagnostics preserve unresolved
+  samples and leave the completion rules unchanged.
+- Prepare one release step from a fetched upstream ref with
+  `scripts/ci/prepare-release.py`. Keep repeated runs at the prepared version,
+  update both lockfiles and reject partially missing version declarations
+  in the release push guard.
+- Add a reproducible animation comparison guide and a chart checked against
+  21 recorded samples. Check local links in all four README languages.
+- Track X, Y or simultaneous XY displacement in a local recording. Scrub both
+  axes at the same presentation time, compare a browser trace and estimate
+  CSS curves or bounded underdamped spring parameters with residuals.
+- Inspect exposed ScrollTrigger timelines, nested tweens and pin geometry
+  on forward and return visits. Distinguish differences from missing getters.
+- Wait for a previous smooth scroll to stop before choosing a hover target.
+  Preserve unstable baselines and unresolved input as measurement gaps.
+  Replay nested panel scrolling on the paired target while preserving clipped
+  ancestor offsets. Check actual positions for every slice including the hero.
+- Recover chained GSAP tweens and adjacent constant configs. Link literal
+  Webflow IX2 events to action lists and keyframes without executing bundles.
+- Preserve fractional lifecycle timestamps and record sample order separately
+  when an insertion and a periodic geometry check share a clock tick.
+- Check signed hero tilt on simple rotating ancestors and measure the return
+  from a held rotation even when the first and last poses match. Compare the complete
+  computed font stack and distinguish fallback changes from rendered glyphs.
+- Keep Chromium's native document load during return probes. Report blocked
+  navigation, missing resource evidence and failed local scripts or styles
+  as unresolved comparisons. Check form ownership on untyped hover toggles.
+- Compare paired frames, timing distances, actions and errors before retaining
+  a repair. Detect missing startup layers and inconsistent wheel damping.
+- Record input gaps, nested scroll owners, public animation parameters, media
+  state and separate hover, wheel burst, reverse and return observations.
+- Preserve late return targets and compare delivered actions with observed
+  effects. Run the timing-sensitive Chromium fixtures serially in CI.
+- Record navigation timing and large startup layers at the first scroll
+  command of each position sweep chunk. Keep visit frequency hints
+  separate from observed re-entry behavior.
+- Record fixed panels and control geometry in open shadow roots, even
+  under zero-size hosts. Bound traversal and record incomplete coverage.
+- Preserve pre-input observations for isolated wheel events. Report
+  compositor crossings that straddle dispatch as censored intervals
+  alongside the unmodified replay measurements.
+- Flag a hero that jumps between matching endpoints when both reference
+  visits show gradual movement. Record font readiness at sampled layout
+  changes without suppressing findings.
+- Verify loader ancestor classes, exit visibility, post-entry interaction
+  and route changes during CSS-preserving captures.
+- Keep DOM provenance unknown when substantial HTML appears only in build
+  output. Identify captured entry markup separately from runtime injection.
+- Preserve document-adopted stylesheets in cascade order and report
+  unavailable or oversized CSSOM captures in stylesheet coverage. Surface
+  open shadow hosts whose contents need separate reconstruction.
+- Record signed wheel travel and bracket the time to 50% and 90% of each
+  settled, one-way leg. Keep gaps and stationary windows unresolved and
+  evaluate subject movement separately.
+- Detect missing, reversed or reduced hero motion by property. Compare
+  halfway times for settled one-way reveals against both references. Optional
+  `hero-entry.mjs --observe` records font and media readiness, canvas identity
+  and WebGL draw and scalar uniform submissions with onset intervals.
+  Add timestamp-selected PNG films, checked AE/SSIM triplets for DCL and
+  FCP, and activity comparisons between adjacent supported targets. Keep
+  unsupported frames unscored and hero diagnostics separate from acceptance.
+  Wait for late loads within capture limits and distinguish completed
+  main-frame history updates from unfinished navigations.
+- Add motion `repeat-audit` for three visits per side, separate input traces,
+  stable screenshots, time and phase comparisons, and controlled WAAPI or
+  GSAP poses. Optional timestamped PNG streams retain recording overhead and
+  missing support. All pair scores and bounded alignment remain diagnostic.
+  Report a single fitted input delay and the remaining trajectory error on
+  common time support alongside the original measurements.
+  Support inner scroll containers with an explicit `scrollTop` target and
+  flag wheel observations whose scroll position never changes.
+- Document first-visit state and HTML parsing checks for hydrated text wrappers,
+  including cumulative row height drift.
+  Separate skipped hero branches, per-element timing and late screenshots
+  from evidence of a matching entrance.
+  Add a screenshot-free `hero-entry.mjs` trace across three fresh visits to
+  detect stationary candidates, absent targets and duplicate matches.
+  Track SVG path changes separately from movement of the outer viewport.
+  Record observed image readiness and warn about motion near the end of a trace.
+  Capture CSS animation events delivered before DOMContentLoaded.
+  Retain early geometry and CSS transitions in hero trace schema 2. Compare
+  first-change intervals relative to DOMContentLoaded and first contentful
+  paint, withhold timing estimates across gaps and keep raw observations.
+  Add optional `--handoff` observations for loader removal and class-triggered
+  reveals, with separate frame callback counts and elapsed time.
+  Separate software-renderer posters, fixed 3D poses and live camera traces.
+  Keep requested, clamped and observed scroll offsets for both visits.
+  Reject failed or unreadable offset probes without reporting a false zero.
+- Preserve body stylesheets in the ordered CSS inventory, including placement
+  and media state for late component styles.
+
+- Check declared discrete responses to virtual wheel input against a second
+  reference run. A passing pixel comparison cannot hide a stuck gallery.
+- Distinguish anonymous GPU layers by their named direct parents. A failed
+  context request no longer counts as a live renderer.
+
+- Keep reference-side CSS starts, inline changes and load-time layout shifts
+  visible during recon. QA and completion report declared motion targets,
+  saved input audits and missing evidence separately from the canonical tier.
+- Test missing, delayed and altered transitions against rendered controls.
+  Ignore identity-only transform serialization changes when finding onset.
+  Keep original transforms and whole-frame pixel comparisons.
+- Resolve the pinned motion recorder runtime from installed plugins and
+  relocated packages. Support explicit installation and offline checks.
+- Preserve storage-limit receipts when the decoder exits during shutdown.
+  Keep signal errors visible for a running decoder.
+
+- Report scroll and opacity at a shared checkpoint for each wheel direction.
+  An optional `--wheel-boundary-px` brackets the onset of an opacity change
+  against a known scroll threshold while preserving the raw comparison.
+  If setup stops before replay, the report keeps the original failure reason.
+
+- Check the browser's animation time readback for external seeks and
+  require visible pixel changes for text or background-only motion.
+  Record wheel dispatch and delivery timing separately. Unstable reference
+  trajectories leave the comparison unresolved. The fixed input clock
+  now uses a separate setup dwell so extending a recording preserves
+  its starting phase.
+
+- Added an opt-in input audit for scroll reveals. Record fixed input-time
+  frames, callback order and independent native wheel traces. Inspect
+  repeated reference variation, active frames and RGB differences separately.
+  A guarded local delay trial rolls back changes that fail replay or a
+  second input sequence. These diagnostics cannot grant completion.
+
+- Added an opt-in motion timing audit for scroll reveals. Compare onset,
+  reversal and re-entry across two reference visits and a candidate. Inspect
+  live screenshots, settled pixels and separately aligned poses with raw
+  capture windows and per-target RGB differences. These diagnostics never
+  authorize completion.
+
+- Compare native CSS hover timing on entry and exit even when the final
+  styles match. Separate timing coverage from endpoint checks and unmeasured
+  intermediate frames. Document first-visit and interrupted transition checks.
+
+- Added paired native hover probes for covered controls, card links,
+  navigation indicators and naturally advancing backgrounds. Opt-in routes
+  record the input, CSS endpoints, reset and activation evidence on both pages.
+- Documented separate native input, scroll position and settled pixel checks
+  for exact motion comparisons, including repeated references and a negative
+  control for small rendering differences.
+- Separated per-width screenshot identity and SSIM from motion family and
+  target coverage in Fast QA and refreshed completion reports.
+- Added opt-in observation of ordered, naturally advancing states around
+  screenshots and scroll samples, including position checks after reflow.
+- Measured passive media through its hit-tested interactive control on both
+  pages. Checked recorder subcommand capabilities and frame delivery receipts
+  to reject held frames even when the encoded stream advertises the target FPS.
+- Preserved full-precision slice SSIM and added exact RGB comparison before
+  masks and resizing, including reference self-comparisons. Report unmatched
+  capture sizes and distinguish small color changes from identical pixels.
+- Recorded precise inline percentages from CSS Typed OM alongside scroll
+  snapshots. Paired reveal candidates across semantic wrappers and verified
+  hover targets, scroll positions, pointer actions, endpoints and resets.
+- Added recorder FPS capability and encoded timestamp diagnostics to explain
+  unsupported or irregular source cadence without relaxing video checks.
+- Kept carousels and slideshows visible during scroll comparisons unless
+  explicitly marked dynamic. Class-name guesses could hide a whole section
+  on just one side of a comparison.
+
+- Added standalone `inspect`, `motion` and `compare` commands and a `clone`
+  handoff for the existing implementation skill. URL-only comparisons keep
+  completion incomplete. Desktop QA uses 1440 px by default.
+- Added repeated reference measurements, an offline trajectory explorer,
+  simple DESIGN.md timing exports, and local motion and interaction controls.
+  Stationary comparisons observe an extra second and retain frame coverage
+  without a replay score. Stalled frame reads return an inconclusive result.
+- Removed the optional MCP server and WebMCP discovery. Skills use the CLI
+  directly for inspection, motion measurement, comparison and completion.
+- When both looping videos report the same nearby encoded frame after a
+  seek timeout, retry that timestamp and require new seek and decode events
+  on both sides. Preserve the first receipts and the original pixel gates.
+- Suppressed headline motion SSIM when frame coverage is incomplete. Added
+  per-case coverage and optional cost reporting in comparative benchmarks.
+- Pinned Playwright Core 1.66.0 and local agent-browser 0.45.0 for checkout runs.
+- Fixed click discovery, candidate loading and navigation recovery by issuing
+  separate `open` and `wait` commands on the same browser session.
+  Compare navigation against the URL after initial redirects and exclude DOM
+  changes from failed clicks when sampling same-page interactions.
+
+- Scoped completion preserves excluded stale motion outcomes in
+  `revalidationNeeded` instead of silently losing their historical limitations.
+  Source-observed runtime state cases can replay real inputs and compare header,
+  style, and media behavior with hashed reference evidence and implementation
+  fingerprints. These checks supplement, rather than replace, visual QA.
+- Hover verification can fall back to a separate target-local raster and style
+  proof for an instantaneous text underline after video cannot resolve the
+  reference change. It requires painted, stable, reversible states and rejects
+  continuous motion, ambiguous evidence, and mismatched implementation pixels.
+
+- Final CLI completion now uses the shared acceptance check, including source
+  fingerprints and declared scope. Non-finite or out-of-range calibration
+  metrics cannot waive failed comparisons. Stale optional motion receipts no
+  longer contribute to current coverage or add new acceptance obligations.
+- Intro readiness reserves observation time after its minimum settle delay,
+  and transient loader selectors no longer classify ordinary static content
+  as a permanent overlay. Anonymous lifecycle overlays receive structural paths
+  and bounded identity metadata. Missing or mismatched identity on positioned
+  candidates remains explicitly unmeasurable; selectors alone do not prove
+  that a loader survived navigation.
+- CLI Python launches exclude the workspace from implicit import paths,
+  preventing a workspace package from shadowing the selected extraction engine.
+
+- Reveal traversal can bind separate hashed boolean lifecycle observers for
+  checkpoints while retaining exact initial geometry and raw numeric state.
+  Missing or constant phases fail closed; pixel and motion obligations remain.
+
+- A fresh Unbelievably Crap clone exposed truncated reveal inventories and
+  transient canvas classes being used as permanent identities. Reveal matching
+  now expands saturated inventories within a bounded budget and fails closed
+  if collection remains incomplete. Canvas probes retain verified structural
+  selectors, GPU matching rejects ambiguous overlapping renderers, and recon
+  preserves large unaddressable surfaces as unresolved verification obligations.
+  Declared click/hover targets can supply a bounded, hashed `setupScript` to
+  reach gated states with real input on reference, clone, and calibration.
+  Preparation receipts and failures are retained before affected-region checks.
+  Distinct declared click states sharing a selector retain their individual
+  obligations. Timing analysis retains sustained later motion after a settled
+  gap instead of treating every later frame as an isolated change; diagnostics
+  disclose admitted clusters without inferring that they belong to a transition.
+  Observed virtual-scroll declarations now bind real forward/reverse inputs,
+  checkpoints, dependencies, and fixed recording windows to native ref/impl/refcal
+  video and per-frame pixel evidence. They do not waive static section coverage.
+  Exact geometry can disambiguate repeated text only with complete inventories
+  and aligned measured-state receipts; callers without those receipts retain
+  conservative matching. Compositing guidance preserves global canvas hosts
+  and ancestor stacking contexts so overlays cannot become trapped behind loaders.
+  Splash recording parks the native pointer on a blank document before recording
+  and navigation on all three sides; per-attempt preparation receipts fail closed
+  when input setup fails rather than silently comparing different pointer states.
+  Explicit caller-authored reveal state observers now capture virtual state and
+  candidate geometry in the same evaluation, retain hashed provenance receipts,
+  and reject incomplete, unstable, hidden, or mismatched measurements. Identity
+  matching alone never promotes zero measured reveal transitions to a pass.
+  Control timing crops now use each measured target's actual intersection with
+  its captured ROI, including viewport-clamped edges and reference calibration,
+  instead of stripping symmetric padding that could omit control pixels.
+  Selector working clips now use lossless FFV1 so a second encoding cannot
+  introduce false control-motion clusters. This preserves decoded source pixels;
+  it does not undo loss in the original browser recording. A bounded diagnostic
+  CDP recorder retains original PNG payloads and actual frame timestamps with
+  explicit target binding, resource limits, and failure receipts. These captures
+  do not substitute for canonical motion acceptance.
+  Opt-in reveal traversals reuse hashed real-input plans and retain bounded
+  state/geometry samples, input receipts, and release-versus-exposure evidence.
+  Missing observations remain unresolved rather than being counted as passes.
+  Encoded FPS receipts no longer claim to establish native browser delivery
+  cadence: encoded-rate compatibility and unknown native cadence are recorded
+  separately without changing the existing encoded-rate guard.
+
+- A fresh Daybreak clone exposed a missing background sibling that changed
+  both settled colors and a light-blended intro. CSS-preservation guidance now
+  checks the compositing stack and source-backed initial HTML/paint lifecycle.
+  Hover verification records an uncapped pool and per-viewport runtime inventory
+  before declaring a genuinely empty scoped surface not applicable. Missing,
+  capped, opaque, or failed discovery remains incomplete; zero measurements
+  alone never establish a measured-hover pass.
+
+- A fresh Vucko scaffold exposed settled `is-ready`/`is-inview` classes surviving
+  extraction. CSS-preservation guidance now audits captured state classes and
+  reconnects proven dynamic states to media, viewport, or input events instead
+  of shipping an always-ready snapshot or stripping classes by name alone.
+  Media guidance also checks source-backed preview/modal time handoff and
+  pause/resume behavior instead of restarting an already playing showreel.
+  Transform cleanup distinguishes animation state from masonry placement and
+  checks item geometry instead of relying on matching document height alone.
+  Import health checks recognize same-line minified named export lists while
+  rejecting missing bindings and export-like text inside bundled payloads.
+  Reveal matching includes article nodes and uses node kind and article heading
+  to distinguish repeated labels while retaining unresolved ambiguous pairs.
+  Video comparison now rejects mismatched or unreadable recording dimensions
+  before ROI extraction, retaining geometry receipts rather than mislabeling a
+  differently sized calibration recording as reference noise.
+
+- GPU repair guidance now distinguishes sampling conditions, idle physics, and
+  input-driven motion before rerunning full QA. Motion storage estimates remain
+  advisory; bounded diagnostics do not replace required acceptance evidence.
+  GPU comparisons retain sample context and motion summaries; hidden or unknown
+  sampling visibility stays unmeasurable, and repair plans diagnose incomplete
+  GPU measurements as well as failed comparisons.
+
+- A fresh Pixelismo run exposed a recon delay being treated as loader readiness.
+  QA now observes current readiness and retains bounded observation receipts;
+  unresolved loading cannot certify a settled visual comparison. Slow references
+  can use an explicit observation budget without changing fidelity thresholds.
+
+- Restore desktop-default acceptance across clone, capture, and visual-debug
+  guidance and QA/completion consumers. Responsive or custom viewport coverage
+  is required only by the declared task scope; source responsive CSS remains
+  preserved. Scoped repair subsets cannot certify missing required coverage.
+
+- A fresh Allan Leone clone exposes desktop geometry baked into mobile JSX.
+  With complete captured CSS, the scaffold restores proven implicit block
+  and positioned widths, authored fixed-control geometry, and responsive
+  display rules (including width-range media queries), while preserving
+  intentional inline values and uncertain layout cases.
+- Fresh-run preparation extends complete-CSS auto-width restoration to proven
+  block flex containers and row flex items with auto basis. Unrelated simple
+  ancestor selectors no longer veto this proof; explicit widths, unsupported
+  selectors, column layouts, and non-auto flex bases remain guarded.
+- Unresolved reveal checks retain attempt-local candidate and sample evidence
+  without relaxing matching or verdicts. Final QA guidance freezes checker and
+  implementation bytes and separates receipts after edits.
+- Live clone iteration adds validated lexical Locomotive Scroll discovery and
+  a bounded, explicitly labeled same-origin CSSOM fallback for stylesheet HTTP
+  failures. Slice browser sessions use short unique suffixes for macOS socket
+  limits. Public completion checks reject missing or inconsistent measurement
+  rows instead of accepting summary-only results.
+- Bundled hooks no longer poll the browser after every command; optional CLI
+  tracking and completion guards remain. Regression fixtures are added;
+  execution is deferred.
+- WAAPI inventory retains timeline bindings, typed times/ranges, and computed
+  progress. Focused `slice` diagnostics reuse canonical capture and metrics in
+  separate immutable attempts without replacing acceptance reports. Looping-video
+  seek receipts distinguish resumed playback from seek/frame timeouts and clean
+  up pending callbacks. Interaction guidance records reset postconditions and
+  dependent TOC visuals. Regression fixtures are added; execution is deferred.
+- Fast QA reads CSS hover selectors from recon's `target` field as well as the
+  legacy `example` field. Fresh transition captures now reach the runtime hover
+  check instead of silently producing an empty candidate list.
 - `hover-and-out` retains both entry and exit in its action-aligned comparison
   window. A recording that ends before the exit window is `UNMEASURABLE`;
   the prior five-second trim discarded the exit from a ten-second action.

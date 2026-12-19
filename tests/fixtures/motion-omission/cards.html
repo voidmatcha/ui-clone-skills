@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body{margin:0;height:900px;background:repeating-linear-gradient(25deg,#132135 0 7px,#203249 7px 14px)}
+#cards{position:absolute;top:160px;left:90px;width:150px;height:64px;display:flex;gap:3px;opacity:.35;transform:translateX(0)}
+.card{width:48px;height:64px;background:repeating-linear-gradient(35deg,#eeb450 0 6px,#9e381c 6px 12px);border:1px solid white;box-sizing:border-box}
+#backdrop{position:fixed;top:8px;left:8px;width:32px;height:24px;background:repeating-linear-gradient(45deg,#fff 0 3px,#07c 3px 6px)}
+.card:nth-child(2){background:repeating-linear-gradient(65deg,#36bbac 0 7px,#174875 7px 14px)}
+.card:nth-child(3){background:repeating-linear-gradient(15deg,#aa6fd6 0 5px,#3e297c 5px 10px)}
+</style>
+<div id="backdrop"></div>
+<div id="cards" aria-label="Three cards"><div class="card"></div><div class="card"></div><div class="card"></div></div>
+<script>
+(() => {
+ const variant='__VARIANT__';
+ const root=document.querySelector('#cards');
+ if(variant==='delay-150-implicit')root.style.transform='none';
+ const cards=[...root.children];
+ const alternate='repeating-linear-gradient(35deg,#f7e8c0 0 6px,#2040bd 6px 12px)';
+ if(variant==='wrong-initial-asset')cards[0].style.backgroundImage=alternate;
+ let started=false;
+ addEventListener('scroll',()=>{
+  if(scrollY<100||started)return;
+  started=true;
+  const start=performance.now();
+  function update(now){
+   const elapsed=now-start;
+   const delay=variant.startsWith('delay-150')?150:variant==='reference-drift'?64:0;
+   let p=Math.max(0,Math.min(1,(elapsed-delay)/400));
+   if(variant==='deleted')p=0;
+   else if(variant==='cut')p=elapsed<200?0:1;
+   else if(variant!=='wrong-easing')p=1-(1-p)**2;
+   const x=(variant==='reversed'?-64:64)*p;
+   root.style.transform='translateX('+x+'px)';
+   root.style.opacity=String(.35+.65*p);
+   if(variant==='outside-subject')document.querySelector('#backdrop').style.background=elapsed>=96&&elapsed<400?'repeating-linear-gradient(45deg,#ffe 0 3px,#c30 3px 6px)':'';
+   if(variant==='wrong-initial-asset'&&elapsed>=160)cards[0].style.backgroundImage='';
+   if(variant==='missing-middle')cards[1].style.visibility=elapsed>=96&&elapsed<400?'hidden':'';
+   if(elapsed<640)requestAnimationFrame(update);
+  }
+  requestAnimationFrame(update);
+ });
+})();
+</script>

@@ -8,6 +8,7 @@ writes a component-scoped evidence bundle under `<ref-root>/<component>/`:
   motion-summary.json                 page-level GPU/motion evidence (1440px)
   tokens-<width>.json                 per-width design tokens
   sweep/<width>/slice-NNN.png         per-width viewport-height screenshots
+  sweep/<width>/intersections.json    bounded observer deliveries during each visit
   specs/<nn>-<slug>.json              per-section compact specs (1440px only)
   recon.json                          manifest tying it all together
 
@@ -29,7 +30,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from ui_clone import build_stamp
-from ui_clone.fast import capture_block, navigation_recovery, scroll_driver
+from ui_clone.fast import capture_block, motion_inventory, navigation_recovery, scroll_driver
+from ui_clone.fast.load_lifecycle import summarize_post_exit, summarize_timeline
 
 PROBES_DIR = Path(__file__).resolve().parents[2] / "skills" / "ui-reverse-engineering" / "scripts" / "probes"
 BUILD_BUNDLE_JS = PROBES_DIR / "build-bundle.js"
@@ -48,7 +50,54 @@ LOAD_SUMMARY_MAX_OVERLAYS = 24
 LOAD_SUMMARY_MAX_STRING = 512
 SECTION_SPEC_RETRY_MAX_ELEMENTS = 3000
 DYNAMIC_SECTION_MIN_GROWTH = 20
-DYNAMIC_SECTION_MAX_CAPTURES_PER_WIDTH = 6
+DYNAMIC_SECTION_MAX_CAPTURES_PER_WIDTH = 18
+DYNAMIC_SECTION_MAX_ELEMENTS_PER_WIDTH = 6 * SECTION_SPEC_RETRY_MAX_ELEMENTS
+
+
+@dataclass
+class _DynamicSectionBudget:
+    """Share the previous six full trees across small or nested growth events."""
+
+    attempts: int = 0
+    charged: int = 0
+    skipped: int = 0
+    first_skipped: dict[str, Any] | None = None
+
+    def reserve(self, offset: int, selector: str, index: int) -> int:
+        remaining = DYNAMIC_SECTION_MAX_ELEMENTS_PER_WIDTH - self.charged
+        if remaining <= 0 or self.attempts >= DYNAMIC_SECTION_MAX_CAPTURES_PER_WIDTH:
+            self.skipped += 1
+            if self.first_skipped is None:
+                self.first_skipped = {
+                    "offset": offset, "selector": selector, "index": index,
+                    "reason": "element-limit" if remaining <= 0 else "attempt-limit",
+                }
+            return 0
+        # A probe exception or invalid receipt must still consume its reservation.
+        limit = min(remaining, SECTION_SPEC_RETRY_MAX_ELEMENTS)
+        self.attempts += 1
+        self.charged += limit
+        return limit
+
+    def account(self, spec: Any, limit: int) -> bool:
+        if (not isinstance(spec, dict) or not isinstance(spec.get("tree"), dict)
+                or not spec["tree"] or spec.get("error")
+                or spec.get("truncated") is not False):
+            return False
+        if "elementCount" in spec:
+            count = spec["elementCount"]
+            if type(count) is not int or not 0 < count <= limit:
+                return False
+            self.charged -= limit - count
+        return True
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "attemptLimit": DYNAMIC_SECTION_MAX_CAPTURES_PER_WIDTH,
+            "elementLimit": DYNAMIC_SECTION_MAX_ELEMENTS_PER_WIDTH,
+            "attempts": self.attempts, "chargedElements": self.charged,
+            "skipped": self.skipped, "firstSkipped": self.first_skipped,
+        }
 
 
 def probe_section_footprints(browser: Any, selectors: list[str]) -> list[dict[str, Any]]:
@@ -122,6 +171,16 @@ def summarize_load_lifecycle(evidence: dict[str, Any], raw_path: Path) -> dict[s
         row = project(overlay, ("selector", "firstSeenMs", "lastSeenMs", "exitMs",
                                 "markupTruncated", "markupSampleMs", "markupSamples",
                                 "markupDirty"))
+        if "postExit" in overlay:
+            row["postExit"] = summarize_post_exit(overlay["postExit"], overlay.get("exitMs"))
+        if isinstance(overlay.get("identity"), dict):
+            identity = {key: overlay["identity"][key] for key in
+                        ("schemaVersion", "tag", "id", "classes", "attributes", "childTags", "truncated")
+                        if key in overlay["identity"]}
+            # An oversized signature remains explicitly unavailable, never partially matched.
+            row["identity"] = identity if len(json.dumps(identity)) <= 8192 else {
+                "schemaVersion": 1, "truncated": True,
+            }
         row["rawOverlayIndex"] = index
         markup = overlay.get("markup")
         row["markupLength"] = len(markup) if isinstance(markup, str) else None
@@ -141,6 +200,7 @@ def summarize_load_lifecycle(evidence: dict[str, Any], raw_path: Path) -> dict[s
                 row.setdefault("invalidFields", []).append(key)
         compact.append(row)
     summary["overlays"] = compact
+    summary["lifecycleTimeline"] = summarize_timeline(evidence.get("lifecycleTimeline"))
     return summary
 
 
@@ -462,19 +522,19 @@ def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str
         s for s in surfaces
         if isinstance(s, dict)
         and s.get("surface") in GPU_SURFACE_TYPES
-        and isinstance(s.get("selector"), str)
         and _rect_area(s.get("rect")) >= GPU_MIN_COVERAGE_PCT / 100.0 * 1440 * DEFAULT_VIEWPORT_HEIGHT
     ]
     if not picked:
         return []
     scroll_to_offset(browser, 0)
     identities = [
-        {"id": s.get("id") or f"surface-{index}", "selector": s["selector"]}
+        {"id": s.get("id") or f"surface-{index}", "selector": s.get("selector")}
         for index, s in enumerate(picked)
     ]
     selectors = json.dumps(identities)
     script = (
         "(() => { const sels = " + selectors + "; return sels.map(({id, selector: sel}) => {"
+        " if (typeof sel !== 'string' || !sel.trim()) return { id, selector: sel, found: false };"
         " let el = null; try { const matches = document.querySelectorAll(sel);"
         " if (matches.length === 1) el = matches[0]; } catch (_) {}"
         " if (!el) return { id, selector: sel, found: false };"
@@ -499,15 +559,19 @@ def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str
         bbox = m.get("bbox") if m.get("found") else {
             "x": rect.get("x", 0), "y": rect.get("y", 0), "width": rect.get("w", 0), "height": rect.get("h", 0)
         }
-        out.append({
+        row = {
             "id": identity["id"],
-            "selector": s["selector"],
+            "selector": s.get("selector"),
             "contextType": s.get("surface"),
             "driver": s.get("driver"),
             "bbox": bbox,
             "fixed": bool(m.get("fixed")),
             "range": m.get("range"),
-        })
+        }
+        if "semanticAliases" in s:
+            row["semanticAliases"] = [alias for alias in s["semanticAliases"] if isinstance(alias, str)]\
+                if isinstance(s["semanticAliases"], list) else []
+        out.append(row)
     return out
 
 
@@ -549,6 +613,46 @@ def detect_reference_variants(browser: AgentBrowser, out_dir: Path, settle_ms: i
         "palettes": [palette_to_json(palettes[i]) for i in representatives],
         "shots": [str(shots[i]) for i in representatives],
     }
+
+
+def _save_intersections(
+    browser: AgentBrowser, directory: Path, width: int, truncated: bool,
+) -> dict[str, Any]:
+    """The initial motion inventory precedes scrolling. Preserve later callbacks separately."""
+    try:
+        data = browser.eval_json("""(() => {
+          const trace = window.__uiCloneMotionTrace;
+          if (!trace?.intersectionTrace) return null;
+          return {width: innerWidth, height: innerHeight, atMs: performance.now(),
+            intersectionTrace: trace.intersectionTrace,
+            intersectionObservers: trace.intersectionObservers};
+        })()""")
+        if not isinstance(data, dict) or data.get("width") != width:
+            return {"status": "unavailable"}
+        rows = data["intersectionObservers"]
+        trace = data["intersectionTrace"]
+        dropped = trace["dropped"]
+        if (
+            not isinstance(rows, list) or len(rows) > 32
+            or not isinstance(dropped, dict) or not dropped
+            or any(type(n) is not int or n < 0 for n in dropped.values())
+            or type(trace["deliveryCount"]) is not int
+            or not 0 <= trace["deliveryCount"] <= 128
+            or any(not isinstance(row["deliveries"], list) for row in rows)
+            or sum(len(row["deliveries"]) for row in rows) != trace["deliveryCount"]
+        ):
+            return {"status": "unavailable"}
+        status = "partial" if truncated or any(dropped.values()) else "recorded"
+        result = {**data, "status": status, "sweepTruncated": truncated,
+                  "diagnosticOnly": True, "acceptanceEligible": False}
+        encoded = json.dumps(result, allow_nan=False).encode()
+        if len(encoded) > 8_000_000:
+            return {"status": "unavailable", "reason": "size limit"}
+        path = directory / "intersections.json"
+        path.write_bytes(encoded)
+        return {"status": status, "path": str(path), "deliveries": trace["deliveryCount"]}
+    except Exception:  # noqa: BLE001 - optional observer evidence must not discard the sweep
+        return {"status": "unavailable"}
 
 
 def page_scroll_height(browser: AgentBrowser) -> int:
@@ -733,6 +837,7 @@ def _run_recon_with_browser(
     timeout_ms: int,
     browser: Any,
     load_pause_ms: int | None = None,
+    decode: bool = False,
 ) -> dict[str, Any]:
     validate_url(url)
     validate_component(component)
@@ -889,6 +994,7 @@ def _run_recon_with_browser(
     except Exception as exc:  # noqa: BLE001
         steps.append(StepResult("surface-map", False, str(exc)))
 
+    motion: Any = None
     try:
         motion = browser.eval_json("(() => motionProbe())()")
         if isinstance(motion, dict):
@@ -915,10 +1021,11 @@ def _run_recon_with_browser(
         steps.append(StepResult("motion-probe", False, str(exc)))
 
     # Step: per-width tokens + sweep screenshots.
+    sweep_starts: dict[str, Any] = {f"sweep-{width}": None for width in widths}
     tokens_by_width: dict[int, Any] = {}
     dynamic_states: list[dict[str, Any]] = []
     dynamic_errors: list[dict[str, Any]] = []
-    dynamic_scan_limited = False
+    dynamic_budgets: dict[str, _DynamicSectionBudget] = {}
     guard.phase = "width"
     for width in widths:
         step_name = f"tokens-sweep-{width}"
@@ -942,7 +1049,7 @@ def _run_recon_with_browser(
             page_sections = (tokens.get("page") or {}).get("sections") if isinstance(tokens, dict) else None
             if guard.check_sections(
                 len(page_sections) if isinstance(page_sections, list) else 0,
-                doc_height, DEFAULT_VIEWPORT_HEIGHT,
+                doc_height, DEFAULT_VIEWPORT_HEIGHT, decode=decode,
             ):
                 tokens_by_width.pop(width, None)
                 break
@@ -951,7 +1058,7 @@ def _run_recon_with_browser(
             offsets: list[int] = []
             sweep_truncated = False
             observed_counts: dict[int, int] = {}
-            dynamic_capture_count = 0
+            budget = dynamic_budgets.setdefault(str(width), _DynamicSectionBudget())
             selectors = [str(section["selector"]) for section in
                          ((tokens.get("page") or {}).get("sections") or [])
                          if isinstance(section, dict) and isinstance(section.get("selector"), str)]
@@ -980,14 +1087,14 @@ def _run_recon_with_browser(
                         observed_counts[section_index] = max(previous or 0, count)
                         if previous is None or count - previous < DYNAMIC_SECTION_MIN_GROWTH:
                             continue
-                        if dynamic_capture_count >= DYNAMIC_SECTION_MAX_CAPTURES_PER_WIDTH:
-                            dynamic_scan_limited = True
-                            continue
                         selector = footprint["selector"]
+                        limit = budget.reserve(offset, selector, section_index)
+                        if not limit:
+                            continue
                         spec = browser.eval_json(
                             "(() => sectionSpec({"
                             f" selector: {json.dumps(selector)}, index: {section_index},"
-                            f" maxElements: {SECTION_SPEC_RETRY_MAX_ELEMENTS}"
+                            f" maxElements: {limit}"
                             " }))()"
                         )
                         dynamic_dir.mkdir(parents=True, exist_ok=True)
@@ -997,10 +1104,8 @@ def _run_recon_with_browser(
                             "width": width, "offset": offset, "selector": selector,
                             "previousElementCount": previous, "elementCount": count,
                             "specPath": str(path),
-                            "complete": isinstance(spec, dict) and bool(spec.get("tree"))
-                            and spec.get("truncated") is False and not spec.get("error"),
+                            "complete": budget.account(spec, limit),
                         })
-                        dynamic_capture_count += 1
                 except Exception as exc:  # noqa: BLE001 - retain the sweep and error
                     dynamic_errors.append({"width": width, "offset": offset, "error": str(exc)})
                 index += 1
@@ -1013,7 +1118,16 @@ def _run_recon_with_browser(
             manifest["artifacts"][f"sweep-{width}"] = {
                 "dir": str(width_sweep_dir), "offsets": offsets, "docHeight": doc_height,
                 "truncated": sweep_truncated,
+                "intersections": _save_intersections(browser, width_sweep_dir, width, sweep_truncated),
             }
+            try:
+                window_starts = browser.eval_json(
+                    "(() => window.__uiCloneMotionTrace?.starts ?? null)()"
+                )
+                if isinstance(window_starts, dict):
+                    sweep_starts[f"sweep-{width}"] = {**window_starts, "truncated": sweep_truncated}
+            except Exception:  # noqa: BLE001 - leave this diagnostic window unavailable
+                pass
             steps.append(StepResult(
                 step_name,
                 not sweep_truncated,
@@ -1026,15 +1140,22 @@ def _run_recon_with_browser(
     if guard.blocked:
         return finish_blocked()
 
+    inventory = motion_inventory.collect(url, motion, sweep_starts)
+    inventory_path = out_dir / "motion-inventory.json"
+    inventory_path.write_text(json.dumps(inventory, indent=2), encoding="utf-8")
+    manifest["artifacts"]["motionInventory"] = str(inventory_path)
+    skipped_growth = sum(b.skipped for b in dynamic_budgets.values())
     manifest["dynamicSectionStates"] = {
-        "status": "incomplete" if dynamic_errors or dynamic_scan_limited
+        "status": "incomplete" if dynamic_errors or skipped_growth
         or any(not state["complete"] for state in dynamic_states) else "complete",
         "captures": dynamic_states,
         "errors": dynamic_errors,
-        "scanLimited": dynamic_scan_limited,
+        "scanLimited": bool(skipped_growth),
+        "budgets": {key: b.summary() for key, b in dynamic_budgets.items()},
     }
     steps.append(StepResult("dynamic-section-states", manifest["dynamicSectionStates"]["status"] == "complete",
-                            detail={"captureCount": len(dynamic_states), "errorCount": len(dynamic_errors)}))
+                            detail={"captureCount": len(dynamic_states), "errorCount": len(dynamic_errors),
+                                    "skippedCount": skipped_growth}))
 
     # Step: per-section specs at the canonical width, or the first requested width.
     specs_written: list[dict[str, Any]] = []
@@ -1166,6 +1287,7 @@ def run_recon(
     timeout_ms: int,
     browser_factory: Any = AgentBrowser,
     load_pause_ms: int | None = None,
+    decode: bool = False,
 ) -> dict[str, Any]:
     """Run recon and close its owned session on every return/exception path."""
     ref_root = ref_root.expanduser().resolve()
@@ -1182,6 +1304,7 @@ def run_recon(
             timeout_ms=timeout_ms,
             browser=browser,
             load_pause_ms=load_pause_ms,
+            decode=decode,
         )
         return manifest
     finally:
@@ -1241,6 +1364,7 @@ def main(argv: list[str] | None = None) -> int:
             widths=widths,
             timeout_ms=args.timeout_ms,
             load_pause_ms=args.load_pause_ms,
+            decode=args.intent == "decode",
         )
     except ValueError as exc:
         print(f"recon: {exc}", file=sys.stderr)

@@ -232,6 +232,19 @@ def walk(node, styles_map, depth=0, max_depth=8):
     if not isinstance(node, dict):
         return None
     if is_non_rendered(node):
+        # Nonvisual elements still count for :first-child / :nth-child.
+        # Preserve only an empty inert slot backed by captured display:none;
+        # never carry executable source, attributes, or detached descendants.
+        display = node.get("display") or (node.get("styles") or {}).get("display")
+        if isinstance(display, str) and display.strip().lower() == "none":
+            return {
+                "tag": "template",
+                "display": "none",
+                "structuralSlot": {
+                    "sourceTag": str(node.get("tag", "")).strip().lower(),
+                    "display": "none",
+                },
+            }
         return None
     tag = node.get("tag", "")
     cls = (node.get("class") or "")[:80]
@@ -456,7 +469,9 @@ RULE = (
     "   fw: '700'            → 'font-bold'\n"
     "   lh: '0.95'           → 'leading-[0.95]'\n"
     "   Measure-then-lookup. Do not 'feel' a class — compute it.\n"
-    "3. If a tag's text is empty and no children are present, RENDER NOTHING\n"
+    "3. Preserve structuralSlot templates as empty inert elements: their sibling\n"
+    "   positions keep CSS child-index selectors faithful. Never copy source code.\n"
+    "   Otherwise, if text is empty and no children are present, RENDER NOTHING\n"
     "   (do not invent placeholder text). text-fidelity-check.sh blocks\n"
     "   any JSX text-position string that is not in the scaffold tree.\n"
     "4. Group children into Section components by matching the sections[]\n"

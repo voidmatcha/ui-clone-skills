@@ -1,8 +1,8 @@
 interface:
-  display_name: "UI Capture"
-  short_description: "Capture baseline screenshots, scroll states, interactions, and transitions from a live URL."
+  display_name: "Capture UI States"
+  short_description: "Save screenshots and clips of live interactions"
   brand_color: "#10A37F"
-  default_prompt: "Use ui-capture to collect baseline screenshots, scroll states, interactions, and transition evidence from this live URL."
+  default_prompt: "Use $ui-capture to record the requested states of this URL and index each file by action and viewport."
 
 policy:
   allow_implicit_invocation: true

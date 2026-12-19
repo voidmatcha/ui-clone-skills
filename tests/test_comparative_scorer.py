@@ -565,3 +565,37 @@ def test_pixel_diff_report_flags_height_mismatch_within_one_band(tmp_path: Path)
     impl = _save_rgb(_solid(9, 10, (0.5, 0.5, 0.5)), tmp_path / "impl.png")
     report = scorer.pixel_diff_report(ref, impl, widths=(10,), slice_height=10)["10"]
     assert report["height_mismatch"] is True
+
+
+@pytest.mark.parametrize("ref_count,impl_count", [(3, 1), (1, 3)])
+def test_partial_identical_motion_is_diagnostic_only(
+    tmp_path: Path, ref_count: int, impl_count: int,
+) -> None:
+    for folder, count in (("ref", ref_count), ("impl", impl_count)):
+        for index in range(count):
+            _make_gray_frame(0.5, tmp_path / folder / f"{index:03}.png")
+    result = scorer.ssim_trajectory(tmp_path / "ref", tmp_path / "impl")
+    assert result["status"] == "incomplete"
+    assert result["comparable"] is False
+    assert result["coverage"] == pytest.approx(1 / 3)
+    assert result["matched_mean_ssim"] > 0.99
+    assert result["mean_ssim"] is None
+    assert result["min_ssim"] is None
+    assert result["missing_frame_count"] == max(0, ref_count - impl_count)
+    assert result["extra_frame_count"] == max(0, impl_count - ref_count)
+
+
+def test_motion_rejects_resized_and_corrupt_pairs_retains_valid_scores(tmp_path: Path) -> None:
+    for folder in ("ref", "impl"):
+        for index in range(3):
+            _make_gray_frame(0.5, tmp_path / folder / f"{index}.png")
+    _make_gray_frame(0.5, tmp_path / "impl" / "1.png", size=64)
+    (tmp_path / "impl" / "2.png").write_bytes(b"broken")
+    (tmp_path / "ref" / "metadata.json").write_text("{}")
+    result = scorer.ssim_trajectory(tmp_path / "ref", tmp_path / "impl")
+    assert result["status"] == "incomplete"
+    assert result["invalid_pair_count"] == 2
+    assert result["matched_frame_count"] == 1
+    assert result["ref_frame_count"] == 3
+    assert result["mean_ssim"] is None
+    assert result["matched_mean_ssim"] > 0.99

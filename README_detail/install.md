@@ -6,22 +6,76 @@ The default install registers **both** Claude Code and Codex marketplaces in one
 tmp=$(mktemp) && curl -LsSf -o "$tmp" https://raw.githubusercontent.com/voidmatcha/ui-clone-skills/main/install.sh && bash "$tmp" && rm -f "$tmp"
 ```
 
-For Claude Code: the installer registers the local projection at `~/plugins/ui-clone-skills` as the `voidmatcha` marketplace and installs the plugin (user scope), so new Claude Code sessions load it automatically. If the CLI install step fails, run it manually inside Claude Code:
+For Claude Code: the installer registers the staged, real-file plugin source at `~/.local/share/ui-clone-skills-claude-src` as the `voidmatcha` marketplace and installs the plugin (user scope), so new Claude Code sessions load it automatically. If the CLI install step fails, run it manually inside Claude Code:
 
 ```
 /plugin install ui-clone-skills@voidmatcha
 ```
 
-For Codex: the installer reuses the same lightweight plugin projection, writes `~/.agents/plugins/marketplace.json`, and runs `codex plugin add ui-clone-skills@local`. The global plugin is skills-only and contains the three public skills. Verify it with `codex plugin list | grep 'ui-clone-skills@local (installed)'`.
+For Codex: the installer reuses the same staged plugin source, writes `~/.agents/plugins/marketplace.json`, and runs `codex plugin add ui-clone-skills@local`. The global plugin is skills-only and contains the three public skills. Verify it with `codex plugin list | grep 'ui-clone-skills@local (installed)'`.
 
 Codex installation is skills-only by default; the measured workflow does not
 require hooks. Maintainers who want project-local completion guards may enable
-the three current routes explicitly with `ui-clone hooks enable --project-root
+the two current routes explicitly with `ui-clone hooks enable --project-root
 <clone-project>`, review `/hooks` if prompted, and start a fresh session.
 Installation and updates remove legacy ui-clone entries from
 `~/.codex/hooks.json` while preserving foreign hooks and trust-state entries.
 
 The installer is idempotent: it bootstraps shared dependencies, registers the local checkout for whichever host(s) are present, and skips anything already installed.
+
+## Use the CLI from a checkout
+
+For the [element motion demo](../docs/motion.md), install Node 20+, npm, uv and
+Chrome. From a fresh checkout run the following commands.
+
+```bash
+npm ci --ignore-scripts
+node bin/ui-clone motion --help
+uv run python scripts/verify/motion-benchmark.py --out tmp/motion-controls
+```
+
+The lockfile pins Playwright Core 1.66.0 and the development dependency
+agent-browser 0.45.0. The Node wrapper prefers the checkout's local browser
+binary. Direct Python commands use the caller's PATH. Run them with
+`PATH="$PWD/node_modules/.bin:$PATH"` to use the same agent-browser.
+
+## Motion runtime in installed plugins
+
+Host caches omit `node_modules`. Motion recorders resolve the exact pinned
+`playwright-core` from their own plugin root or the shared runtime cache under
+`${XDG_CACHE_HOME:-$HOME/.cache}/ui-clone-skills/node-runtime/`. They do not
+resolve a library from the current working directory or install dependencies
+when capture starts. The shipped `motion-runtime-lock.json` preserves the
+lockfile integrity pin in npm bundles that omit the root `package-lock.json`.
+
+A normal `./install.sh` prepares this shared runtime during dependency
+bootstrap. `./install.sh --no-deps` refreshes host registration and plugin
+caches while skipping that bootstrap. To prepare only the Node motion library,
+then refresh both available hosts from this checkout:
+
+```bash
+node scripts/extract/motion-runtime.mjs --install
+./install.sh --no-deps
+node scripts/extract/motion-runtime.mjs --check
+```
+
+`--install` uses the pinned package and integrity; it reuses an already prepared
+shared runtime without invoking npm. An initial install needs the package to be
+available through npm or its offline cache. `--check` only checks library
+resolution and fails with setup instructions when it is unavailable. It does
+not download anything or establish browser readiness.
+
+The recorders use an installed Chrome by default. Set `UI_CLONE_CHROMIUM_PATH`
+to an absolute browser executable path, or `UI_CLONE_BROWSER_CHANNEL` to a
+supported installed browser channel, when selecting another installation.
+Preparing the library does not download a browser or its operating-system
+libraries. Run an actual motion capture to check browser launch readiness;
+`motion --help` and the runtime `--check` do not launch one. No MCP or WebMCP
+server is required.
+
+Start a fresh Claude Code or Codex session after refreshing a plugin cache.
+The local `ui-clone` link resolves to the checkout, so a working checkout
+command alone does not prove that either host cache contains the new files.
 
 ## Upgrading to 0.9.0
 
@@ -41,9 +95,14 @@ versioned plugin cache and hook manifest are active:
 
 If an existing Codex workspace opted into `.codex/hooks.json`, refresh it with
 `ui-clone hooks enable --project-root <clone-project>` to replace deleted
-strict-pipeline routes with the current three-route manifest, or run
+strict-pipeline routes with the current two-route manifest, or run
 `ui-clone hooks disable --project-root <clone-project>` to use the skills-only
 default. Review `/hooks` if prompted, then start a fresh Codex session.
+
+The current manifests register `PreToolUse` → `pre_bash` for Fast QA tracking and
+`Stop` → `default_done` for the completion guard. Browser diagnostics are no
+longer registered as a `PostToolUse` hook. The legacy `devtools_errors` module
+and shim support remain available for existing integrations.
 
 ## Use a development checkout as the plugin source
 
@@ -70,12 +129,17 @@ source of truth, then recreates the shared plugin projection at
     -> /path/to/your/ui-clone-skills-checkout/skills/<public-skill>
 ```
 
-Codex still lists the plugin as `ui-clone-skills@local` with path
-`~/plugins/ui-clone-skills`; Claude Code still installs
-`ui-clone-skills@voidmatcha` from the same projection. That is expected. The
-projection is intentionally smaller than the full checkout so both hosts see
-only the public skills (`ui-reverse-engineering`, `ui-capture`, and
-`visual-debug`) and not scratch runs, caches, or virtualenvs.
+The symlink projection supports local CLI use. Host installation copies the
+public plugin files into `~/.local/share/ui-clone-skills-claude-src` and refreshes
+the versioned Claude Code and Codex caches from that staged source. The staged
+source is intentionally smaller than the full checkout so both hosts see only
+the public skills (`ui-reverse-engineering`, `ui-capture`, and `visual-debug`)
+and not scratch runs, caches, virtualenvs, or `node_modules`.
+
+The installer respects `CLAUDE_CONFIG_DIR` and `CODEX_HOME` for the respective
+host caches. Use `--claude-only` or `--codex-only` to refresh one host; preserve
+the intended account's environment when multiple host profiles are installed.
+A same-version reinstall refreshes stale cache content without a version bump.
 
 Re-run the same command whenever you want to re-point either host at a different
 checkout or refresh the projection after moving the checkout:
@@ -90,6 +154,35 @@ The installer also writes the fallback marker
 receive `CLAUDE_PLUGIN_ROOT` / `CODEX_PLUGIN_ROOT` from the plugin host; the
 project-scoped Codex hooks, standalone scripts, and inline skill snippets use that
 marker when no host-provided plugin root is available.
+
+## Prepare one release above upstream
+
+From a development checkout, refresh the upstream ref and check the version
+before changing any files. The script reads the local `origin/main` ref and
+does not fetch, commit or publish.
+
+```bash
+git fetch origin
+uv run --no-sync python scripts/ci/prepare-release.py
+```
+
+| Result | Meaning | Next action |
+| --- | --- | --- |
+| `ready` (exit 0) | Already one patch, minor or major ahead | Keep this version for further local changes |
+| `needs-bump` (exit 1) | Local and upstream versions match | Apply the chosen step once |
+| `error` (exit 2) | Upstream evidence, versions or lock metadata could not be verified | Resolve the reported conflict before retrying |
+
+Run `uv run --no-sync python scripts/ci/prepare-release.py --apply` to prepare
+the next patch when a bump is needed. Add `--step minor` or `--step major`
+to choose that step explicitly. This updates all six version declarations,
+the root package versions in `package-lock.json` and `uv.lock`, and the
+`metadata.version` copies in the three public skill entrypoints.
+Running it again against the same upstream keeps the prepared version.
+For example, `0.9.0` is one minor step above `0.8.16`. An explicit step
+that conflicts with a prepared version fails.
+
+Update the matching [changelog](../CHANGELOG.md) section yourself, then
+refresh local plugin caches with `./install.sh --no-deps`.
 
 ## Maintainer push hooks (optional, development checkout only)
 
@@ -198,7 +291,27 @@ version honors the setting.
 npx skills add voidmatcha/ui-clone-skills
 ```
 
-⚠️ `npx skills add voidmatcha/ui-clone-skills` is a skill-docs-only path when the receiving host does not register bundled hook manifests. System dependencies are not bootstrapped, and the default completion guard is unavailable. Use this only when you want the skills without host integration.
+This command copies the selected skill directories and their bundled files.
+It does not run `install.sh` or install the shared `ui_clone` package, Node
+motion runtime, browser or system tools. The receiving host may also omit
+bundled hook manifests and the optional completion guard.
+
+| Task | What must already be available |
+| --- | --- |
+| Capture explicitly named states | A working browser with the requested capture and input capabilities |
+| Diagnose supplied measurements | The supplied evidence and any tools needed to inspect it |
+| Rebuild a site, run recon, record motion with the CLI or perform final QA | A complete checkout or plugin installation with its runtime dependencies |
+
+Choose a skill for the task you need. Selecting all three supplies the capture,
+rebuild and diagnosis instructions, while the execution engine still requires
+the complete installation. Use `./install.sh` from a reviewed checkout for
+that setup. The [runtime checks](#motion-runtime-in-installed-plugins) explain
+library preparation and how to confirm browser readiness.
+
+If a complete checkout is already prepared, set `UI_CLONE_ROOT` to its absolute
+path when running from another project. A copied skill directory alone is not
+a valid runtime root. Keep the checkout or plugin version aligned with the
+skill instructions, then start a fresh host session after an update.
 
 ## Install system deps manually
 
@@ -210,7 +323,7 @@ brew install imagemagick dssim ffmpeg && npm i -g agent-browser && uv_tmp=$(mkte
 sudo apt install -y ffmpeg imagemagick && cargo install dssim && npm i -g agent-browser && uv_tmp=$(mktemp) && curl -LsSf -o "$uv_tmp" https://astral.sh/uv/install.sh && sh "$uv_tmp" && rm -f "$uv_tmp"
 
 # verify
-agent-browser --version && magick --version && dssim --help && ffmpeg -version && uv --version && python3 --version
+agent-browser --session install-check --version && magick --version && dssim --help && ffmpeg -version && uv --version && python3 --version
 ```
 
 `uv` auto-creates a virtualenv and installs `scikit-image` + `Pillow` on first run — no manual `pip install` needed.

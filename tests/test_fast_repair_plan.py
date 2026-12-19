@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,82 @@ def _write(path: Path, value: object) -> None:
         path.write_text(value, encoding="utf-8")
     else:
         path.write_text(json.dumps(value), encoding="utf-8")
+
+
+@pytest.mark.parametrize("scope", [None, "desktop", "responsive", "custom"])
+@pytest.mark.parametrize("failure", ["health", "width", "gpu", "unclassified", "malformed"])
+def test_qa_repair_commands_preserve_acceptance_scope(
+    tmp_path: Path, scope: str | None, failure: str,
+) -> None:
+    qa: dict[str, object] = {
+        "pass": False, "health": {"pass": True, "checks": []}, "gpu": [],
+        "widths": {"390": {"width": 390, "pass": True, "heightPass": True, "slices": []}},
+    }
+    if scope is not None:
+        qa["scope"] = {"acceptanceScope": scope, "requiredRenderedWidths": [390] if scope == "custom" else [1440]}
+    if failure == "health":
+        qa["health"] = {"pass": False, "checks": [{"name": "console-errors", "pass": False}]}
+        qa["widths"] = {}
+    elif failure == "width":
+        qa["widths"] = {"390": {"width": 390, "pass": False, "heightPass": False, "slices": []}}
+    elif failure == "gpu":
+        qa["gpu"] = [{"selector": "canvas", "verdict": "fail"}]
+    elif failure == "malformed":
+        qa["widths"] = {}
+    _write(tmp_path / "ref/demo/fast-qa.json", qa)
+    plan = repair_plan.build_repair_plan(
+        "https://ref.test/", "http://impl.test/", "demo", "repair", ref_root=tmp_path / "ref",
+    )
+    commands = [shlex.split(row["rerunCommand"]) for row in plan["issues"]
+                if row.get("rerunCommand", "").startswith("python -m ui_clone.fast qa ")]
+    assert commands
+    for args in commands:
+        assert args[args.index("--scope") + 1] == (scope or "responsive")
+        if scope == "custom":
+            assert args[args.index("--required-widths") + 1] == "390"
+        if failure == "width":
+            assert args[args.index("--widths") + 1] == "390"
+
+
+@pytest.mark.parametrize("widths", [[1440], [390], [1440, 768, 390]])
+@pytest.mark.parametrize("script", ["video-motion-compare.sh", "click-state-compare.sh", "hover-state-compare.sh"])
+def test_missing_motion_rerun_uses_declared_layouts_without_overwriting_video_receipts(
+    tmp_path: Path, widths: list[int], script: str,
+) -> None:
+    family = "splash" if script.startswith("video") else "click" if script.startswith("click") else "hover"
+    issue = repair_plan._motion_not_run_issue(
+        family, {"status": "not-run"}, ref_url="https://ref.test", impl_url="http://impl.test",
+        session="repair", ref_dir=tmp_path,
+    )
+    repair_plan._scope_motion_rerun(issue, {"scope": {"requiredRenderedWidths": widths}})
+    command = issue["rerunCommand"]
+    if family == "splash":
+        assert command.startswith(f"VIEW_W={widths[0]} VIEW_H=900 bash ")
+        assert "VIEWPORTS=" not in command
+        if len(widths) > 1:
+            assert issue["motionRerunCoverage"]["remainingWidths"] == widths[1:]
+            assert "separate retained evidence" in issue["detail"]
+        else:
+            assert "motionRerunCoverage" not in issue
+    else:
+        assert command.startswith("VIEWPORTS=" + ",".join(f"{w}x900" for w in widths) + " bash ")
+
+
+def test_failed_click_keeps_each_explicit_viewport_in_scoped_plan(tmp_path: Path) -> None:
+    ref = tmp_path / "ref/demo"
+    qa = {"pass": True, "health": {"pass": True, "checks": []}, "gpu": [],
+          "widths": {"1440": {"pass": True, "slices": []}},
+          "scope": {"acceptanceScope": "desktop", "requiredRenderedWidths": [1440]}}
+    _write(ref / "fast-qa.json", qa)
+    _write(ref / "transitions/click-state-result.txt",
+           "❌ menu divergence [390x900]\n❌ menu divergence [1440x900]\n")
+    plan = repair_plan.build_repair_plan(
+        "https://ref.test", "http://impl.test", "demo", "repair", ref_root=tmp_path / "ref",
+    )
+    commands = [row["rerunCommand"] for row in plan["issues"] if row["kind"] == "click"]
+    assert len(commands) == 2
+    assert commands[0].startswith("VIEWPORTS=390x900 CLICK_TARGET_IDS=menu ")
+    assert commands[1].startswith("VIEWPORTS=1440x900 CLICK_TARGET_IDS=menu ")
 
 
 @pytest.mark.parametrize("width_pass,slices", [
@@ -371,6 +449,107 @@ def test_plan_ignores_gpu_skip_and_reruns_gpu_failure_through_qa(tmp_path: Path)
     assert "ui_clone.fast qa" in plan["issues"][0]["rerunCommand"]
 
 
+def test_pixelismo_motion_failure_requires_diagnosis_before_canonical_rerun(tmp_path: Path) -> None:
+    # Retained Pixelismo final desktop row, attempt 20261029T034540936875Z-540f3573.
+    # Ready receipts took 39118ms/ref and 4394ms/impl; neither records sample age.
+    gpu = {
+        "selector": "[id='canvas']", "surfaceIndex": 0,
+        "artifactDir": "ref/pixelismo/qa-attempts/20261029T034540936875Z-540f3573/gpu/id--canvas-0",
+        "captureScrollY": 0.0, "introReadiness": {"ref": True, "impl": True},
+        "scrollReachability": {"requestedOffset": 0.0, "selectedDriver": "native", "observedOffset": 0.0},
+        "captureRegion": [0, 0, 1440, 900], "verdict": "fail",
+        "reason": "motion-character mismatch: ref animates=True (meanFrameDelta=2.74) vs impl animates=False (meanFrameDelta=0.00)",
+        "refAnimates": True, "implAnimates": False, "implLive": True,
+    }
+    path = tmp_path / "ref/demo/fast-qa.json"
+    _write(path, {
+        "pass": False, "health": {"pass": True, "checks": []},
+        "widths": {"1440": {"width": 1440, "pass": True, "heightPass": True, "slices": []}},
+        "scope": {"acceptanceScope": "desktop", "requiredRenderedWidths": [1440]}, "gpu": [gpu],
+    })
+    plan = repair_plan.build_repair_plan(
+        "https://www.pixelismo.it/", "http://impl.test/", "demo", "repair", ref_root=tmp_path / "ref",
+    )
+    issue = next(row for row in plan["issues"] if row["kind"] == "gpu")
+    diagnosis = issue["gpuDiagnostic"]
+    assert diagnosis["symptom"] == "motion-character-mismatch"
+    assert diagnosis["captureMode"] == "idle-after-positioning"
+    assert diagnosis["triggeredComparison"] == "not-established"
+    assert diagnosis["readinessStatus"] == "ready-at-probe"
+    assert diagnosis["visibilityStatus"] == diagnosis["sampleAgeSinceReadiness"] == "not-recorded"
+    assert diagnosis["observed"]["implLive"] is True  # Context liveness did not become parity.
+    assert diagnosis["artifacts"]["readinessReceipts"][0].endswith("settle-ref/intro-readiness.json")
+    assert [step["id"] for step in issue["diagnosisSteps"]] == [
+        "inspect-retained-samples", "verify-sample-conditions", "compare-idle-and-triggered", "attribute-before-rerun",
+    ]
+    assert issue["attributionStatus"] == "unresolved-source-or-measurement"
+    assert plan["nextCommand"] == issue["diagnosisCommand"]
+    # The proposed first step really reads the retained row, without browser/QA execution.
+    output = subprocess.run(shlex.split(plan["nextCommand"]), capture_output=True, text=True, check=True, timeout=10)
+    assert json.loads(output.stdout) == gpu
+    assert issue["rerunCommand"].endswith("--scope desktop")
+    assert "focused diagnostic" in issue["rerunAfter"]
+    assert plan["completion"]["tier"] == "INCOMPLETE"
+    assert plan["queueEmpty"] is False
+
+
+@pytest.mark.parametrize("readiness,expected", [
+    ({"ref": True, "impl": False}, "blocked"),
+    ({"ref": True}, "unknown"),
+    ({"ref": "true", "impl": True}, "unknown"),
+    (None, "unknown"),
+])
+def test_gpu_diagnosis_does_not_invent_missing_measurement_context(
+    tmp_path: Path, readiness: object, expected: str,
+) -> None:
+    result = repair_plan._gpu_diagnosis({"introReadiness": readiness, "implLive": True}, tmp_path / "qa.json", 0)
+    diagnostic = result["gpuDiagnostic"]
+    assert diagnostic["readinessStatus"] == expected
+    assert diagnostic["captureMode"] == "not-established"
+    assert diagnostic["triggeredComparison"] == "not-established"
+    assert diagnostic["artifacts"] == {}
+    assert "refAnimates" not in diagnostic["observed"]
+    assert "checkerLimits" not in result
+
+
+@pytest.mark.parametrize("visibility,verdict,expected", [
+    ("visible-at-boundaries", "fail", "visible-at-boundaries"),
+    ("hidden", "incomplete", "hidden"),
+    ("unverified", "incomplete", "unverified"),
+])
+def test_gpu_sample_context_is_retained_and_incomplete_is_routed(
+    tmp_path: Path, visibility: str, verdict: str, expected: str,
+) -> None:
+    context = {side: {
+        "visibility": visibility if side == "impl" else "visible-at-boundaries",
+        "before": {"status": "observed", "documentAgeMs": 41000, "loadEventAgeMs": 39000},
+        "after": {"status": "observed", "documentAgeMs": 43000, "loadEventAgeMs": 41000},
+        "sampleDurationMs": 2000, "requestedFrameCount": 6, "capturedFrameCount": 6,
+        "path": f"gpu/canvas/{side}/sampling-context.json",
+    } for side in ("ref", "impl")}
+    summaries = {"ref": {"frameCount": 6, "meanFrameDelta": 2.74, "animates": True},
+                 "impl": {"frameCount": 6, "meanFrameDelta": 0.0, "animates": False}}
+    _write(tmp_path / "ref/demo/fast-qa.json", {
+        "pass": False, "health": {"pass": True, "checks": []},
+        "widths": {"1440": {"width": 1440, "pass": True, "heightPass": True, "slices": []}},
+        "gpu": [{"selector": "canvas", "verdict": verdict, "samplingContext": context,
+                 "motionSummaries": summaries, "refAnimates": True, "implAnimates": False}],
+    })
+    plan = repair_plan.build_repair_plan(
+        "https://ref.test", "http://impl.test", "demo", "repair", ref_root=tmp_path / "ref",
+    )
+    issue = next(row for row in plan["issues"] if row["kind"] == "gpu")
+    diagnostic = issue["gpuDiagnostic"]
+    assert diagnostic["visibilityStatus"] == expected
+    assert diagnostic["observed"]["samplingContext"] == context
+    assert diagnostic["observed"]["motionSummaries"] == summaries
+    assert diagnostic["sampleAgeSinceReadiness"] == "not-recorded"
+    assert issue["measurementStatus"] == ("unmeasurable" if verdict == "incomplete" else "measured-symptom")
+    assert plan["completion"]["tier"] == "INCOMPLETE"
+    assert plan["nextCommand"] == issue["diagnosisCommand"]
+    assert not any(row["kind"] == "qa-unclassified" for row in plan["issues"])
+
+
 def test_plan_fails_closed_when_fast_qa_is_missing(tmp_path: Path) -> None:
     plan = repair_plan.build_repair_plan(
         "https://ref.test/", "http://impl.test/", "demo", "repair", ref_root=tmp_path / "ref"
@@ -618,3 +797,13 @@ def test_plan_labels_video_phase_unmeasurable_separately(tmp_path: Path) -> None
     assert "static-reference-unmeasurable" not in kinds
     issue = next(i for i in plan["issues"] if i["kind"] == "video-phase-unmeasurable")
     assert "missing on one side" in issue["detail"]
+
+
+def test_keyframe_diagnosis_keeps_the_failing_viewport(tmp_path: Path) -> None:
+    ref_dir = tmp_path / "ref dir"
+    command = repair_plan._check_diagnosis("keyframes-diff", "390", ref_url="ref", impl_url="impl",
+                                         session="run", ref_dir=ref_dir)
+    assert command
+    tokens = shlex.split(command)
+    assert tokens[0] == "VIEW_W=390"
+    assert tokens[-1] == str(ref_dir / "diagnostics" / "390" / "transitions")
