@@ -102,6 +102,12 @@ def _check_diagnosis(
         script, args = "typography-parity-check.sh", f"{sess} {_q(ref_url)} {_q(impl_url)} {_q(ref_dir)}"
     elif name == "runtime-image-validity":
         script, args = "runtime-image-validity-check.sh", f"{sess} {_q(impl_url)} {_q(width)}"
+    elif name == "runtime-text-sequence":
+        if not width.isdecimal() or int(width) <= 0:
+            return None
+        out = ref_dir / "diagnostics" / width / "text"
+        return (f"python -m ui_clone.fast.qa_text --width {width} "
+                f"{_q(ref_url)} {_q(impl_url)} {_q(out)}")
     elif name == "keyframes-diff":
         if not width.isdecimal() or int(width) <= 0:
             return None
@@ -147,6 +153,13 @@ def _failed_width_rows(
         command = _check_diagnosis(
             name, width, ref_url=ref_url, impl_url=impl_url, session=session, ref_dir=ref_root
         )
+        # A direct URL check would only see the entry screen. The full QA
+        # rerun retains the reviewed selector and measures the button again.
+        if name == "runtime-text-sequence" and any(
+            isinstance(row, dict) and row.get("name") == "entry-button"
+            for row in report["checks"]
+        ):
+            command = None
         if command:
             issue["diagnosisCommand"] = command
         if check.get("status") == "unmeasurable" and check.get("failures"):

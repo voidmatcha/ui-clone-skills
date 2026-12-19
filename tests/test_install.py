@@ -2712,3 +2712,214 @@ def test_user_enabled_state_honors_claude_config_dir(tmp_path: Path) -> None:
     commands = log.read_text(encoding="utf-8")
     assert f"plugin disable {_KEY} --scope user" in commands, result.stdout + result.stderr
     assert json.loads((cfg / "settings.json").read_text(encoding="utf-8"))["enabledPlugins"][_KEY] is False
+
+
+def _bootstrap_fixture(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    """Run the real installer against a local Git source and an isolated home."""
+    source = tmp_path / "source"
+    source.mkdir()
+    shutil.copy2(INSTALL_SH, source / "install.sh")
+    shutil.copy2(REPO_ROOT / "pyproject.toml", source / "pyproject.toml")
+    (source / ".claude-plugin").mkdir()
+    shutil.copy2(REPO_ROOT / ".claude-plugin/plugin.json", source / ".claude-plugin/plugin.json")
+    env = os.environ.copy()
+    home = tmp_path / "home"
+    env.update(
+        HOME=str(home),
+        CODEX_HOME=str(home / ".codex"),
+        CLAUDE_CONFIG_DIR=str(home / ".claude"),
+        AGENTS_SKILLS_DIR=str(home / ".agents/skills"),
+        UI_CLONE_LOCAL_BIN_DIR=str(home / ".local/bin"),
+        UI_CLONE_PYTHON_CANDIDATES="",
+        UI_CLONE_REPO=source.as_uri(),
+        INSTALL_DIR=str(tmp_path / "installed"),
+        GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_CONFIG_NOSYSTEM="1",
+    )
+    env.pop("UI_CLONE_REF", None)
+    for args in (
+        ["init", "-q", str(source)],
+        ["-C", str(source), "add", "."],
+        ["-C", str(source), "-c", "user.name=Installer Test", "-c", "user.email=test@example.com",
+         "-c", "commit.gpgsign=false", "commit", "-qm", "Installer fixture"],
+        ["-C", str(source), "tag", "installer-fixture"],
+    ):
+        subprocess.run(["git", *args], env=env, check=True, capture_output=True, timeout=15)
+    return source, env
+
+
+@pytest.mark.parametrize("mode", ["temporary-file", "stdin", "partial-directory", "foreign-directory"])
+def test_downloaded_installer_bootstraps_a_checkout(tmp_path: Path, mode: str) -> None:
+    source, env = _bootstrap_fixture(tmp_path)
+    download = tmp_path / "download"
+    download.mkdir()
+    script = download / "downloaded-installer"
+    shutil.copy2(INSTALL_SH, script)
+    if mode == "partial-directory":
+        (download / ".claude-plugin").mkdir()
+        shutil.copy2(source / ".claude-plugin/plugin.json", download / ".claude-plugin/plugin.json")
+    if mode == "foreign-directory":
+        (download / "pyproject.toml").write_text('[project]\nname = "another-project"\n')
+        (download / ".claude-plugin").mkdir()
+        (download / ".claude-plugin/plugin.json").write_text('{"name":"another-plugin"}')
+    env["UI_CLONE_REF"] = "installer-fixture"
+    flags = ["--no-deps", "--no-marketplace", "--codex-only"]
+    result = subprocess.run(
+        ["bash", "-s", "--", *flags] if mode == "stdin" else ["bash", str(script), *flags],
+        input=script.read_text() if mode == "stdin" else None,
+        cwd=download, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    target = Path(env["INSTALL_DIR"])
+    marker = Path(env["HOME"]) / ".config/ui-clone-skills/root"
+    assert marker.read_text().strip() == str(target)
+    assert (target / "install.sh").read_bytes() == INSTALL_SH.read_bytes()
+    head = subprocess.check_output(
+        ["git", "-C", str(target), "rev-parse", "HEAD"], env=env, text=True, timeout=15,
+    )
+    selected = subprocess.check_output(
+        ["git", "-C", str(source), "rev-parse", "installer-fixture"], env=env, text=True, timeout=15,
+    )
+    assert head == selected
+    assert "--no-deps: skipping" in result.stdout
+    assert not (download / ".git").exists()
+
+
+@pytest.mark.parametrize("existing", ["file", "partial-directory", "dangling-symlink"])
+def test_downloaded_installer_preserves_occupied_targets(tmp_path: Path, existing: str) -> None:
+    _, env = _bootstrap_fixture(tmp_path)
+    target = Path(env["INSTALL_DIR"])
+    if existing == "file":
+        target.write_text("user file\n")
+    elif existing == "partial-directory":
+        (target / ".claude-plugin").mkdir(parents=True)
+        (target / ".claude-plugin/plugin.json").write_text('{"name":"ui-clone-skills"}')
+        (target / "notes").write_text("user notes\n")
+    else:
+        target.symlink_to(tmp_path / "unrelated-missing-directory")
+    script = tmp_path / "downloaded-installer"
+    shutil.copy2(INSTALL_SH, script)
+    result = subprocess.run(
+        ["bash", str(script), "--no-deps", "--no-marketplace"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode != 0
+    assert "Refusing to clone" in result.stderr
+    if existing == "file":
+        assert target.read_text() == "user file\n"
+    elif existing == "partial-directory":
+        assert (target / "notes").read_text() == "user notes\n"
+    else:
+        assert target.is_symlink()
+        assert os.readlink(target) == str(tmp_path / "unrelated-missing-directory")
+    assert not (Path(env["HOME"]) / ".config/ui-clone-skills/root").exists()
+
+
+def test_downloaded_installer_preserves_dirty_checkout(tmp_path: Path) -> None:
+    source, env = _bootstrap_fixture(tmp_path)
+    target = Path(env["INSTALL_DIR"])
+    subprocess.run(["git", "clone", "-q", str(source), str(target)], env=env, check=True, timeout=15)
+    edited = target / "pyproject.toml"
+    edited.write_text(edited.read_text() + "\n# local changes\n")
+    script = tmp_path / "downloaded-installer"
+    shutil.copy2(INSTALL_SH, script)
+    result = subprocess.run(
+        ["bash", str(script), "--no-deps", "--no-marketplace"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode != 0
+    assert "has local changes" in result.stderr
+    assert edited.read_text().endswith("# local changes\n")
+    assert not (Path(env["HOME"]) / ".config/ui-clone-skills/root").exists()
+
+
+def _absent_editable_python(tmp_path: Path) -> str:
+    python = tmp_path / "absent-python"
+    _write_executable(
+        python,
+        '#!/usr/bin/env bash\n'
+        'if [ "$1" = "-c" ] && [[ "$2" == *"sys.version_info >= (3, 11)"* ]]; then\n'
+        f'  printf "%s\\n" {shlex.quote(str(python))}\n'
+        'elif [ "$1" = "-" ]; then cat >/dev/null; printf "absent\\n"\n'
+        'else exit 1; fi\n',
+    )
+    return str(python)
+
+
+_RETIRED_CODEX_AGENTS = (
+    "bundle-analyzer", "generation-planner", "mismatch-diagnoser", "source-forensics",
+    "visual-debug-iterator", "visual-debug-reviewer",
+)
+
+
+@pytest.mark.parametrize("operation", ["install", "uninstall"])
+def test_installer_removes_only_owned_retired_agent_links(tmp_path: Path, operation: str) -> None:
+    source, env = _bootstrap_fixture(tmp_path)
+    agents = Path(env["CODEX_HOME"]) / "agents"
+    agents.mkdir(parents=True)
+    for name in _RETIRED_CODEX_AGENTS:
+        (agents / f"{name}.toml").symlink_to(source / ".codex/agents" / f"{name}.toml")
+    unrelated = agents / "other-agent.toml"
+    unrelated.symlink_to(source / ".codex/agents/other-agent.toml")
+    if operation == "uninstall":
+        env["UI_CLONE_PYTHON_CANDIDATES"] = _absent_editable_python(tmp_path)
+    for _ in range(2):
+        result = subprocess.run(
+            ["bash", str(source / "install.sh"),
+             *(["--uninstall"] if operation == "uninstall" else ["--no-deps", "--no-marketplace"])],
+            env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert all(not (agents / f"{name}.toml").is_symlink() for name in _RETIRED_CODEX_AGENTS)
+        assert unrelated.is_symlink()
+
+
+@pytest.mark.parametrize("kind", ["file", "foreign-symlink", "relative-symlink", "retained-source"])
+def test_installer_preserves_user_agents_and_retained_adapters(tmp_path: Path, kind: str) -> None:
+    source, env = _bootstrap_fixture(tmp_path)
+    agents = Path(env["CODEX_HOME"]) / "agents"
+    agents.mkdir(parents=True)
+    link = agents / "bundle-analyzer.toml"
+    expected = source / ".codex/agents/bundle-analyzer.toml"
+    if kind == "file":
+        link.write_text("user agent\n")
+    elif kind == "foreign-symlink":
+        link.symlink_to(tmp_path / "foreign/.codex/agents/bundle-analyzer.toml")
+    elif kind == "relative-symlink":
+        link.symlink_to(os.path.relpath(expected, agents))
+    else:
+        expected.parent.mkdir(parents=True)
+        expected.write_text("retained adapter\n")
+        link.symlink_to(expected)
+    before = os.readlink(link) if link.is_symlink() else link.read_text()
+    for flags in (["--no-deps", "--no-marketplace"], ["--uninstall"]):
+        if "--uninstall" in flags:
+            env["UI_CLONE_PYTHON_CANDIDATES"] = _absent_editable_python(tmp_path)
+        result = subprocess.run(
+            ["bash", str(source / "install.sh"), *flags],
+            env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (os.readlink(link) if link.is_symlink() else link.read_text()) == before
+
+
+def test_downloaded_installer_refreshes_a_selected_branch(tmp_path: Path) -> None:
+    source, env = _bootstrap_fixture(tmp_path)
+    env["UI_CLONE_REF"] = subprocess.check_output(
+        ["git", "-C", str(source), "symbolic-ref", "--short", "HEAD"], env=env, text=True, timeout=15,
+    ).strip()
+    script = tmp_path / "downloaded-installer"
+    shutil.copy2(INSTALL_SH, script)
+    command = ["bash", str(script), "--no-deps", "--no-marketplace"]
+    first = subprocess.run(command, env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert first.returncode == 0, first.stdout + first.stderr
+    (source / "release-note").write_text("new revision\n")
+    subprocess.run(["git", "-C", str(source), "add", "."], env=env, check=True, timeout=15)
+    subprocess.run(
+        ["git", "-C", str(source), "-c", "user.name=Installer Test", "-c", "user.email=test@example.com",
+         "-c", "commit.gpgsign=false", "commit", "-qm", "Update fixture"],
+        env=env, check=True, timeout=15,
+    )
+    second = subprocess.run(command, env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert (Path(env["INSTALL_DIR"]) / "release-note").read_text() == "new revision\n"

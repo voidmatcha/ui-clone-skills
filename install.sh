@@ -31,25 +31,38 @@
 #                    genuine delivery failure.
 set -euo pipefail
 
-# --- curl-pipe bootstrap -----------------------------------------------------
-# When piped from curl, BASH_SOURCE[0] is unset or points at a non-file. In that
-# case clone the repo to INSTALL_DIR and re-exec the on-disk copy so the rest of
-# the script runs against a real working tree (uv sync, marketplace add, etc.).
+# --- downloaded-installer bootstrap ------------------------------------------
+# A downloaded temporary file exists on disk too. Only treat its directory as
+# the source when the package and plugin manifests accompany the installer.
+installer_checkout() {
+  [ -f "$1/pyproject.toml" ] && [ -f "$1/.claude-plugin/plugin.json" ] &&
+    grep -Eq '"name"[[:space:]]*:[[:space:]]*"ui-clone-skills"' "$1/.claude-plugin/plugin.json"
+}
+
 _self="${BASH_SOURCE[0]:-}"
-if [ -z "$_self" ] || [ ! -f "$_self" ]; then
+_self_root=""
+if [ -n "$_self" ] && [ -f "$_self" ]; then
+  _self_root="$(cd "$(dirname "$_self")" && pwd)"
+fi
+if [ -z "$_self_root" ] || ! installer_checkout "$_self_root"; then
   REPO_URL="${UI_CLONE_REPO:-https://github.com/voidmatcha/ui-clone-skills.git}"
   TARGET="${INSTALL_DIR:-$HOME/.local/share/ui-clone-skills}"
   if ! command -v git >/dev/null 2>&1; then
     echo "git not found — install git and re-run." >&2
     exit 1
   fi
-  if [ -d "$TARGET/.claude-plugin" ]; then
+  if [ -d "$TARGET" ] && [ -f "$TARGET/install.sh" ] && installer_checkout "$TARGET" &&
+     [ "$(git -C "$TARGET" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$TARGET" && pwd -P)" ]; then
+    if ! git -C "$TARGET" diff --quiet || ! git -C "$TARGET" diff --cached --quiet; then
+      echo "Refusing to update: $TARGET has local changes. Commit or stash them and re-run." >&2
+      exit 1
+    fi
     echo "==> Updating existing checkout at $TARGET"
     git -C "$TARGET" fetch --quiet origin
-    git -C "$TARGET" pull --ff-only --quiet || {
-      echo "  ! local changes in $TARGET prevent fast-forward; leaving as-is" >&2
-    }
-  elif [ -e "$TARGET" ]; then
+    if [ -z "${UI_CLONE_REF:-}" ]; then
+      git -C "$TARGET" pull --ff-only --quiet
+    fi
+  elif [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
     echo "Refusing to clone: $TARGET exists but is not a ui-clone-skills checkout." >&2
     echo "Set INSTALL_DIR=<other path>, or remove/rename $TARGET, then re-run." >&2
     exit 1
@@ -60,11 +73,21 @@ if [ -z "$_self" ] || [ ! -f "$_self" ]; then
   fi
   if [ -n "${UI_CLONE_REF:-}" ]; then
     git -C "$TARGET" checkout --quiet "$UI_CLONE_REF"
+    # A selected tag or commit stays pinned. A selected tracking branch follows
+    # the fetched upstream through a fast-forward, including on repeat installs.
+    if git -C "$TARGET" symbolic-ref -q HEAD >/dev/null &&
+       git -C "$TARGET" rev-parse --verify '@{upstream}' >/dev/null 2>&1; then
+      git -C "$TARGET" merge --ff-only --quiet '@{upstream}'
+    fi
+  fi
+  if [ ! -f "$TARGET/install.sh" ] || ! installer_checkout "$TARGET"; then
+    echo "Selected revision is missing the ui-clone-skills installer or manifests: $TARGET" >&2
+    exit 1
   fi
   exec bash "$TARGET/install.sh" "$@"
 fi
 
-REPO_ROOT="$(cd "$(dirname "$_self")" && pwd)"
+REPO_ROOT="$_self_root"
 MARKETPLACE_NAME="voidmatcha"
 PLUGIN_NAME="ui-clone-skills"
 CODEX_MARKETPLACE_NAME="local"
@@ -1578,6 +1601,22 @@ remove_owned_symlink() {
   fi
 }
 
+cleanup_retired_codex_agents() {
+  # Older releases installed these exact links. Their source adapters were
+  # retired, so dangling links must be removed without touching user adapters.
+  local agents_dir="${CODEX_HOME:-$HOME/.codex}/agents"
+  local name src dst
+  for name in bundle-analyzer generation-planner mismatch-diagnoser source-forensics visual-debug-iterator visual-debug-reviewer; do
+    src="$REPO_ROOT/.codex/agents/$name.toml"
+    dst="$agents_dir/$name.toml"
+    if [ ! -e "$src" ] && [ ! -L "$src" ] && [ -L "$dst" ] &&
+       [ "$(readlink "$dst")" = "$src" ]; then
+      rm -f "$dst"
+      ok "removed retired Codex agent $dst"
+    fi
+  done
+}
+
 public_skill_ownership_status() {
   local skill="$1"
   local dst="$AGENTS_SKILLS_DIR/$skill"
@@ -2164,6 +2203,7 @@ uninstall_all() {
     warn "Uninstall incomplete; retained remaining local artifacts for a safe retry."
     return 1
   fi
+  cleanup_retired_codex_agents
   remove_plugin_projection
   remove_install_marker
   warn "System dependencies and user-managed Codex config.toml settings were not installed by this script and were left in place."
@@ -2229,6 +2269,7 @@ main() {
   if [ "$INSTALL_CODEX" -eq 1 ]; then
     section "Codex hook cleanup"
     cleanup_legacy_codex_hooks
+    cleanup_retired_codex_agents
   fi
 
   # Install marker — lets inline preflight bash and shared scripts resolve the

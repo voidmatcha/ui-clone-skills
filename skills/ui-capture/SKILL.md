@@ -2,7 +2,7 @@
 name: ui-capture
 description: "Capture reference screenshots, transition video and interaction states from a live or local URL. Use when the user needs evidence files for specific viewports, scrolling, clicks, hovers or keyboard behavior. For mismatch diagnosis use visual-debug."
 metadata:
-  version: "0.9.0"
+  version: "0.9.1"
   filePattern: '["**/tmp/ref/**/regions.json", "**/tmp/ref/**/scroll-video/**", "**/tmp/ref/**/transitions/**", "**/tmp/ref/**/clip/**"]'
   bashPattern: '["agent-browser.*record", "agent-browser.*screenshot", "section-clips", "freeze-animations"]'
   priority: "85"

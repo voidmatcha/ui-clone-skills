@@ -1,6 +1,6 @@
 {
   "name": "ui-clone-cli",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Inspect live websites, compare CSS animations and scroll behavior, and prepare React and Tailwind rebuilds for Claude Code and Codex.",
   "keywords": [
     "website-to-react",

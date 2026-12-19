@@ -5,8 +5,9 @@ plumbing) ahead of retiring them:
 
 - typography-parity: skills/visual-debug/scripts/typography-parity-check.sh
 - runtime-image-validity: skills/visual-debug/scripts/runtime-image-validity-check.sh
+- runtime-text-sequence: current authored text, scroll and phase capture in qa_text
 
-Both checks assume ref/impl sessions are already open, sized, and settled at
+The checks assume ref/impl sessions are already open, sized, and settled at
 scroll top; this module scrolls as needed to settle lazy content and restores
 scroll position to 0 before returning.
 """
@@ -461,12 +462,16 @@ def run_content_checks(
     width: int,
     out_dir: Path,
     recon: dict[str, Any] | None,
+    entry: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Run all content-fidelity checks against the two already-open,
     already-settled sessions. Scrolls internally as needed for lazy content
     and restores scroll to 0 before returning."""
-    del width, out_dir, recon  # unused: checks are content-shape, not viewport-shape
+    from ui_clone.fast.qa_text import check_text
+
+    del width, recon
     rows: list[dict[str, Any]] = []
     rows.append(_typography_check(ref_session, impl_session))
     rows.append(_image_check(ref_session, impl_session))
+    rows.append(check_text(ref_session, impl_session, out_dir, entry=entry))
     return rows

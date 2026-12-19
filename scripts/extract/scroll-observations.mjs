@@ -1,9 +1,10 @@
 /** Observe computed scroll states in acquisition order, including unresolved targets. */
 import {createHash} from 'node:crypto';
-import {existsSync} from 'node:fs';
+import {existsSync, realpathSync} from 'node:fs';
 import {readFile, writeFile, mkdir} from 'node:fs/promises';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {loadMotionRuntime} from './motion-runtime.mjs';
 
 export function validatePlan(options) {
   const url = new URL(options.url);
@@ -48,9 +49,10 @@ export function sampleStyles(selectors) {
 
 export async function captureScrollObservations(options) {
   const plan = validatePlan(options);
-  const {chromium} = await import('playwright-core');
+  const {chromium} = loadMotionRuntime();
   const executablePath = options.executablePath || process.env.UI_CLONE_CHROMIUM_PATH || process.env.AGENT_BROWSER_EXECUTABLE_PATH;
-  const browser = await chromium.launch(executablePath ? {executablePath} : {});
+  const browser = await chromium.launch(executablePath ? {executablePath} :
+    {channel:process.env.UI_CLONE_BROWSER_CHANNEL || 'chrome'});
   const samples = [], issues = [];
   let source = null;
   try {
@@ -112,6 +114,6 @@ async function main(args) {
   console.log(JSON.stringify({samples:result.samples.length,issues:result.metadata.issues,out:values.out}));
   if (result.metadata.issues.length || result.samples.length !== result.metadata.expectedSamples) process.exitCode=2;
 }
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(resolve(process.argv[1])) === fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2)).catch(error => {console.error('scroll-observations: '+error.message);process.exitCode=2;});
 }

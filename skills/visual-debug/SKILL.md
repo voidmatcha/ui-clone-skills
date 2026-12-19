@@ -2,7 +2,7 @@
 name: visual-debug
 description: "Use when diagnosing a visual regression, layout or font mismatch, or mistimed animation. Compare a reference and implementation live or analyze saved measurements and screen recordings. For fixes and rebuilds use ui-reverse-engineering. For reference capture use ui-capture."
 metadata:
-  version: "0.9.0"
+  version: "0.9.1"
   filePattern: '["**/tmp/ref/**/fast-qa.json", "**/tmp/ref/**/slices/**", "**/tmp/ref/**/frames/**", "**/tmp/ref/**/diff/**", "**/side-by-side/**"]'
   bashPattern: '["compare.*metric", "ffmpeg.*ssim", "ae-compare", "batch-compare", "batch-scroll", "computed-diff", "auto-diagnose"]'
   priority: "90"

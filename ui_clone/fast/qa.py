@@ -2502,9 +2502,10 @@ def run_page_checks(
     ref_session: str, impl_session: str, *, width: int, ref_root: Path, recon: dict[str, Any] | None,
     source_root: Path | None = None,
     primary_width: int = REFERENCE_BBOX_WIDTH,
+    entry: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Motion checks (keyframes, scroll reveals, transitions that fire) at the
-    reference width, then content checks (typography, images) at every main
+    reference width, then content checks (typography, images, text) at every main
     width. Motion runs first on the freshly loaded pages: the image check
     scrolls the whole page, which fires every scroll reveal, and a later
     reveal check then saw the reference itself "visible at load" (a 2024
@@ -2551,7 +2552,8 @@ def run_page_checks(
         except Exception as exc:  # noqa: BLE001 - reported as a failing row
             rows.append({"name": "motion-checks", "pass": False, "detail": f"crashed: {exc}"})
     try:
-        rows += run_content_checks(ref_session, impl_session, width=width, out_dir=out_dir, recon=recon)
+        rows += run_content_checks(ref_session, impl_session, width=width, out_dir=out_dir,
+                                   recon=recon, entry=entry)
     except Exception as exc:  # noqa: BLE001 - reported as a failing row
         rows.append({"name": "content-checks", "pass": False, "detail": f"crashed: {exc}"})
     return rows
@@ -3123,7 +3125,7 @@ def run_width(
     checks = [] if band or offsets_override is not None else run_page_checks(
         ref_session, impl_session, width=width, ref_root=ref_root, recon=recon,
         source_root=source_root,
-        primary_width=primary_width,
+        primary_width=primary_width, entry=entry,
     )
     if entry is not None:
         checks.append(entry)

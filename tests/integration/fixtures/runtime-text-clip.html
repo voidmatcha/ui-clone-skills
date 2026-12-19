@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Runtime text clipping fixture</title>
+<style>
+body { margin: 32px; color: #101010; background: white; font: 20px sans-serif; }
+#label { display: inline-block; }
+</style>
+<h1>Visible heading</h1>
+<p>Stable page copy</p>
+<span id="label">Small visible label</span>
+<script>
+(() => {
+  const clip = new URLSearchParams(location.search).get("clip");
+  if (clip) document.getElementById("label").style.clipPath = clip;
+  if (location.search.includes("transparent")) {
+    const layer = document.createElement("div");
+    layer.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0)";
+    document.body.append(layer);
+  }
+  if (location.search.includes("gated")) {
+    const label = document.getElementById("label");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.id = "enter";
+    button.textContent = "Enter";
+    label.hidden = true;
+    label.style.display = "none";
+    button.onclick = () => {
+      button.remove();
+      label.hidden = false;
+      label.style.display = "";
+      if (location.search.includes("wrong")) label.textContent = "Changed copy";
+    };
+    document.body.append(button);
+  }
+  if (new URLSearchParams(location.search).has("canvas-only")) {
+    document.body.replaceChildren(document.createElement("canvas"));
+  }
+})();
+</script>
+</html>

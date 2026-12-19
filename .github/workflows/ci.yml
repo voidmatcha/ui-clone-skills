@@ -65,16 +65,8 @@ jobs:
       - name: Serial Chromium motion, native reveal and WebGL regressions
         run: bash scripts/ci/ci-local.sh --motion
 
-      # The remaining integration check drives playwright-core directly,
-      # while every other tests/integration/ module needs `agent-browser`,
-      # which this runner does not install. The recorder launches
-      # `channel: "chrome"`, which ubuntu-latest already provides.
-      # Deliberately not in ci-local.sh: that script mirrors the `test` job and
-      # stays npm-free so the local iteration loop does not pay for npm ci.
-      - name: Replay-track integration suite
-        run: >-
-          UI_CLONE_INTEGRATION=1 uv run python -m pytest
-          tests/integration/test_capture_replay_track_integration.py -q
+      - name: Replay, capture, motion and rendered text integration
+        run: bash scripts/ci/ci-local.sh --integration
 
   security:
     runs-on: ubuntu-latest
@@ -91,13 +83,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: "20"
       - uses: SocketDev/action@v1
         with:
           mode: firewall-free
+      - name: Check the locked npm install with Socket
+        run: sfw npm ci --ignore-scripts
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
 
-  snyk:
+  python-audit:
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -105,13 +103,33 @@ jobs:
         with:
           version: "latest"
 
-      - name: Install dependencies
-        run: uv sync
+      - name: Audit locked Python dependencies
+        run: uv audit --locked
 
-      - name: Snyk Open Source scan
-        uses: snyk/actions/python@11b673cfb4b0dc0d860a1323caa199d54950dcce # master, verified 2026-10-10
-        continue-on-error: true
+      # Keep the credential-free audit above mandatory. Report Snyk availability
+      # separately and use the locked Python environment instead of Poetry.
+      - name: Prepare locked pip input for Snyk
+        run: |
+          uv export --locked --no-emit-project --no-hashes > requirements.txt
+          uv sync --locked
+      - uses: snyk/actions/setup@11b673cfb4b0dc0d860a1323caa199d54950dcce
+      - name: Supplemental Snyk scan
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        with:
-          args: --severity-threshold=high
+        run: |
+          if [ -z "$SNYK_TOKEN" ]; then
+            echo "::warning::Snyk skipped because SNYK_TOKEN is unavailable."
+            echo "Snyk was not run. No token was available." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          source .venv/bin/activate
+          log="$RUNNER_TEMP/snyk.log"
+          result=0
+          snyk test --file=requirements.txt --severity-threshold=high > "$log" 2>&1 || result=$?
+          if [ "$result" -ne 0 ] && grep -q 'SNYK-0005' "$log"; then
+            echo "::warning::Snyk authentication failed (SNYK-0005). Check SNYK_TOKEN and account access."
+            echo "Snyk did not complete. Authentication failed (SNYK-0005)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            cat "$log"
+            exit "$result"
+          fi

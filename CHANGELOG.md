@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.9.1] - 2026-12-20
+
+- Fix the downloaded installer so a temporary script finds or clones the
+  complete checkout. Preserve local changes and remove only the six retired
+  Codex agent links that still point to missing files in that checkout.
+- Load the shared Playwright runtime when recording scroll observations from
+  installed plugins. Honor an explicit browser path, fall back to Chrome and
+  handle symlinked script paths.
+- Check ordered visible text in Fast QA, including nested links, lazy content
+  and phase changes. Keep per-width evidence and a focused repair command.
+  A changed heading or prefix can fail even when pixel thresholds pass.
+- Run the full browser integration suite in CI, including the eight rendered
+  text regressions. Schedule delayed test content by elapsed time from scroll
+  input so varying frame rates do not change the intended delay.
+- Update Pillow to 13.0.0. Audit the locked Python and npm dependencies, run
+  Socket on an actual install and report missing Snyk coverage separately.
+
 ## [0.9.0] - 2026-12-19
 
 ### Release highlights
@@ -23,9 +40,10 @@
 - Inspect loader exit and content visibility after the reveal class changes.
   The scroll report flags nearly solid clone frames when both original visits
   show more detail. The diagnostic leaves raw scores and acceptance unchanged.
-- Keep the three public skills and existing CLI entrypoints. Existing links
-  to motion guide sections still resolve. Captured markup remains distinct
-  from a component rebuild.
+- Keep the three public skills. The [measured workflow](README_detail/install.md#upgrading-to-090)
+  replaces the retired strict pipeline and gate commands. Existing motion
+  guide links still resolve. Captured markup remains distinct from a
+  component rebuild.
 
 ### Implementation and measurement
 

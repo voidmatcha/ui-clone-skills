@@ -1,0 +1,201 @@
+"""Regressions for ordered text and two-sided phase evidence in Fast QA."""
+
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ui_clone.fast import qa_text
+
+
+def _record(text: str, *, tag: str = "H4", slot: str = "body>h4::run(1)") -> dict[str, Any]:
+    return {"text": text, "tag": tag, "slot": slot, "initialViewport": False}
+
+
+def _capture(texts: list[str]) -> dict[str, Any]:
+    records = [
+        _record(text, slot=f"p:nth-of-type({index})::run(1)") for index, text in enumerate(texts)
+    ]
+    return {
+        "blocks": texts,
+        "records": records,
+        "samples": [records] * 4,
+        "phaseSampleStartIndex": 0,
+        "actualUrl": "https://example.com/",
+        "captureReceipt": {"responseStatus": 200, "errorDocument": False},
+        "sweep": {"reachedEnd": True},
+    }
+
+
+def _cycling(*, final_present: bool) -> dict[str, Any]:
+    capture = _capture(["Before", "Recurring copy", "After"])
+    present = capture["records"]
+    absent = [present[0], present[2]]
+    capture["samples"] = [absent, present, absent, present, absent]
+    capture["records"] = present if final_present else absent
+    capture["blocks"] = [r["text"] for r in capture["records"]]
+    return capture
+
+
+def test_exact_authored_sequence_passes() -> None:
+    ref = _capture(["Hero", "Prefix", "Link", "Suffix"])
+    assert qa_text.compare_text(ref, deepcopy(ref))["status"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "actual",
+    [
+        ["Wrong hero", "Prefix", "Link", "Suffix"],
+        ["Hero", "Wrong prefix", "Link", "Suffix"],
+        ["Hero", "Link", "Prefix", "Suffix"],
+        ["Hero", "Prefix", "Link"],
+        ["Hero", "Prefix", "Link", "Suffix", "Extra"],
+    ],
+)
+def test_unmatched_text_is_never_dropped(actual: list[str]) -> None:
+    artifact = qa_text.compare_text(
+        _capture(["Hero", "Prefix", "Link", "Suffix"]), _capture(actual)
+    )
+    assert artifact["status"] == "fail"
+    assert "canonical-block-sequence-mismatch" in {v["kind"] for v in artifact["violations"]}
+
+
+@pytest.mark.parametrize("final_present", [False, True])
+def test_missing_block_requires_recurrence_on_both_pages(final_present: bool) -> None:
+    ref, impl = _cycling(final_present=final_present), _cycling(final_present=not final_present)
+    artifact = qa_text.compare_text(ref, impl)
+    assert artifact["status"] == "pass"
+    assert artifact["phaseVariance"]["accepted"] is True
+    proof = artifact["phaseVariance"]["proof"][0]
+    assert (
+        proof["matchedReferenceCandidateAbsentStartSample"]
+        < proof["matchedReferenceCandidatePresentSample"]
+        < proof["matchedReferenceCandidateRecurredSample"]
+    )
+    impl["samples"] = [impl["records"]] * 5
+    assert qa_text.compare_text(ref, impl)["status"] == "fail"
+
+
+def test_matching_final_copy_cannot_hide_missing_intermediate_text() -> None:
+    ref, impl = _cycling(final_present=True), _cycling(final_present=True)
+    impl["samples"] = [impl["records"]] * 5
+    assert qa_text.compare_text(ref, impl)["status"] == "fail"
+
+
+@pytest.mark.parametrize("field,value", [("tag", "H1"), ("initialViewport", True)])
+def test_hero_copy_cannot_be_excused_as_a_phase(field: str, value: Any) -> None:
+    ref, impl = _cycling(final_present=True), _cycling(final_present=False)
+    for capture in (ref, impl):
+        for sample in capture["samples"]:
+            for record in sample:
+                if record["text"] == "Recurring copy":
+                    record[field] = value
+    assert qa_text.compare_text(ref, impl)["status"] == "fail"
+
+
+def test_incomplete_scroll_or_failed_navigation_cannot_pass() -> None:
+    ref = _capture(["Hero"])
+    for patch in ({"sweep": {"reachedEnd": False}}, {"captureReceipt": {"responseStatus": 404}}):
+        impl = {**deepcopy(ref), **patch}
+        assert qa_text.compare_text(ref, impl)["status"] == "fail"
+
+
+def test_failed_capture_reports_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def fail(_url: str, _width: int, *_args: Any) -> dict[str, Any]:
+        raise ValueError("capture unavailable")
+
+    monkeypatch.setattr(qa_text, "_capture_url", fail)
+    row = qa_text.check_urls("https://ref.example/", "https://impl.example/", tmp_path)
+    assert row["pass"] is False
+    assert "capture unavailable" in row["detail"]
+    assert row["status"] == "unmeasurable"
+
+
+def test_empty_text_is_valid_only_with_two_observed_navigation_receipts() -> None:
+    ref = _capture([])
+    assert qa_text.compare_text(ref, deepcopy(ref))["status"] == "pass"
+    assert qa_text.compare_text(ref, {})["status"] == "fail"
+    assert qa_text.compare_text(ref, _capture(["Unexpected copy"]))["status"] == "fail"
+
+
+def test_transient_scroll_text_cannot_disappear_from_the_observation_set() -> None:
+    ref, impl = _capture(["Heading"]), _capture(["Heading"])
+    ref["samples"] = [[*ref["records"], _record("Transient scroll reveal")], *ref["samples"]]
+    ref["phaseSampleStartIndex"] = 1
+    artifact = qa_text.compare_text(ref, impl)
+    assert artifact["status"] == "fail"
+    assert {v["kind"] for v in artifact["violations"]} == {"scroll-window-text-catalog-mismatch"}
+
+
+def test_text_check_uses_fresh_sessions_and_observed_viewport(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from ui_clone.fast import qa
+
+    observed = []
+    monkeypatch.setattr(
+        qa,
+        "_eval_text",
+        lambda session, js: json.dumps(json.dumps({"url": "https://" + session + ".example/"})),
+    )
+    monkeypatch.setattr(qa, "_inner_width", lambda _session: 390)
+
+    def urls(ref_url: str, impl_url: str, out_dir: Path, *, width: int, entry: Any) -> dict[str, Any]:
+        assert entry is None
+        observed.append((ref_url, impl_url, out_dir, width))
+        return {"name": "runtime-text-sequence", "pass": True}
+
+    monkeypatch.setattr(qa_text, "check_urls", urls)
+    assert qa_text.check_text("ref", "impl", tmp_path)["pass"] is True
+    assert observed == [("https://ref.example/", "https://impl.example/", tmp_path, 390)]
+
+
+def test_text_check_missing_observed_url_never_launches_replacement_page(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from ui_clone.fast import qa
+
+    monkeypatch.setattr(qa, "_eval_text", lambda *_args: "")
+    monkeypatch.setattr(
+        qa_text, "check_urls", lambda *_a, **_k: pytest.fail("must fail before opening pages")
+    )
+    assert qa_text.check_text("ref", "impl", tmp_path)["pass"] is False
+
+
+@pytest.mark.parametrize(
+    ("reference", "candidate", "kind"),
+    [
+        (["A", "B"], ["B", "A"], "scroll-window-text-order-mismatch"),
+        (["A", "A"], ["A"], "scroll-window-text-catalog-mismatch"),
+    ],
+)
+def test_matching_endpoints_cannot_hide_changed_intermediate_cards(
+    reference: list[str], candidate: list[str], kind: str,
+) -> None:
+    ref, impl = _capture(["Heading"]), _capture(["Heading"])
+    for capture, cards in ((ref, reference), (impl, candidate)):
+        capture["samples"].insert(0, [_record(card) for card in cards])
+        capture["phaseSampleStartIndex"] = 1
+    result = qa_text.compare_text(ref, impl)
+    assert result["status"] == "fail"
+    assert {"kind": kind} in result["violations"]
+
+
+def test_unproven_entry_cannot_replay_or_certify_visible_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from ui_clone.fast import qa, scroll_entry
+
+    monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa, "_inner_width", lambda *_a: 390)
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
+    monkeypatch.setattr(qa, "_run_agent_browser", lambda *_a: None)
+    monkeypatch.setattr(scroll_entry, "replay", lambda *_a: pytest.fail("unexpected entry"))
+    entry = {"status": "unmeasurable", "before": {"ref": {}, "impl": {}}, "selector": "#go"}
+    row = qa_text.check_urls("https://ref.test/", "https://impl.test/", tmp_path, width=390, entry=entry)
+    assert row["status"] == "unmeasurable"
+    assert row["pass"] is False

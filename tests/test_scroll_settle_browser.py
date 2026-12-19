@@ -151,14 +151,21 @@ body {height:1800px;margin:0}
   if (mode==="shortWait" || mode==="longWait") {
     const art=document.querySelector("#art");
     art.remove();
-    addEventListener("scroll",()=>{
-      let ticks=mode==="shortWait" ? 6 : 16;
+    const move=window.scrollTo.bind(window);
+    let started=false;
+    window.scrollTo=(...args)=>{
+      move(...args);
+      if (started || scrollY===0) return;
+      started=true;
+      // Match the observer's scroll-call origin. A callback count measures
+      // different elapsed times when the runner changes its frame cadence.
+      const deadline=performance.now()+(mode==="shortWait" ? 400 : 1000);
       const show=()=>{
-        if (--ticks === 0) document.body.append(art);
+        if (performance.now() >= deadline) document.body.append(art);
         else requestAnimationFrame(show);
       };
       requestAnimationFrame(show);
-    },{once:true});
+    };
   }
   if (mode==="insert") {
     const art=document.querySelector("#art");
@@ -432,7 +439,7 @@ def test_late_script_insert_after_identical_early_callbacks(tmp_path: Path, page
     out = tmp_path / "later"
     args = _args(out, page_url + "shortWait")
     args[1] = page_url + "longWait"
-    # Allow all 16 callbacks even at the largest supported frame gap.
+    # Retain identical endpoints after both monotonic insertion deadlines.
     args[args.index("--wait-ms") + 1] = "1750"
     assert settle.main(args + ["--entry-selector", "button", "--inspect", "#art"]) == 0
     point = json.loads((out / "report.json").read_bytes())["points"][0]

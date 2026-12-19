@@ -6,6 +6,13 @@ The default install registers **both** Claude Code and Codex marketplaces in one
 tmp=$(mktemp) && curl -LsSf -o "$tmp" https://raw.githubusercontent.com/voidmatcha/ui-clone-skills/main/install.sh && bash "$tmp" && rm -f "$tmp"
 ```
 
+The downloaded script uses Git to clone or fast-forward the checkout at
+`~/.local/share/ui-clone-skills`. Set `INSTALL_DIR` to choose a different
+location. An occupied destination or changes to tracked files can stop the
+update. Use the existing checkout's `./install.sh` to install your own edits.
+On upgrade, the Codex installer removes dangling links for retired agents
+only when they point to the corresponding missing files in that checkout.
+
 For Claude Code: the installer registers the staged, real-file plugin source at `~/.local/share/ui-clone-skills-claude-src` as the `voidmatcha` marketplace and installs the plugin (user scope), so new Claude Code sessions load it automatically. If the CLI install step fails, run it manually inside Claude Code:
 
 ```
@@ -185,6 +192,14 @@ Update the matching [changelog](../CHANGELOG.md) section yourself, then
 refresh local plugin caches with `./install.sh --no-deps`.
 
 ## Maintainer push hooks (optional, development checkout only)
+
+For a release check, run `npm ci` first. The default
+`bash scripts/ci/ci-local.sh` includes serial browser tests when Chrome and
+Playwright are available. GitHub requires that suite via `--motion` and runs
+`bash scripts/ci/ci-local.sh --integration` separately with the locked
+`agent-browser`. Set `UI_CLONE_CHROMIUM_PATH` to select an executable.
+Use `uv audit --locked` and `npm audit --audit-level=high` to reproduce the
+dependency checks. The Actions summary records unavailable Snyk coverage.
 
 `scripts/hooks/pre-push-guard.sh` (runs `scripts/ci/pre-push-security.sh` and
 `scripts/ci/ci-local.sh` before a `git push`) and

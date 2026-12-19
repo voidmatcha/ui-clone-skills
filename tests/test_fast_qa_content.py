@@ -343,10 +343,13 @@ def test_image_sampler_respects_rendered_visibility(case: dict[str, Any], visibl
 # --------------------------------------------------------------------------
 
 
-def test_run_content_checks_returns_two_rows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_run_content_checks_returns_three_rows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from ui_clone.fast import qa as _qa
 
     monkeypatch.setattr(qa_content.time, "sleep", lambda s: None)
+    from ui_clone.fast import qa_text
+
+    monkeypatch.setattr(qa_text, "check_text", lambda *_a, **_k: {"name": "runtime-text-sequence", "pass": True})
 
     typography_payload = json.dumps([_el("h1", "title")])
     images_payload = json.dumps([_img("/a.png")])
@@ -366,7 +369,7 @@ def test_run_content_checks_returns_two_rows(monkeypatch: pytest.MonkeyPatch, tm
         "ref-session", "impl-session", width=1440, out_dir=tmp_path, recon=None
     )
     names = {row["name"] for row in rows}
-    assert names == {"typography-parity", "runtime-image-validity"}
+    assert names == {"typography-parity", "runtime-image-validity", "runtime-text-sequence"}
     # scroll restored to 0 for both sessions after image settling.
     assert ("ref-session", 0) in scrolled
     assert ("impl-session", 0) in scrolled

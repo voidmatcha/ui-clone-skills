@@ -17,6 +17,7 @@ def test_serial_motion_tests_are_required_after_npm_ci() -> None:
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     integration = workflow.split("\n  integration:\n", 1)[1].split("\n  security:\n", 1)[0]
     assert integration.index("run: npm ci") < integration.index("run: bash scripts/ci/ci-local.sh --motion")
+    assert integration.index("run: npm ci") < integration.index("run: bash scripts/ci/ci-local.sh --integration")
     source = CI_LOCAL.read_text(encoding="utf-8")
     assert '"${MOTION_TESTS[@]}" -n 0' in source
     assert source.count('"${MOTION_IGNORE[@]}"') == 2
@@ -26,6 +27,42 @@ def test_serial_motion_tests_are_required_after_npm_ci() -> None:
     )
     assert proc.returncode != 0
     assert "motion requires Chrome or Chromium" in proc.stderr
+
+
+def test_integration_runs_the_whole_suite_with_the_locked_browser(tmp_path: Path) -> None:
+    root = tmp_path / "fixture"
+    script = root / "scripts/ci/ci-local.sh"
+    script.parent.mkdir(parents=True)
+    shutil.copy2(CI_LOCAL, script)
+    browser = root / "node_modules/.bin/agent-browser"
+    probe = """
+    node() { return 0; }
+    uv() {
+      printf '%s\\n' "$UI_CLONE_INTEGRATION" "$UI_CLONE_CHROMIUM_PATH" "$AGENT_BROWSER_EXECUTABLE_PATH"
+      command -v agent-browser
+      printf '%s\\n' "$@"
+    }
+    source "$0"
+    """
+
+    def run() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", "-c", probe, str(script), "--integration"],
+            env={**os.environ, "UI_RE_SKIP_CI_LOCAL": "0", "UI_CLONE_CHROMIUM_PATH": "/bin/bash",
+                 "BASH_COMPAT": "5.0"},
+            capture_output=True, text=True, timeout=15,
+        )
+
+    assert run().returncode != 0
+    browser.parent.mkdir(parents=True)
+    browser.touch(mode=0o755)
+    result = run()
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[:4] == ["1", "/bin/bash", "/bin/bash", str(browser)]
+    assert "tests/integration/" in lines
+    assert "tests/test_hero_readiness.py::test_readiness_media_and_stop_without_decode" in lines
+    assert lines[lines.index("-n") + 1] == "0"
 
 
 def test_native_browser_cases_run_only_in_the_serial_job() -> None:
@@ -50,10 +87,14 @@ def test_native_browser_cases_run_only_in_the_serial_job() -> None:
     scene = "tests/test_scene_trace.py::test_native_browser_matrix_pairing_and_draw_noninterference"
     motion = arguments("--motion")
     assert motion.count(reveal) == motion.count(scene) == 1
+    assert "tests/test_input_clock.py" in motion
+    assert "tests/test_motion_omission_controls.py" in motion
     for default in (arguments(), arguments("--quiet")):
         assert "--ignore=" + reveal in default
         assert "--deselect=" + scene in default
         assert "--ignore=tests/test_scene_trace.py" not in default
+        assert "--ignore=tests/test_input_clock.py" in default
+        assert "--ignore=tests/test_motion_omission_controls.py" in default
 
 
 def test_ci_local_scopes_bash_compat_to_pytest_children() -> None:

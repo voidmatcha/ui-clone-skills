@@ -6,7 +6,7 @@
 # only surfaced on GitHub. This is the single source of truth — if you change CI,
 # change this; if you change this, change CI.
 #
-# Usage: bash scripts/ci/ci-local.sh [--quiet|--motion]
+# Usage: bash scripts/ci/ci-local.sh [--quiet|--motion|--integration]
 # Exit:  0 = all pass, non-zero = first failing step
 # Bypass (emergency only): UI_RE_SKIP_CI_LOCAL=1
 
@@ -86,9 +86,30 @@ fi
 
 # Run timing-sensitive Chromium fixtures without xdist peers. The Actions
 # integration job installs npm dependencies and requires this lane explicitly.
-MOTION_TESTS=(tests/test_timed_viewport.py tests/test_input_wheel.py tests/test_interaction_probe.py
+MOTION_TESTS=(
+  tests/test_timed_viewport.py tests/test_input_wheel.py tests/test_interaction_probe.py
   tests/test_scroll_settle_browser.py tests/test_native_reveal.py
-  tests/test_scene_trace.py::test_native_browser_matrix_pairing_and_draw_noninterference)
+  tests/test_scene_trace.py::test_native_browser_matrix_pairing_and_draw_noninterference
+  tests/test_adjacent_text.py tests/test_input_clock.py tests/test_hero_gpu.py
+  tests/test_load_lifecycle_browser.py tests/test_keyframe_browser.py
+  tests/test_motion_omission_controls.py tests/test_scene_order_capture.py
+  tests/test_canvas2d_rebuild.py::test_live_vector_text_layer_and_image_rebuild
+  tests/test_captured_layout.py::test_nonvisual_slots_prevent_empty_and_sibling_regressions
+  tests/test_captured_layout.py::test_round_trip_captured_block_in_paragraph
+  tests/test_event_timing.py::test_browser_probe_keeps_native_repeats_and_trusted_input
+  tests/test_event_timing.py::test_browser_producer_distinguishes_instant_easing_and_return
+  tests/test_event_timing.py::test_browser_css_event_filters_preserve_other_starts_and_repeated_ambiguity
+  tests/test_event_timing.py::test_css_event_filter_cli_records_only_selected_start
+  tests/test_gpu_surface_audit.py::test_real_canvas_visit_contexts_and_different_pixels_stay_diagnostic
+  tests/test_gpu_surface_audit.py::test_ancestor_clipping_overlay_and_pointer_passthrough_keep_region_only
+  tests/test_gpu_surface_audit.py::test_empty_webgl_context_is_not_a_renderer
+  tests/test_hero_film.py::test_film_records_local_png_stream_and_refuses_overwrite
+  tests/test_hover_discovery.py::test_browser_disclosure_requires_a_unique_safe_hittable_control
+  tests/test_native_frame_capture.py::test_browser_delivers_real_frames_and_preserves_them
+  tests/test_scene_clock_capture.py::test_trusted_wheel_clock_repeats_stable_moving_pixels
+  tests/test_scene_wheel.py::test_browser_uses_trusted_wheel_and_real_draws
+  tests/test_scroll_entry.py::test_live_entry_probe_rejects_unsafe_or_invisible_controls
+)
 MOTION_IGNORE=()
 for target in "${MOTION_TESTS[@]}"; do
   # Keep the Node-only cases in mixed modules in the npm-free test job.
@@ -115,6 +136,16 @@ run_motion_tests() {
 }
 if [ "${1:-}" = "--motion" ]; then
   run_motion_tests
+  exit 0
+fi
+if [ "${1:-}" = "--integration" ]; then
+  motion_ready || fail "integration requires Chrome or Chromium and npm ci"
+  [ -x "$REPO_ROOT/node_modules/.bin/agent-browser" ] || fail "integration requires npm ci with dev dependencies"
+  PATH="$REPO_ROOT/node_modules/.bin:$PATH" UI_CLONE_INTEGRATION=1 \
+    UI_CLONE_CHROMIUM_PATH="$motion_browser" AGENT_BROWSER_EXECUTABLE_PATH="$motion_browser" \
+    "${PYTEST_ENV[@]}" uv run python -m pytest -n 0 -q -rs \
+    tests/integration/ tests/test_hero_readiness.py::test_readiness_media_and_stop_without_decode \
+    || fail "integration"
   exit 0
 fi
 

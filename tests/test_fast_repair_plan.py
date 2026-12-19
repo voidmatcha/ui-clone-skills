@@ -799,6 +799,40 @@ def test_plan_labels_video_phase_unmeasurable_separately(tmp_path: Path) -> None
     assert "missing on one side" in issue["detail"]
 
 
+def test_text_diagnosis_keeps_the_failing_viewport_and_canonical_artifact(tmp_path: Path) -> None:
+    root = tmp_path / "ref dir"
+    ref_url = "https://ref.test/?case=foo&bar=1"
+    impl_url = "https://impl.test/?case=foo&bar=1"
+    command = repair_plan._check_diagnosis(
+        "runtime-text-sequence", "390", ref_url=ref_url, impl_url=impl_url,
+        session="run", ref_dir=root,
+    )
+    assert command
+    assert shlex.split(command) == [
+        "python", "-m", "ui_clone.fast.qa_text", "--width", "390", ref_url, impl_url,
+        str(root / "diagnostics" / "390" / "text"),
+    ]
+    assert repair_plan._check_diagnosis(
+        "runtime-text-sequence", "0", ref_url=ref_url, impl_url=impl_url,
+        session="run", ref_dir=root,
+    ) is None
+
+
+def test_text_diagnosis_preserves_the_reviewed_entry_step(tmp_path: Path) -> None:
+    rerun = "python -m ui_clone.fast qa ref impl page session --entry-selector '#enter'"
+    rows = repair_plan._failed_width_rows(
+        {"checks": [
+            {"name": "runtime-text-sequence", "pass": False, "detail": "changed heading"},
+            {"name": "entry-button", "pass": True, "activated": True},
+        ]},
+        width="390", qa_path=tmp_path / "fast-qa.json", ref_url="ref", impl_url="impl",
+        session="session", ref_root=tmp_path, rerun=rerun,
+    )
+    assert len(rows) == 1
+    assert "diagnosisCommand" not in rows[0]
+    assert rows[0]["rerunCommand"] == rerun
+
+
 def test_keyframe_diagnosis_keeps_the_failing_viewport(tmp_path: Path) -> None:
     ref_dir = tmp_path / "ref dir"
     command = repair_plan._check_diagnosis("keyframes-diff", "390", ref_url="ref", impl_url="impl",

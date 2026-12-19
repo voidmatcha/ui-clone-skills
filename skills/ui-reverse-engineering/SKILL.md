@@ -2,7 +2,7 @@
 name: ui-reverse-engineering
 description: "Use when asked to clone a live URL or section in React and Tailwind, edit and verify a clone, or extract CSS, assets, scroll and animation behavior without building. For capture alone use ui-capture. For a mismatch diagnosis use visual-debug."
 metadata:
-  version: "0.9.0"
+  version: "0.9.1"
   filePattern: '["**/tmp/ref/**/recon.json", "**/tmp/ref/**/fast-qa.json"]'
   bashPattern: '["ui_clone\\.fast", "agent-browser.*eval", "extract-assets", "extract-section-html", "download-chunks"]'
   priority: "80"

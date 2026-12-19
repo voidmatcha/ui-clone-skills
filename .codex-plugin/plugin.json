@@ -1,6 +1,6 @@
 {
   "name": "ui-clone-skills",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Three evidence-driven skills for animated web work: ui-reverse-engineering extracts CSS, assets and motion from live pages or builds and verifies a React + Tailwind clone, ui-capture records reference states, and visual-debug diagnoses visual differences or measures timing from recordings.",
   "author": {
     "name": "YONGJAE LEE"

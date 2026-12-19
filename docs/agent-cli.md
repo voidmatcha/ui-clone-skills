@@ -104,6 +104,20 @@ Repeated selectors, a remount or missing evidence can prevent linking
 the two visits. A returned video can be a background or a loader.
 Verify the foreground separately and keep unresolved readiness open.
 
+At each checked width, `runtime-text-sequence` compares rendered text in
+document order on fresh visits. The bounded scroll sweep checks peak copy
+counts and compares the order of jointly observed groups. It samples changing
+text after returning to the top. An unmatched
+heading, missing prefix or clipped label can fail even if the pixel score is
+high. Inspect `checks/<width>/runtime-text-sequence.json` under the QA attempt.
+For a focused diagnostic, run
+`python -m ui_clone.fast.qa_text --width 390 REF_URL IMPL_URL OUT_DIR`.
+For an entry screen, use the full QA command with the original
+`--entry-selector` so the fresh visits can verify and replay that step.
+The diagnostic writes its own evidence. Rerun QA after a repair. A fresh
+visit cannot reproduce session-only state or guarantee exhaustive coverage
+of every transient label.
+
 A reference slice that is one flat colour (grayscale stddev <= 0.5; the loader or a blank overlay still
 covers the page) is an invalid measurement, not a diff: SSIM against content is meaningless. When the
 clone slice has content, or intro settle was incomplete, QA observes readiness again (the initial delay is

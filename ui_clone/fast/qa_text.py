@@ -1,0 +1,779 @@
+"""Visible authored text capture and comparison for the current Fast QA flow.
+
+A bounded scroll sweep includes lazy sections. A separate phase window can
+explain a missing block only when both pages demonstrate its recurrence.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import uuid
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Any
+
+_COLLECT_JS = r"""(() => {
+  const root = document.body || document.documentElement;
+  const skippedTags = new Set([
+    "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "META", "LINK",
+  ]);
+  const semanticTags = new Set([
+    "H1", "H2", "H3", "H4", "H5", "H6", "P", "LI", "A", "BUTTON",
+    "LABEL", "TD", "TH", "DT", "DD", "FIGCAPTION", "BLOCKQUOTE",
+    "CAPTION", "LEGEND", "SUMMARY", "OPTION",
+  ]);
+  const blockDisplays = new Set([
+    "block", "flex", "grid", "list-item", "table", "table-row",
+    "table-cell", "flow-root",
+  ]);
+  const normalizeText = (value) => String(value || "")
+    .normalize("NFC")
+    .replace(/[\u200B\u2060]/g, "")
+    .replace(/\u00A0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const colorAlpha = (value) => {
+    const normalized = String(value || "").trim().toLowerCase();
+    if (!normalized || normalized === "transparent") return 0;
+    const slashAlpha = normalized.match(
+      /\/\s*([0-9]*\.?[0-9]+)(%)?\s*\)$/,
+    );
+    if (slashAlpha) {
+      const alpha = parseFloat(slashAlpha[1]);
+      return slashAlpha[2] ? alpha / 100 : alpha;
+    }
+    const legacy = normalized.match(
+      /^rgba\([^,]+,[^,]+,[^,]+,\s*([0-9]*\.?[0-9]+)\s*\)$/,
+    );
+    if (legacy) return parseFloat(legacy[1]);
+    if (/^#[0-9a-f]{8}$/i.test(normalized)) {
+      return parseInt(normalized.slice(7, 9), 16) / 255;
+    }
+    return 1;
+  };
+  const hasVisibleTextPaint = (element) => {
+    const style = getComputedStyle(element);
+    const textFill = (
+      style.webkitTextFillColor ||
+      style.getPropertyValue("-webkit-text-fill-color") ||
+      ""
+    ).trim();
+    const backgroundClip = (
+      style.backgroundClip ||
+      style.webkitBackgroundClip ||
+      style.getPropertyValue("-webkit-background-clip") ||
+      ""
+    ).toLowerCase();
+    const hasTextBackground = (
+      backgroundClip.split(",").some((value) => value.trim() === "text") &&
+      (
+        (style.backgroundImage || "").toLowerCase() !== "none" ||
+        colorAlpha(style.backgroundColor) > 0.01
+      )
+    );
+    if (hasTextBackground) return true;
+    if (textFill) return colorAlpha(textFill) > 0.01;
+    return colorAlpha(style.color) > 0.01;
+  };
+  const overlapsHorizontally = (a, b) => (
+    a.right > b.left && a.left < b.right
+  );
+  const overlapsVertically = (a, b) => (
+    a.bottom > b.top && a.top < b.bottom
+  );
+  const clipsDescendants = (style) => {
+    const clips = (value) => value === "hidden" || value === "clip";
+    return {
+      horizontal: clips(style.overflowX) || clips(style.overflow),
+      vertical: clips(style.overflowY) || clips(style.overflow),
+    };
+  };
+  const isOpaque = (element) => {
+    const style = getComputedStyle(element);
+    if (parseFloat(style.opacity || "1") < 0.5) return false;
+    if (["IMG", "VIDEO", "CANVAS", "IFRAME", "SVG"].includes(element.tagName)) {
+      return true;
+    }
+    const alpha = colorAlpha(style.backgroundColor);
+    return alpha >= 0.5 || (style.backgroundImage || "").includes("url(");
+  };
+  const isOccluded = (element, rects) => {
+    let measured = 0;
+    let blocked = 0;
+    rects.forEach((rect) => {
+      const points = [
+        [rect.left + rect.width * 0.2, rect.top + rect.height / 2],
+        [rect.left + rect.width * 0.5, rect.top + rect.height / 2],
+        [rect.left + rect.width * 0.8, rect.top + rect.height / 2],
+      ];
+      points.forEach(([x, y]) => {
+        if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return;
+        measured += 1;
+        const stack = document.elementsFromPoint(x, y);
+        for (const candidate of stack) {
+          if (
+            candidate === element ||
+            element.contains(candidate) ||
+            candidate.contains(element)
+          ) return;
+          if (isOpaque(candidate)) {
+            blocked += 1;
+            return;
+          }
+        }
+      });
+    });
+    return measured > 0 && blocked / measured >= 0.5;
+  };
+  const fullyClipped = (element, style) => {
+    const match = (style.clipPath || "").match(/^inset\(([^)]+)\)/);
+    if (!match || style.display === "contents") return false;
+    const raw = match[1].split(/\s+round\s+/)[0].trim().split(/\s+/);
+    if (!raw.length || raw.length > 4) return false;
+    const values = [raw[0], raw[1] || raw[0], raw[2] || raw[0], raw[3] || raw[1] || raw[0]];
+    const rect = element.getBoundingClientRect();
+    const inset = (value, size) => {
+      if (!/^-?(?:\d+\.?\d*|\.\d+)(?:px|%)?$/.test(value)) return NaN;
+      return parseFloat(value) * (value.endsWith("%") ? size / 100 : 1);
+    };
+    const top = inset(values[0], rect.height), bottom = inset(values[2], rect.height);
+    const left = inset(values[3], rect.width), right = inset(values[1], rect.width);
+    return (rect.height > 0 && top + bottom >= rect.height) ||
+      (rect.width > 0 && left + right >= rect.width);
+  };
+  const isHidden = (element) => {
+    let current = element;
+    while (current && current.nodeType === Node.ELEMENT_NODE) {
+      if (
+        current.hidden ||
+        current.hasAttribute("inert") ||
+        current.getAttribute("aria-hidden") === "true"
+      ) return true;
+      const style = getComputedStyle(current);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.visibility === "collapse" ||
+        style.contentVisibility === "hidden" ||
+        parseFloat(style.opacity || "1") <= 0.01 ||
+        style.clip === "rect(0px, 0px, 0px, 0px)" ||
+        fullyClipped(current, style)
+      ) return true;
+      const rect = current.getBoundingClientRect();
+      if (
+        style.display !== "contents" &&
+        rect.width <= 1 &&
+        rect.height <= 1 &&
+        (style.overflow === "hidden" || style.position === "absolute")
+      ) return true;
+      current = current.parentElement;
+    }
+    return false;
+  };
+  const state = window.__uiCloneRuntimeTextState || {
+    samples: [],
+    initialBlocks: new WeakSet(),
+    phaseSampleStartIndex: null,
+  };
+  window.__uiCloneRuntimeTextState = state;
+  const isRenderedText = (node, allowCollapsedSeparator = false) => {
+    const parent = node.parentElement;
+    if (
+      !parent ||
+      parent.closest("[data-pseudo]") ||
+      skippedTags.has(parent.tagName) ||
+      isHidden(parent) ||
+      !hasVisibleTextPaint(parent)
+    ) return false;
+    if (!(node.nodeValue || "")) return false;
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const rects = [...range.getClientRects()].filter(
+        (rect) => rect.width > 0 && rect.height > 0,
+      );
+      range.detach();
+      // Only the collector may retain collapsed separators, between visible
+      // text nodes in the same block. A whitespace span can itself have zero
+      // width, so substituting the parent rectangle is insufficient.
+      if (!rects.length) {
+        return allowCollapsedSeparator && /^\s+$/.test(node.nodeValue || "");
+      }
+      const margin = 16;
+      const horizontallyOffCanvas = rects.every(
+        (rect) => rect.right <= -margin || rect.left >= innerWidth + margin,
+      );
+      const aboveCanvas = rects.every((rect) => rect.bottom + scrollY <= -margin);
+      const belowDocument = rects.every(
+        (rect) => rect.top + scrollY >= document.documentElement.scrollHeight + innerHeight,
+      );
+      if (horizontallyOffCanvas || aboveCanvas || belowDocument) return false;
+
+      let ancestor = parent.parentElement;
+      while (ancestor && ancestor !== document.documentElement) {
+        const style = getComputedStyle(ancestor);
+        const clippedAxes = clipsDescendants(style);
+        if (
+          style.display !== "contents" &&
+          (clippedAxes.horizontal || clippedAxes.vertical)
+        ) {
+          const clipRect = ancestor.getBoundingClientRect();
+          const intersectsClip = rects.some((rect) => (
+            (!clippedAxes.horizontal || overlapsHorizontally(rect, clipRect)) &&
+            (!clippedAxes.vertical || overlapsVertically(rect, clipRect))
+          ));
+          if (!intersectsClip) return false;
+        }
+        ancestor = ancestor.parentElement;
+      }
+      return !isOccluded(parent, rects);
+    } catch (error) {
+      throw new Error(`runtime text measurement failed: ${error}`);
+    }
+  };
+  const blockFor = (element) => {
+    let current = element;
+    while (current && current !== root) {
+      if (semanticTags.has(current.tagName)) return current;
+      current = current.parentElement;
+    }
+    current = element;
+    while (current && current !== root) {
+      if (blockDisplays.has(getComputedStyle(current).display)) return current;
+      current = current.parentElement;
+    }
+    return root;
+  };
+
+  const elementPath = (element) => {
+    const parts = [];
+    let current = element;
+    while (current && current !== root) {
+      let ordinal = 1;
+      let sibling = current.previousElementSibling;
+      while (sibling) {
+        if (sibling.tagName === current.tagName) ordinal += 1;
+        sibling = sibling.previousElementSibling;
+      }
+      parts.push(`${current.tagName.toLowerCase()}:nth-of-type(${ordinal})`);
+      current = current.parentElement;
+    }
+    return parts.reverse().join(">");
+  };
+  const grouped = [];
+  let activeBlock = null;
+  let activeAnchor = null;
+  let activeParts = [];
+  let runOrdinals = new Map();
+  const flush = () => {
+    if (activeBlock && activeAnchor && activeParts.length) {
+      const run = (runOrdinals.get(activeBlock) || 0) + 1;
+      runOrdinals.set(activeBlock, run);
+      grouped.push({
+        anchor: activeAnchor,
+        block: activeBlock,
+        parts: activeParts,
+        slot: `${elementPath(activeBlock)}::run(${run})`,
+      });
+    }
+    activeBlock = null;
+    activeAnchor = null;
+    activeParts = [];
+  };
+  const collect = () => {
+    grouped.length = 0;
+    activeBlock = null;
+    activeAnchor = null;
+    activeParts = [];
+    runOrdinals = new Map();
+    let pendingSeparator = "";
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (!isRenderedText(node)) {
+        if (activeBlock && blockFor(node.parentElement) === activeBlock &&
+            isRenderedText(node, true)) {
+          pendingSeparator += node.nodeValue || "";
+        }
+        continue;
+      }
+      const block = blockFor(node.parentElement);
+      if (activeBlock !== null && block !== activeBlock) flush();
+      if (activeBlock === block && pendingSeparator) activeParts.push(pendingSeparator);
+      pendingSeparator = "";
+      activeBlock = block;
+      if (activeAnchor === null) activeAnchor = node;
+      activeParts.push(node.nodeValue || "");
+    }
+    flush();
+    const entries = [];
+    grouped.forEach(({ anchor, block, parts, slot }) => {
+      const text = normalizeText(parts.join(""));
+      if (!text) return;
+      const rect = block.getBoundingClientRect();
+      if (
+        state.samples.length === 0 &&
+        rect.bottom > 0 &&
+        rect.top < innerHeight &&
+        rect.right > 0 &&
+        rect.left < innerWidth
+      ) {
+        state.initialBlocks.add(block);
+      }
+      entries.push({
+        slot,
+        text,
+        tag: block.tagName,
+        initialViewport: state.initialBlocks.has(block),
+        anchor,
+      });
+    });
+    // The tree walker already visits text in document order.
+    const records = entries.map(({ anchor, ...entry }) => entry);
+    state.samples.push({ records });
+    return JSON.stringify({
+      blocks: records.map(({ text }) => text),
+      records,
+      samples: state.samples.map(({ records: sample }) => sample),
+      phaseSampleStartIndex: state.phaseSampleStartIndex,
+      blockCount: records.length,
+      actualUrl: location.href,
+      pageReceipt: (() => {
+        const navigation = performance.getEntriesByType("navigation")[0];
+        const responseStatus = Number(navigation?.responseStatus || 0);
+        const errorDocument = (
+          !["http:", "https:"].includes(location.protocol) ||
+          Boolean(document.querySelector(
+            "#main-frame-error, .interstitial-wrapper, #sub-frame-error",
+          ))
+        );
+        return {
+          actualUrl: location.href,
+          origin: location.origin,
+          readyState: document.readyState,
+          navigationType: String(navigation?.type || ""),
+          responseStatus: Number.isInteger(responseStatus) ? responseStatus : 0,
+          errorDocument,
+        };
+      })(),
+    });
+  };
+  window.__uiCloneCollectRuntimeText = collect;
+  return collect();
+})()"""
+
+_SWEEP_JS = r"""(async () => {
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  const maxSteps = 48;
+  const maxMs = 12000;
+  const stableNeeded = 3;
+  const started = performance.now();
+  const stepPx = Math.max(320, Math.floor(innerHeight * 0.7));
+  let mutations = 0;
+  let stable = 0;
+  let previous = "";
+  let steps = 0;
+  const observer = new MutationObserver((records) => { mutations += records.length; });
+  observer.observe(document.documentElement, {
+    attributes: true,
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
+  try {
+    window.__uiCloneCollectRuntimeText?.();
+    while (steps < maxSteps && performance.now() - started < maxMs) {
+      const height = Math.max(
+        document.body.scrollHeight,
+        document.documentElement.scrollHeight,
+      );
+      const maxY = Math.max(0, height - innerHeight);
+      const nextY = Math.min(maxY, scrollY + stepPx);
+      window.scrollTo(0, nextY);
+      await nextFrame();
+      await sleep(180);
+      await nextFrame();
+      window.__uiCloneCollectRuntimeText?.();
+      const currentHeight = Math.max(
+        document.body.scrollHeight,
+        document.documentElement.scrollHeight,
+      );
+      const signature = [
+        currentHeight,
+        (document.body.innerText || "").length,
+        document.getElementsByTagName("*").length,
+      ].join(":");
+      const atEnd = scrollY >= Math.max(0, currentHeight - innerHeight) - 2;
+      if (atEnd && mutations === 0 && signature === previous) stable += 1;
+      else stable = 0;
+      previous = signature;
+      mutations = 0;
+      steps += 1;
+      if (atEnd && stable >= stableNeeded) break;
+    }
+  } finally {
+    observer.disconnect();
+  }
+  const reachedEnd = scrollY >= Math.max(0, Math.max(document.body.scrollHeight, document.documentElement.scrollHeight) - innerHeight) - 2;
+  window.__uiCloneCollectRuntimeText?.();
+  // Phase comparison must start from a settled top-of-page state. Captured
+  // pages commonly set `scroll-behavior: smooth`; a single 250 ms wait then
+  // records a mid-reset viewport as a fake text phase (observed on GitHub
+  // Docs: exact final copy, but 102 vs 70 transient blocks). Force an instant
+  // reset and require two consecutive stable text catalogs before marking the
+  // phase window. These pre-window samples remain available as diagnostics.
+  const rootStyle = document.documentElement.style;
+  const bodyStyle = document.body?.style;
+  const priorRootScrollBehavior = rootStyle.getPropertyValue("scroll-behavior");
+  const priorRootScrollPriority = rootStyle.getPropertyPriority("scroll-behavior");
+  const priorBodyScrollBehavior = bodyStyle?.getPropertyValue("scroll-behavior") || "";
+  const priorBodyScrollPriority = bodyStyle?.getPropertyPriority("scroll-behavior") || "";
+  rootStyle.setProperty("scroll-behavior", "auto", "important");
+  bodyStyle?.setProperty("scroll-behavior", "auto", "important");
+  window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+  let topStable = 0;
+  let topSignature = "";
+  for (let topStep = 0; topStep < 16; topStep += 1) {
+    await nextFrame();
+    await sleep(150);
+    if (Math.abs(scrollY) > 1) {
+      window.scrollTo({ top: 0, left: 0, behavior: "auto" });
+    }
+    const rawTopSample = window.__uiCloneCollectRuntimeText?.() || "{}";
+    let currentTopSignature = "";
+    try {
+      currentTopSignature = JSON.stringify(
+        JSON.parse(rawTopSample).blocks || [],
+      );
+    } catch (_error) {
+      currentTopSignature = "";
+    }
+    if (
+      Math.abs(scrollY) <= 1 &&
+      currentTopSignature &&
+      currentTopSignature === topSignature
+    ) {
+      topStable += 1;
+    } else {
+      topStable = 0;
+    }
+    topSignature = currentTopSignature;
+    if (topStable >= 2) break;
+  }
+  if (priorRootScrollBehavior) {
+    rootStyle.setProperty(
+      "scroll-behavior",
+      priorRootScrollBehavior,
+      priorRootScrollPriority,
+    );
+  } else {
+    rootStyle.removeProperty("scroll-behavior");
+  }
+  if (bodyStyle) {
+    if (priorBodyScrollBehavior) {
+      bodyStyle.setProperty(
+        "scroll-behavior",
+        priorBodyScrollBehavior,
+        priorBodyScrollPriority,
+      );
+    } else {
+      bodyStyle.removeProperty("scroll-behavior");
+    }
+  }
+  const observedCatalogs = new Set(window.__uiCloneRuntimeTextState.samples.map(sample => JSON.stringify(sample.records.map(record => record.text))));
+  const phaseSamples = observedCatalogs.size > 1 ? 12 : 3;
+  window.__uiCloneRuntimeTextState.phaseSampleStartIndex =
+    window.__uiCloneRuntimeTextState.samples.length;
+  for (let phaseStep = 0; phaseStep < phaseSamples; phaseStep += 1) {
+    window.__uiCloneCollectRuntimeText?.();
+    await sleep(phaseSamples === 12 ? 500 : 60);
+    await nextFrame();
+  }
+  window.__uiCloneCollectRuntimeText?.();
+  return JSON.stringify({
+    steps,
+    phaseSamples,
+    quiescent: stable >= stableNeeded,
+    reachedEnd,
+    finalHeight: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight),
+  });
+})()"""
+
+
+def capture_text(session: str) -> dict[str, Any]:
+    """Capture one already-open page and retain all measured text states."""
+    from ui_clone.fast import qa
+
+    qa._eval_text(session, "(() => { delete window.__uiCloneRuntimeTextState; })()")
+    initial = qa._unwrap_eval_json(qa._eval_text(session, _COLLECT_JS))
+    if not isinstance(initial, dict):
+        raise ValueError("initial runtime text capture failed")
+    sweep = qa._unwrap_eval_json(qa._eval_text(session, _SWEEP_JS))
+    result = qa._unwrap_eval_json(qa._eval_text(session, _COLLECT_JS))
+    if not isinstance(result, dict) or not isinstance(sweep, dict):
+        raise ValueError("runtime text scroll/phase capture failed")
+    result["sweep"] = sweep
+    result["captureReceipt"] = result.pop("pageReceipt", {})
+    return result
+
+
+def _catalog(capture: dict[str, Any]) -> set[tuple[str, ...]]:
+    start = capture["phaseSampleStartIndex"]
+    return {tuple(r["text"] for r in sample) for sample in capture["samples"][start:]}
+
+
+def _scroll_catalog(
+    capture: dict[str, Any],
+) -> tuple[Counter[str], dict[tuple[str, ...], set[tuple[str, ...]]]]:
+    """Retain simultaneous copy counts and order without aligning unrelated frames."""
+    peak: Counter[str] = Counter()
+    orders: dict[tuple[str, ...], set[tuple[str, ...]]] = {}
+    for sample in capture["samples"]:
+        text = tuple(record["text"] for record in sample)
+        peak |= Counter(text)
+        orders.setdefault(tuple(sorted(text)), set()).add(text)
+    return peak, orders
+
+
+def _cycle(capture: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any] | None:
+    """Prove recurrence of the same text at the same DOM slot in one page."""
+    runs: list[tuple[int, bool, int]] = []
+    for index in range(capture["phaseSampleStartIndex"], len(capture["samples"])):
+        sample = capture["samples"][index]
+        at_slot = [r for r in sample if r["slot"] == candidate["slot"]]
+        if at_slot and (len(at_slot) != 1 or at_slot[0]["text"] != candidate["text"]):
+            return None
+        present = bool(at_slot)
+        if runs and runs[-1][1] == present:
+            run_start, state, length = runs[-1]
+            runs[-1] = (run_start, state, length + 1)
+        else:
+            runs.append((index, present, 1))
+    for first, middle, last in zip(runs, runs[1:], runs[2:]):
+        if first[1] == last[1] and first[1] != middle[1]:
+            present_run = first if first[1] else middle
+            absent_run = middle if first[1] else first
+            return {
+                "present": present_run[0],
+                "absent": absent_run[0],
+                "recurred": last[0],
+                "polarity": "present-absent-present" if first[1] else "absent-present-absent",
+                "absenceLength": absent_run[2],
+            }
+    return None
+
+
+def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
+    """Compare ordered text without dropping unmatched elements or values."""
+    violations: list[dict[str, Any]] = []
+    for side, capture in (("ref", ref), ("impl", impl)):
+        receipt = capture.get("captureReceipt", {})
+        status = receipt.get("responseStatus", 0)
+        start = capture.get("phaseSampleStartIndex")
+        if (
+            not isinstance(capture.get("blocks"), list)
+            or not isinstance(capture.get("records"), list)
+            or len(capture["blocks"]) != len(capture["records"])
+            or type(start) is not int
+            or start < 0
+            or start >= len(capture.get("samples", [])) - 2
+            or receipt.get("errorDocument")
+            or not 200 <= status < 400
+        ):
+            violations.append(
+                {
+                    "kind": f"{side}-capture-invalid",
+                    "detail": "visible text or navigation evidence missing",
+                }
+            )
+        if not capture.get("sweep", {}).get("reachedEnd", False):
+            violations.append(
+                {
+                    "kind": f"{side}-scroll-incomplete",
+                    "detail": "bounded sweep did not reach document end",
+                }
+            )
+    phase: dict[str, Any] = {"accepted": False, "reason": "exact-match"}
+    ref_blocks, impl_blocks = ref.get("blocks", []), impl.get("blocks", [])
+    if not violations:
+        ref_catalog, impl_catalog = _catalog(ref), _catalog(impl)
+        ref_peak, ref_orders = _scroll_catalog(ref)
+        impl_peak, impl_orders = _scroll_catalog(impl)
+        if ref_peak != impl_peak:
+            violations.append({"kind": "scroll-window-text-catalog-mismatch"})
+        if any(ref_orders[key] != impl_orders[key] for key in ref_orders.keys() & impl_orders.keys()):
+            violations.append({"kind": "scroll-window-text-order-mismatch"})
+        if ref_blocks == impl_blocks:
+            if ref_catalog != impl_catalog:
+                violations.append({"kind": "phase-window-text-catalog-mismatch"})
+        else:
+            phase["reason"] = "unproven-variance"
+            proof = []
+            matcher = SequenceMatcher(a=ref_blocks, b=impl_blocks, autojunk=False)
+            for kind, r0, r1, i0, i1 in matcher.get_opcodes():
+                if kind == "equal":
+                    continue
+                if (r1 - r0, i1 - i0) not in {(1, 0), (0, 1)}:
+                    break
+                candidate = ref["records"][r0] if r1 > r0 else impl["records"][i0]
+                if candidate["initialViewport"] or candidate["tag"] in {
+                    "H1",
+                    "H2",
+                    "H3",
+                    "P",
+                    "A",
+                    "BUTTON",
+                }:
+                    break
+                cycles = [_cycle(capture, candidate) for capture in (ref, impl)]
+                if any(cycle is None for cycle in cycles):
+                    break
+                ref_cycle, impl_cycle = cycles
+                assert ref_cycle is not None and impl_cycle is not None
+                proof.append(
+                    {
+                        "candidate": candidate,
+                        "matchedReferenceCandidatePresentSample": ref_cycle["present"],
+                        "matchedReferenceCandidateAbsentStartSample": ref_cycle["absent"],
+                        "matchedReferenceCandidateRecurredSample": ref_cycle["recurred"],
+                        "referenceCyclePolarity": ref_cycle["polarity"],
+                        "referenceAbsenceRunLength": ref_cycle["absenceLength"],
+                        "matchedImplementationCandidateSample": impl_cycle["present"],
+                        "matchedImplementationCandidateAbsentStartSample": impl_cycle["absent"],
+                        "matchedImplementationCandidateRecurredSample": impl_cycle["recurred"],
+                        "implementationCyclePolarity": impl_cycle["polarity"],
+                    }
+                )
+            else:
+                if proof and ref_catalog == impl_catalog:
+                    phase = {
+                        "accepted": True,
+                        "advisory": "bounded rendered phase variance confirmed",
+                        "proof": proof,
+                    }
+            if not phase["accepted"]:
+                violations.append({"kind": "canonical-block-sequence-mismatch"})
+    return {
+        "status": "fail" if violations else "pass",
+        "ref": ref,
+        "impl": impl,
+        "actualRefUrl": ref.get("actualUrl"),
+        "actualImplUrl": impl.get("actualUrl"),
+        "captureReceipt": {"ref": ref.get("captureReceipt"), "impl": impl.get("captureReceipt")},
+        "phaseVariance": phase,
+        "violations": violations,
+    }
+
+
+def _capture_url(
+    url: str, width: int, side: str, out_dir: Path, entry: dict[str, Any] | None,
+) -> dict[str, Any]:
+    from ui_clone.fast import qa, scroll_entry
+
+    session = "text-" + uuid.uuid4().hex[:16]
+    try:
+        qa._open_at_width(session, url, width)
+        if qa._inner_width(session) != width:
+            raise ValueError(f"{side} text capture viewport differs from QA")
+        if not qa.wait_intro_settle(session, out_dir / side / "intro", None):
+            raise ValueError(f"{side} text capture did not settle")
+        if entry is not None:
+            before = entry["before"][side]
+            expected = "button" if entry.get("activated") is True else "absent"
+            if (entry.get("status") not in ("pass", "fail")
+                    or before != {"url": url, "state": expected}):
+                raise ValueError(f"{side} text capture lacks measured entry state")
+            scroll_entry.replay(session, side, out_dir / side / "entry", entry["selector"],
+                                {side: url, "state": expected})
+        result = capture_text(session)
+        if result.get("actualUrl") != url:
+            raise ValueError(f"{side} text capture changed destination")
+        return result
+    finally:
+        qa._run_agent_browser(["agent-browser", "--session", session, "close"])
+
+
+def _failure(exc: Exception) -> dict[str, Any]:
+    return {
+        "name": "runtime-text-sequence",
+        "pass": False,
+        "status": "unmeasurable",
+        "detail": f"runtime text capture failed: {exc}",
+    }
+
+
+def check_urls(
+    ref_url: str, impl_url: str, out_dir: Path, *, width: int = 1440,
+    entry: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Capture fresh, uniquely owned sessions without altering QA measurement pages."""
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ref_future = pool.submit(_capture_url, ref_url, width, "ref", out_dir, entry)
+            impl_future = pool.submit(_capture_url, impl_url, width, "impl", out_dir, entry)
+            artifact = compare_text(ref_future.result(), impl_future.result())
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "runtime-text-sequence.json").write_text(
+            json.dumps(artifact, indent=2), encoding="utf-8"
+        )
+        return {
+            "name": "runtime-text-sequence",
+            "pass": artifact["status"] == "pass",
+            "status": "unmeasurable"
+            if any(
+                v["kind"].endswith(("-capture-invalid", "-scroll-incomplete"))
+                for v in artifact["violations"]
+            )
+            else artifact["status"],
+            "detail": "ordered rendered text and phase samples match"
+            if artifact["status"] == "pass"
+            else ", ".join(v["kind"] for v in artifact["violations"]),
+            "artifact": str(out_dir / "runtime-text-sequence.json"),
+        }
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        return _failure(exc)
+
+
+def check_text(
+    ref_session: str, impl_session: str, out_dir: Path, *, entry: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Resolve observed URLs, then delegate to independently captured pages."""
+    from ui_clone.fast import qa
+
+    pages = [
+        qa._unwrap_eval_json(
+            qa._eval_text(session, "(() => JSON.stringify({url: location.href}))()")
+        )
+        for session in (ref_session, impl_session)
+    ]
+    urls: list[str] = []
+    for page in pages:
+        url = page.get("url") if isinstance(page, dict) else None
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            return _failure(ValueError("missing observed HTTP(S) page URL"))
+        urls.append(url)
+    width = qa._inner_width(ref_session)
+    if width <= 0:
+        return _failure(ValueError("missing observed viewport width"))
+    return check_urls(urls[0], urls[1], out_dir, width=width, entry=entry)
+
+
+def main() -> int:
+    """Invoke the same check independently for focused browser regressions."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("ref_url")
+    parser.add_argument("impl_url")
+    parser.add_argument("out_dir", type=Path)
+    parser.add_argument("--width", type=int, default=1440)
+    args = parser.parse_args()
+    row = check_urls(args.ref_url, args.impl_url, args.out_dir, width=args.width)
+    print(json.dumps(row))
+    return 0 if row["pass"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
