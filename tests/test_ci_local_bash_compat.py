@@ -15,7 +15,8 @@ TEST_PARITY = ROOT / "scripts" / "ci" / "test-parity.sh"
 
 def test_serial_motion_tests_are_required_after_npm_ci() -> None:
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert workflow.index("run: npm ci") < workflow.index("run: bash scripts/ci/ci-local.sh --motion")
+    integration = workflow.split("\n  integration:\n", 1)[1].split("\n  security:\n", 1)[0]
+    assert integration.index("run: npm ci") < integration.index("run: bash scripts/ci/ci-local.sh --motion")
     source = CI_LOCAL.read_text(encoding="utf-8")
     assert '"${MOTION_TESTS[@]}" -n 0' in source
     assert source.count('"${MOTION_IGNORE[@]}"') == 2
@@ -25,6 +26,34 @@ def test_serial_motion_tests_are_required_after_npm_ci() -> None:
     )
     assert proc.returncode != 0
     assert "motion requires Chrome or Chromium" in proc.stderr
+
+
+def test_native_browser_cases_run_only_in_the_serial_job() -> None:
+    # Capture the real pytest arguments, then stop before running nested tests.
+    probe = """
+    node() { return 0; }
+    uv() { printf 'arg=%s\\n' "$@"; return 1; }
+    env() { uv "$@"; }  # Capture the optional BASH_COMPAT wrapper too.
+    source "$0"
+    """
+
+    def arguments(*flags: str) -> list[str]:
+        proc = subprocess.run(
+            ["bash", "-c", probe, str(CI_LOCAL), *flags],
+            env={**os.environ, "UI_RE_SKIP_CI_LOCAL": "0", "UI_CLONE_CHROMIUM_PATH": "/bin/bash", "BASH_COMPAT": ""},
+            capture_output=True, text=True, timeout=15,
+        )
+        assert proc.returncode != 0
+        return [line[4:] for line in (proc.stdout + proc.stderr).splitlines() if line.startswith("arg=")]
+
+    reveal = "tests/test_native_reveal.py"
+    scene = "tests/test_scene_trace.py::test_native_browser_matrix_pairing_and_draw_noninterference"
+    motion = arguments("--motion")
+    assert motion.count(reveal) == motion.count(scene) == 1
+    for default in (arguments(), arguments("--quiet")):
+        assert "--ignore=" + reveal in default
+        assert "--deselect=" + scene in default
+        assert "--ignore=tests/test_scene_trace.py" not in default
 
 
 def test_ci_local_scopes_bash_compat_to_pytest_children() -> None:

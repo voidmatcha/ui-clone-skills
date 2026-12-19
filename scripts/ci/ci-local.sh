@@ -87,9 +87,16 @@ fi
 # Run timing-sensitive Chromium fixtures without xdist peers. The Actions
 # integration job installs npm dependencies and requires this lane explicitly.
 MOTION_TESTS=(tests/test_timed_viewport.py tests/test_input_wheel.py tests/test_interaction_probe.py
-  tests/test_scroll_settle_browser.py)
+  tests/test_scroll_settle_browser.py tests/test_native_reveal.py
+  tests/test_scene_trace.py::test_native_browser_matrix_pairing_and_draw_noninterference)
 MOTION_IGNORE=()
-for file in "${MOTION_TESTS[@]}"; do MOTION_IGNORE+=("--ignore=$file"); done
+for target in "${MOTION_TESTS[@]}"; do
+  # Keep the Node-only cases in mixed modules in the npm-free test job.
+  case "$target" in
+    *::*) MOTION_IGNORE+=("--deselect=$target") ;;
+    *)    MOTION_IGNORE+=("--ignore=$target") ;;
+  esac
+done
 motion_browser="${UI_CLONE_CHROMIUM_PATH:-${AGENT_BROWSER_EXECUTABLE_PATH:-}}"
 if [ -z "$motion_browser" ]; then
   motion_browser="$(command -v google-chrome || command -v chromium || true)"

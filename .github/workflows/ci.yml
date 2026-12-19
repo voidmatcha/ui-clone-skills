@@ -62,7 +62,7 @@ jobs:
       - name: Install node dependencies
         run: npm ci
 
-      - name: Serial Chromium motion regressions
+      - name: Serial Chromium motion, native reveal and WebGL regressions
         run: bash scripts/ci/ci-local.sh --motion
 
       # The remaining integration check drives playwright-core directly,
