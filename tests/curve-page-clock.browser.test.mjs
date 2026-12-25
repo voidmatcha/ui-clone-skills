@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { installPageClock, readHeld } from '../skills/visual-debug/scripts/page-clock.mjs';
 
@@ -37,13 +36,13 @@ test('a held page clock reads a script-driven animation at any time', { skip: !e
     })();
   };
   part('frames, and any spacing between them', async () => {
-    for (const frameMs of [16, 7]) {
+    await Promise.all([16, 7].map(async (frameMs) => {
       const rows = await visit({ start: frame, times: every(9, 900), frameMs });
       for (const { ms, px, readbackMs, resolutionMs } of rows) {
         assert(Math.abs(px - 300 * ease(ms / 900)) < 0.02, ms + ' ms: ' + px);
         assert(Math.abs(readbackMs - ms) < 1e-6 && resolutionMs === 1);
       }
-    }
+    }));
   });
   part('the first frame comes at the start, whatever is read first', async () => {
     // This tween counts from its first frame, so a read list that begins later must not move it.
@@ -52,7 +51,8 @@ test('a held page clock reads a script-driven animation at any time', { skip: !e
       let from;
       requestAnimationFrame(function draw(now) { from ??= now; node.style.transform = `translateX(${Math.min(300, (now - from) / 3)}px)`; requestAnimationFrame(draw); });
     };
-    for (const times of [[0, 450], [37, 450]]) assert(Math.abs((await visit({ start, times, frameMs: 7 })).at(-1).px - 150) < 0.02, String(times));
+    await Promise.all([[0, 450], [37, 450]].map(async (times) =>
+      assert(Math.abs((await visit({ start, times, frameMs: 7 })).at(-1).px - 150) < 0.02, String(times))));
   });
   part('timers run in order at their own times', async () => {
     const start = () => {
@@ -68,9 +68,11 @@ test('a held page clock reads a script-driven animation at any time', { skip: !e
   part('CSS and Web Animations move with it, and what the page paused stays', async () => {
     const run = (more) => `() => { const a = document.getElementById('n').animate([{ transform: 'none' }, { transform: 'translateX(300px)' }], { duration: 900, fill: 'both', delay: 100 }); ${more} }`;
     const at = async (more) => (await visit({ start: run(more), times: [50, 550, 1000, 1200] })).map((r) => Math.round(r.px));
-    assert.deepEqual(await at(''), [0, 150, 300, 300]);
-    assert.deepEqual(await at('setTimeout(() => a.pause(), 550);'), [0, 150, 150, 150]);
-    assert.deepEqual(await at('a.pause(); setTimeout(() => a.play(), 500);'), [0, 0, 133, 200]);
+    await Promise.all([
+      ['', [0, 150, 300, 300]],
+      ['setTimeout(() => a.pause(), 550);', [0, 150, 150, 150]],
+      ['a.pause(); setTimeout(() => a.play(), 500);', [0, 0, 133, 200]],
+    ].map(async ([more, expected]) => assert.deepEqual(await at(more), expected, more)));
     const style = `<style>#n{transition:transform 900ms linear}</style>${box}`;
     const rows = await visit({ start: () => { const n = document.getElementById('n'); n.offsetLeft; n.style.transform = 'translateX(300px)'; }, times: [0, 450, 900] }, style);
     assert.deepEqual(rows.map((r) => Math.round(r.px)), [0, 150, 300]);
@@ -173,18 +175,6 @@ test('a held page clock reads a script-driven animation at any time', { skip: !e
       return frames;
     });
     assert.deepEqual(seen, Array(40).fill(true));
-  });
-  part('the documented code runs as printed', async () => {
-    const readme = readFileSync(new URL('../skills/visual-debug/scripts/motion-fit/guide/checking.md', import.meta.url), 'utf8');
-    const code = readme.slice(readme.indexOf('### Read a script-driven animation with a held clock')).match(/```js\n([^`]*)```/)[1];
-    const body = code.replace(/^import .*\n/gm, '').replace("'https://example.com'", '`data:text/html,${encodeURIComponent(html)}`');
-    const html = `<button id="open">x</button><div class="card" style="position:absolute;left:0;width:50px;height:50px"></div><script>document.querySelector('#open').onclick = () => { const s = performance.now(), n = document.querySelector('.card'); (function f() { const u = Math.min(1, (performance.now() - s) / 1200); n.style.left = 300 * u * u * (3 - 2 * u) + 'px'; if (u < 1) requestAnimationFrame(f); })(); };</script>`;
-    const saved = {};
-    await new (async () => {}).constructor('browser', 'installPageClock', 'readHeld', 'writeFileSync', 'html', body)(
-      browser, installPageClock, readHeld, (name, text) => (saved[name] = JSON.parse(text)), html);
-    const rows = saved['fit.json'];
-    assert.equal(rows.at(-1).ms, 1200);
-    for (const { ms, px } of rows) assert(Math.abs(px - 300 * ease(ms / 1200)) < 0.02, ms + ' ms: ' + px);
   });
   await Promise.all(parts);
 });

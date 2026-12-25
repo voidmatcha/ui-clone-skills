@@ -40,14 +40,19 @@ def test_curve_library_node_regressions(lane: str) -> None:
     # Bound the work per timeout as the suite grows. Keep batches serial
     # so pytest workers cannot multiply the Node concurrency limit.
     command = [_node(), "--test", f"--test-concurrency={1 if browser else 2}"]
-    # Browser files wait for real frames, so fewer of them fill a batch.
-    batch_size = 2 if browser else 24
+    # Browser files wait for real frames, so each one is a batch of its own.
+    batch_size = 1 if browser else 24
     for start in range(0, len(files), batch_size):
         batch = files[start:start + batch_size]
-        result = subprocess.run(
-            [*command, *map(str, batch)], cwd=ROOT,
-            capture_output=True, text=True, timeout=60,
-        )
+        try:
+            result = subprocess.run(
+                [*command, *map(str, batch)], cwd=ROOT,
+                capture_output=True, text=True, timeout=60,
+            )
+        except subprocess.TimeoutExpired as error:
+            # Without its output, a slow batch looks the same as a stuck one.
+            shown = error.stdout.decode(errors="replace") if isinstance(error.stdout, bytes) else error.stdout
+            pytest.fail(f"{error}\n{shown or 'no output'}")
         assert result.returncode == 0, result.stdout + result.stderr
 
 
