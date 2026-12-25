@@ -72,3 +72,19 @@ test('wrong input is refused before a browser starts', async () => {
     assert.equal(code, 1, err);
   }
 });
+
+// The other engines run only where Playwright's builds of them are installed.
+for (const engine of ['firefox', 'webkit']) {
+  const { createRequire } = await import('node:module');
+  const installed = existsSync(createRequire(import.meta.url)('playwright-core')[engine].executablePath());
+  test(`find-motion gives the same verdicts in ${engine}`, { skip: !installed && `${engine} is not installed`, timeout: 60000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'find-motion-engine-'));
+    const css = (delay, blue) => `<!doctype html><style>body{margin:0}i{position:absolute;top:20px;left:0;width:40px;height:40px;animation:go .2s linear both}i:nth-child(2){top:80px;animation-delay:${delay}ms}i:nth-child(3){top:140px;animation-delay:${2 * delay}ms}@keyframes go{from{transform:translateX(0);background:rgb(0,0,0)}to{transform:translateX(200px);background:rgb(0,0,${blue})}}</style><p><i></i><i></i><i></i></p>`;
+    for (const [name, html] of [['a', css(64, 255)], ['b', css(64, 255)], ['c', css(128, 155)]]) writeFileSync(join(dir, `${name}.html`), html);
+    const run = (copy) => new Promise((done) => { const out = join(dir, `out-${copy}`); const job = spawn(process.execPath, [command, '--url', pathToFileURL(join(dir, 'a.html')).href, '--copy', pathToFileURL(join(dir, `${copy}.html`)).href, '--watch-ms', '480', '--browser', engine, '--out', out]); let err = ''; job.stderr.on('data', (d) => (err += d)); job.on('close', (code) => done({ code, err, ...(existsSync(join(out, 'result.json')) ? JSON.parse(readFileSync(join(out, 'result.json'), 'utf8')) : {}) })); });
+    const [same, other] = await Promise.all([run('b'), run('c')]);
+    assert.deepEqual([same.code, same.verdict, same.browser, same.paired, same.staggers[0].intervalMs], [0, 'match', engine, 3, 64], same.err);
+    assert.deepEqual([other.code, other.verdict, other.staggers[0].copyIntervalMs], [3, 'mismatch', 128], other.err);
+    rmSync(dir, { recursive: true, force: true });
+  });
+}

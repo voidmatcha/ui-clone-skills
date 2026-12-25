@@ -13,7 +13,7 @@ import { parseArgs } from 'node:util';
 import { installPageClock, readHeld } from './page-clock.mjs';
 
 const usage = `find-motion.mjs --url URL --watch-ms N --out DIR [--copy URL] [--click CSS | --scroll-to PX] [--strip]
-  [--step-ms 16] [--lead-ms 1000] [--max-error-px 0.5] [--width 1440] [--height 900] [--reduced-motion]
+  [--step-ms 16] [--lead-ms 1000] [--max-error-px 0.5] [--width 1440] [--height 900] [--reduced-motion] [--browser chromium|firefox|webkit]
 Needs playwright-core in the current project and Chromium (UI_CLONE_CHROMIUM_PATH names one). URLs are http, https or file.
 Without --click or --scroll-to the time starts at load. With one, the page first runs for --lead-ms and the action comes at time 0, after one reading at minus one step.
 Reads x, y, width, height (page px), opacity, text and background colour and the numbers of clip-path of every element in view, every --step-ms. A child that a moving parent carries is left out.
@@ -22,7 +22,7 @@ so a layout offset is reported apart from the motion. --strip adds strip.png, th
 Exit 0 match (or, without --copy, something moves), 3 mismatch, 2 not measured, 1 wrong input. Opacity and alpha count 100 to a px, a colour channel 100/255.
 lagMs says the copy does about the same thing that much later. An exact shift within one step is not told apart from a match and is counted on its own.
 DIR/result.json has every element. Read one of them closely with check-motion.mjs and its "selector".
-What a canvas draws, shadow roots, filters and masks are not read. notRead counts the canvases in view. Chromium only.
+What a canvas draws, shadow roots, filters and masks are not read. notRead counts the canvases in view. Firefox and WebKit use Playwright's own builds.
 A match covers the elements and times read. It accepts no clone.`;
 const exits = { match: 0, moving: 0, 'not-measured': 2, mismatch: 3 };
 const names = ['x', 'y', 'width', 'height', 'opacity', ...['color', 'background'].flatMap((n) => ['R', 'G', 'B', 'A'].map((c) => n + c)), 'clip1', 'clip2', 'clip3', 'clip4'];
@@ -253,12 +253,13 @@ export function judge({ original, copy, times, budget }) {
 
 async function main(argv) {
   const text = { type: 'string' }, flag = { type: 'boolean' };
-  const { values: v } = parseArgs({ args: argv, options: { url: text, copy: text, click: text, out: text, 'scroll-to': text, 'watch-ms': text, 'step-ms': text, 'lead-ms': text, 'max-error-px': text, width: text, height: text, strip: flag, 'reduced-motion': flag, help: flag } });
+  const { values: v } = parseArgs({ args: argv, options: { url: text, copy: text, click: text, out: text, 'scroll-to': text, 'watch-ms': text, 'step-ms': text, 'lead-ms': text, 'max-error-px': text, width: text, height: text, strip: flag, 'reduced-motion': flag, browser: text, help: flag } });
   if (v.help) return console.log(usage);
   const whole = (value, low, high) => Number.isInteger(value) && value >= low && value <= high;
   const watchMs = Number(v['watch-ms']), stepMs = Number(v['step-ms'] ?? 16), leadMs = Number(v['lead-ms'] ?? 1000), budget = Number(v['max-error-px'] ?? 0.5);
   const scrollTo = v['scroll-to'] === undefined ? null : Number(v['scroll-to']), width = Number(v.width ?? 1440), height = Number(v.height ?? 900);
-  if (!v.url || !v.out || !whole(watchMs, 100, 20000) || !whole(stepMs, 4, 100) || !whole(leadMs, 0, 20000) || !(budget > 0) || !whole(width, 320, 3840) || !whole(height, 320, 2160) ||
+  const engine = v.browser ?? 'chromium';
+  if (!v.url || !v.out || !['chromium', 'firefox', 'webkit'].includes(engine) || !whole(watchMs, 100, 20000) || !whole(stepMs, 4, 100) || !whole(leadMs, 0, 20000) || !(budget > 0) || !whole(width, 320, 3840) || !whole(height, 320, 2160) ||
     (scrollTo !== null && (!whole(scrollTo, 0, 1e6) || v.click))) throw Error(usage);
   for (const url of [v.url, v.copy]) if (url !== undefined && !/^(https?|file|data):/.test(url)) throw Error(`Give a full http, https or file URL instead of ${url}`);
   const out = resolve(v.out);
@@ -269,7 +270,7 @@ async function main(argv) {
   }
   if (!playwright) throw Error('Install playwright-core in this project, or run from the ui-clone-skills checkout.');
   const executablePath = process.env.UI_CLONE_CHROMIUM_PATH;
-  const browser = await playwright.chromium.launch(executablePath ? { executablePath } : { channel: process.env.UI_CLONE_BROWSER_CHANNEL ?? 'chrome' });
+  const browser = await playwright[engine].launch(engine !== 'chromium' ? {} : executablePath ? { executablePath } : { channel: process.env.UI_CLONE_BROWSER_CHANNEL ?? 'chrome' });
   const times = Array.from({ length: Math.floor(watchMs / stepMs) + 1 }, (_, i) => i * stepMs), acts = v.click !== undefined || scrollTo !== null;
   const readAt = acts ? [-stepMs, ...times] : times;
   const visit = async (url, shots) => {
@@ -305,7 +306,7 @@ async function main(argv) {
     const urls = [v.url, ...(v.copy ? [v.copy] : [])], rounds = [await Promise.all(urls.map((url) => visit(url))), await Promise.all(urls.map((url) => visit(url)))];
     const seen = [rounds[0][0], rounds[1][0], rounds[0][1], rounds[1][1]].filter(Boolean);
     const result = { ...judge({ original: seen.slice(0, 2).map((s) => s.tracks), copy: v.copy ? seen.slice(2).map((s) => s.tracks) : null, times: readAt, budget }),
-      watchMs, stepMs, budgetPx: budget, notRead: { canvasesInView: Math.max(...seen.map((s) => s.canvases)) }, action: v.click !== undefined ? { click: v.click } : scrollTo !== null ? { scrollTo } : 'load', diagnosticOnly: true, acceptanceEligible: false };
+      watchMs, stepMs, budgetPx: budget, browser: engine, notRead: { canvasesInView: Math.max(...seen.map((s) => s.canvases)) }, action: v.click !== undefined ? { click: v.click } : scrollTo !== null ? { scrollTo } : 'load', diagnosticOnly: true, acceptanceEligible: false };
     if (seen.some((s) => s.full)) result.note = 'More than 6000 elements were in view. The rest were not read.';
     mkdirSync(out, { recursive: true });
     writeFileSync(join(out, 'tracks.json'), JSON.stringify({ times: readAt, original: seen[0].tracks, copy: seen[2]?.tracks ?? null }) + '\n');
