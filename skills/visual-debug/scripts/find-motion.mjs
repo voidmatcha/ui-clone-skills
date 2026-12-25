@@ -16,21 +16,26 @@ const usage = `find-motion.mjs --url URL --watch-ms N --out DIR [--copy URL] [--
   [--step-ms 16] [--lead-ms 1000] [--max-error-px 0.5] [--width 1440] [--height 900] [--reduced-motion]
 Needs playwright-core in the current project and Chromium (UI_CLONE_CHROMIUM_PATH names one). URLs are http, https or file.
 Without --click or --scroll-to the time starts at load. With one, the page first runs for --lead-ms and the action comes at time 0, after one reading at minus one step.
-Reads x, y, width, height (page px) and opacity of every element in view, every --step-ms. A child that a moving parent carries is left out.
+Reads x, y, width, height (page px), opacity, text and background colour and the numbers of clip-path of every element in view, every --step-ms. A child that a moving parent carries is left out.
 --copy elements are paired by their text, else by tag and resting place. Each pair is compared after its resting places are aligned,
 so a layout offset is reported apart from the motion. --strip adds strip.png, the motion as one picture.
-Exit 0 match (or, without --copy, something moves), 3 mismatch, 2 not measured, 1 wrong input. The opacity budget is --max-error-px / 100.
+Exit 0 match (or, without --copy, something moves), 3 mismatch, 2 not measured, 1 wrong input. Opacity and alpha count 100 to a px, a colour channel 100/255.
 lagMs says the copy does about the same thing that much later. An exact shift within one step is not told apart from a match and is counted on its own.
 DIR/result.json has every element. Read one of them closely with check-motion.mjs and its "selector".
-Colour, clip-path, canvas and shadow roots are not read. A match covers the elements and times read. It accepts no clone.`;
+What a canvas draws, shadow roots, filters and masks are not read. notRead counts the canvases in view. Chromium only.
+A match covers the elements and times read. It accepts no clone.`;
 const exits = { match: 0, moving: 0, 'not-measured': 2, mismatch: 3 };
-const names = ['x', 'y', 'width', 'height', 'opacity'];
+const names = ['x', 'y', 'width', 'height', 'opacity', ...['color', 'background'].flatMap((n) => ['R', 'G', 'B', 'A'].map((c) => n + c)), 'clip1', 'clip2', 'clip3', 'clip4'];
+// What one unit of a channel weighs against a px, and the change below which it stands still.
+const weigh = (c) => (c < 4 || c > 12 ? 1 : c === 4 || c === 8 || c === 12 ? 100 : 100 / 255), still = (c) => (c < 4 || c > 12 ? 0.02 : c === 4 || c === 8 || c === 12 ? 0.002 : 0.5);
 const round = (value) => Math.round(value * 1e3) / 1e3;
 
 /** Runs in the page: sample() reads every element in view, collect() returns those that changed. */
 const probe = `(() => {
   const skip = /^(SCRIPT|STYLE|LINK|META|TITLE|HEAD|NOSCRIPT|TEMPLATE|BR|SOURCE|TRACK|OPTION)$/, rows = new Map(), marks = new Map(), self = new Set();
-  const near = 200, round = (v) => Math.round(v * 1e3) / 1e3;
+  const near = 200, round = (v) => Math.round(v * 1e3) / 1e3, still = (c) => (c < 4 || c > 12 ? 0.02 : c === 4 || c === 8 || c === 12 ? 0.002 : 0.5);
+  // The first four numbers of a colour or a clip-path, as the browser gives them. An rgb() without alpha is opaque.
+  const four = (value, alpha) => { const n = (value.match(/-?\\d*\\.?\\d+(?:e-?\\d+)?/g) ?? []).slice(0, 4).map(Number); while (n.length < 4) n.push(n.length === 3 ? alpha : 0); return n; };
   let count = 0, full = false;
   const path = (el) => {
     const parts = [];
@@ -57,9 +62,10 @@ const probe = `(() => {
           rows.set(el, row = []);
         }
         const css = shown && getComputedStyle(el);
-        row[count] = shown ? [round(r.x + scrollX), round(r.y + scrollY), round(r.width), round(r.height), css.visibility === 'hidden' ? 0 : round(+css.opacity)] : null;
+        row[count] = shown ? [round(r.x + scrollX), round(r.y + scrollY), round(r.width), round(r.height), css.visibility === 'hidden' ? 0 : round(+css.opacity),
+          ...four(css.color, 1), ...four(css.backgroundColor, 1), ...(css.clipPath === 'none' ? [0, 0, 0, 0] : four(css.clipPath, 0))] : null;
         if (self.has(el)) continue;
-        const mark = [el.getAttribute('class'), el.getAttribute('style'), el.getAttribute('transform'), css && css.transform + css.translate + css.rotate + css.scale].join('|');
+        const mark = [el.getAttribute('class'), el.getAttribute('style'), el.getAttribute('transform'), css && css.transform + css.translate + css.rotate + css.scale + css.clipPath].join('|');
         if (animated.has(el) || (marks.has(el) && marks.get(el) !== mark)) self.add(el);
         marks.set(el, mark);
       }
@@ -69,7 +75,7 @@ const probe = `(() => {
       const changed = new Map();
       for (const [el, row] of rows) {
         const filled = Array.from({ length: count }, (_, i) => row[i] ?? null), first = filled.find(Boolean);
-        if (!first || !filled.some((v, i) => !v !== !filled[0] || (v && v.some((n, c) => Math.abs(n - first[c]) > (c === 4 ? 0.002 : 0.02))))) continue;
+        if (!first || !filled.some((v, i) => !v !== !filled[0] || (v && v.some((n, c) => Math.abs(n - first[c]) > still(c))))) continue;
         changed.set(el, filled);
       }
       const order = [...changed.keys()];
@@ -96,7 +102,7 @@ export function ownMotion(tracks) {
     if (!p || t.rows.some((r, i) => !r !== !p.rows[i])) return true;
     if (t.own === false) return false;
     const both = t.rows.map((r, i) => [r, p.rows[i]]).filter(([r]) => r);
-    if (!steady(both.map(([r]) => r[4]), 0.002)) return true;
+    if (names.some((_, c) => c >= 4 && both[0][0][c] !== undefined && !steady(both.map(([r]) => r[c]), still(c)))) return true;
     const rigid = [0, 1].every((c) => steady(both.map(([r, q]) => r[c] - q[c]), 0.05)) && [2, 3].every((c) => steady(both.map(([r]) => r[c]), 0.05));
     const scaled = both.every(([, q]) => q[2] > 0 && q[3] > 0) && [0, 1].every((c) =>
       steady(both.map(([r, q]) => (r[c] - q[c]) / q[c + 2]), 2e-3) && steady(both.map(([r, q]) => r[c + 2] / q[c + 2]), 2e-3));
@@ -108,7 +114,8 @@ export function ownMotion(tracks) {
 export function describe(track, times) {
   const channels = {};
   names.forEach((name, c) => {
-    const seen = track.rows.map((r, i) => [times[i], r?.[c]]).filter(([, v]) => v !== undefined), eps = c === 4 ? 0.002 : 0.02;
+    const seen = track.rows.map((r, i) => [times[i], r?.[c]]).filter(([, v]) => v !== undefined), eps = still(c);
+    if (!seen.length) return;
     const from = seen.findIndex(([, v]) => Math.abs(v - seen[0][1]) > eps), to = seen.findLastIndex(([, v]) => Math.abs(v - seen.at(-1)[1]) > eps);
     if (from < 0) return;
     channels[name] = { from: seen[0][1], to: seen.at(-1)[1], startMs: seen[from - 1][0], endMs: seen[Math.min(seen.length - 1, to + 1)][0] };
@@ -143,11 +150,11 @@ export function compareTracks(a, b, times) {
     if (!r !== !q) { if (worst.channel !== 'present') worst = { largestDifference: null, channel: 'present', atMs: times[i] }; return; }
     if (!r || worst.channel === 'present') return;
     names.forEach((name, c) => {
-      const px = Math.abs(q[c] - (offset[c] ?? 0) - r[c]) * (c === 4 ? 100 : 1);
-      if (px > worst.largestDifference) worst = { largestDifference: round(c === 4 ? px / 100 : px), scaled: px, channel: name, atMs: times[i] };
+      const px = Math.abs(q[c] - (offset[c] ?? 0) - r[c]) * weigh(c);
+      if (px > (worst.scaled ?? 0)) worst = { largestDifference: round(px / weigh(c)), scaled: px, channel: name, atMs: times[i] };
     });
   });
-  const { scaled = worst.largestDifference === null ? Infinity : 0, ...shown } = worst;
+  const { scaled = worst.channel === 'present' ? Infinity : 0, ...shown } = worst;
   return { ...shown, scaled, restOffset: Object.fromEntries(offset.map((v, c) => [names[c], round(v)]).filter(([, v]) => v)) };
 }
 
@@ -288,7 +295,7 @@ async function main(argv) {
       }
       if (shots) options.after = async (ms) => shots.frames.push([ms, (await page.screenshot({ type: 'jpeg', quality: 80 })).toString('base64')]);
       await readHeld(page, options);
-      return shots ? null : await page.evaluate(() => window.__motionProbe.collect());
+      return shots ? null : await page.evaluate(() => ({ ...window.__motionProbe.collect(), canvases: [...document.querySelectorAll('canvas')].filter((c) => { const r = c.getBoundingClientRect(); return r.width * r.height > 0 && r.bottom > 0 && r.top < innerHeight; }).length }));
     } finally {
       await context.close();
     }
@@ -298,7 +305,7 @@ async function main(argv) {
     const urls = [v.url, ...(v.copy ? [v.copy] : [])], rounds = [await Promise.all(urls.map((url) => visit(url))), await Promise.all(urls.map((url) => visit(url)))];
     const seen = [rounds[0][0], rounds[1][0], rounds[0][1], rounds[1][1]].filter(Boolean);
     const result = { ...judge({ original: seen.slice(0, 2).map((s) => s.tracks), copy: v.copy ? seen.slice(2).map((s) => s.tracks) : null, times: readAt, budget }),
-      watchMs, stepMs, budgetPx: budget, action: v.click !== undefined ? { click: v.click } : scrollTo !== null ? { scrollTo } : 'load', diagnosticOnly: true, acceptanceEligible: false };
+      watchMs, stepMs, budgetPx: budget, notRead: { canvasesInView: Math.max(...seen.map((s) => s.canvases)) }, action: v.click !== undefined ? { click: v.click } : scrollTo !== null ? { scrollTo } : 'load', diagnosticOnly: true, acceptanceEligible: false };
     if (seen.some((s) => s.full)) result.note = 'More than 6000 elements were in view. The rest were not read.';
     mkdirSync(out, { recursive: true });
     writeFileSync(join(out, 'tracks.json'), JSON.stringify({ times: readAt, original: seen[0].tracks, copy: seen[2]?.tracks ?? null }) + '\n');

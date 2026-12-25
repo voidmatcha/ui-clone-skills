@@ -9,7 +9,6 @@ import { fitMotion } from '../skills/visual-debug/scripts/motion-fit/index.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const cli = join(root, 'skills/visual-debug/scripts/motion-fit/cli.mjs');
-const budget = 0.5;
 
 const answers = new Map();
 function workspace(t) {
@@ -48,7 +47,7 @@ test('a refusal keeps its wording and adds the rows and the time to correct', (t
   const change = (rows, at, value) => rows.map((r, i) => (i === at ? { ...r, ...value } : r));
   const ordered = (rows) => [...rows].sort((a, b) => a.ms - b.ms);
   const held7 = held.filter((_, i) => i !== 7);
-  const bare = (rows) => rows.map(({ readbackMs, resolutionMs, ...r }) => r);
+  const bare = (rows) => rows.map(({ readbackMs: _readbackMs, resolutionMs: _resolutionMs, ...r }) => r);
   const inSeconds = (rows) => rows.map((r) => ({ ...r, readbackMs: r.ms / 1000 }));
   const seconds = (n, of, example) => 'Conflicting recorded clock evidence: ' + n + ' of ' + of + ' readbacks are neither the requested ' +
     'time nor its seconds round trip, for example ' + example + ' ms. The source may have kept moving, its clock may round, or the readback ' +

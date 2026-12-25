@@ -31,6 +31,7 @@ export function installPageClock() {
   const timer = (repeats) => (callback, delay, ...args) => {
     // Browsers wait at least 4 ms once timers are nested more than five deep.
     const nested = level + 1, wait = Math.max(nested > 5 ? 4 : 0, repeats ? 1 : 0, Number(delay) || 0);
+    // oxlint-disable-next-line no-eval -- browsers evaluate string timer callbacks in global scope
     const run = () => (typeof callback === 'function' ? callback(...args) : (0, eval)(callback));
     timers.set(++id, { at: now + wait, every: repeats ? wait : 0, nested, run });
     return id;
@@ -156,6 +157,7 @@ export function installPageClock() {
           const clock = clockOf(frame);
           // An iframe that is removed or loads another page never answers.
           const gone = new Promise((done) => {
+            // oxlint-disable-next-line no-unused-expressions -- the ternary either polls again or resolves
             (function look() { if (!over) clockOf(frame) === clock ? nativeFrame(look) : done(); })();
           });
           return clock && Promise.race([clock.to(clock.now() + ms - from), gone]);

@@ -16,7 +16,7 @@ export function clockOptions(args) {
   if (args.includes('--stream') || args.includes('--dispatch'))
     throw Error('Native recording and dispatch options do not apply to the virtual clock');
   const options = parseWheelScene(args);
-  const { stream, dispatch, ...plan } = options.plan;
+  const { stream: _stream, dispatch: _dispatch, ...plan } = options.plan;
   if (plan.durationMs % 400 || plan.durationMs < 800 || plan.durationMs > 4800)
     throw Error('Use a multiple of 400 ms in 800..4800');
   const targetsMs = [];

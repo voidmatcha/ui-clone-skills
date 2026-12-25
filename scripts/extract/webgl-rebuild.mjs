@@ -564,7 +564,7 @@ export async function captureWebgl(options) {
     fs.writeFileSync(path.join(out, 'renderer.mjs'), rendererSource(), { flag: 'wx' });
     fs.writeFileSync(
       path.join(out, 'index.html'),
-      '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Recovered WebGL surface</title><style>html,body{margin:0}canvas{width:100vw;height:100vh;display:block}</style><canvas></canvas><script type="module">import {mountWebgl} from "./renderer.mjs";window.renderer=await mountWebgl(document.querySelector("canvas"));<\/script>',
+      '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Recovered WebGL surface</title><style>html,body{margin:0}canvas{width:100vw;height:100vh;display:block}</style><canvas></canvas><script type="module">import {mountWebgl} from "./renderer.mjs";window.renderer=await mountWebgl(document.querySelector("canvas"));</script>',
       { flag: 'wx' },
     );
     console.log(

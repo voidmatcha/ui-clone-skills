@@ -298,6 +298,7 @@ export async function recordPng(input, injected = {}) {
     await queue;
     if (!failure && visibility) {
       try {
+        // oxlint-disable-next-line no-unsafe-finally -- the throw is caught by the enclosing try inside this finally block
         if (navigating) throw new Error('Navigation did not finish before recording stopped');
         receipt.finalState = await visibility();
       } catch (error) { stop('final-state-failed', error); }

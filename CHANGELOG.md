@@ -3,8 +3,8 @@
 ## [0.9.3] - 2026-12-26
 
 - Add `ui-clone find-motion`, which needs no selector. It holds the page's
-  clock, performs one load, click or scroll and reads the box and opacity of
-  every element in view at each step. It lists the elements that move by
+  clock, performs one load, click or scroll and reads the box, opacity, colours and
+  `clip-path` of every element in view at each step. It lists the elements that move by
   themselves, leaves out children that a moving parent carries, and gives the
   interval of each stagger. With `--copy` it pairs each element with the
   copy's, compares them at the same times and names a different easing, a
@@ -14,6 +14,9 @@
   The result is diagnostic and changes no completion verdict.
 
 - Let `readHeld` run a callback after each read while the page stands still.
+
+- Lint the JavaScript with oxlint in the local CI, with only the rules for code
+  that is certainly wrong. Remove the unused imports and variables it found.
 
 ## [0.9.2] - 2026-12-25
 

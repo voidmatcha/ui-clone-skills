@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fitMotion } from '../skills/visual-debug/scripts/motion-fit/index.js';
 
 const train = Array.from({ length: 17 }, (_, i) => ({ ms: 50 + i * 20, px: 80 - i * 5 }));
 const between = train.slice(1).map(({ ms, px }) => ({ ms: ms - 10, px: px + 2.5 }));

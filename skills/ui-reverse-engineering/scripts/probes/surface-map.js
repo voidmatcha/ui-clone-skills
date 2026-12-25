@@ -134,7 +134,7 @@ function surfaceMap() {
     const kind = classifyCanvas(canvas);
     const style = getComputedStyle(canvas);
     return {
-      id, surface: kind, route: /^WEBG/.test(kind) ? 'gpu-rebuild' : 'inspect-raster-runtime',
+      id, surface: kind, route: kind.startsWith('WEBG') ? 'gpu-rebuild' : 'inspect-raster-runtime',
       selector: selectorFor(canvas), rect: roundedRect(mapped), coveragePct: coverage(mapped),
       ...semanticIdentity(canvas),
       fullscreenHero: coverage(mapped) > 70 && mapped.top < viewport.h / 2,

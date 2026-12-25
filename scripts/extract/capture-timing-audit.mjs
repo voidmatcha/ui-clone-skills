@@ -24,6 +24,7 @@ async function installClock(page) {
     window.requestAnimationFrame = cb => { queue.set(++id, cb); return id; };
     window.cancelAnimationFrame = key => queue.delete(key);
     window.__uiCloneFrame = () => {
+      // oxlint-disable-next-line unicorn/no-useless-spread -- snapshot: callbacks queue new frames during the loop
       for (const key of [...queue.keys()]) {
         const cb = queue.get(key);
         if (cb) { queue.delete(key); cb(performance.now()); }

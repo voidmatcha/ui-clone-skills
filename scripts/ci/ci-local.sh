@@ -208,6 +208,14 @@ else
     skills/visual-debug/scripts/replay-track-compare.py || fail "ruff"
 fi
 
+# 3b. JavaScript lint (oxlint, definite errors only; rules in .oxlintrc.json)
+# The version is pinned here and fetched by npx, so the test job needs no install.
+if [ "$QUIET" = "1" ]; then
+  run_quiet "oxlint" npx --yes oxlint@1.99.0 --quiet
+else
+  npx --yes oxlint@1.99.0 --quiet || fail "oxlint"
+fi
+
 # 4. Shell syntax check
 # Use bash 4+ explicitly. macOS ships bash 3.2 as /bin/bash, which mis-lexes
 # quoted heredocs containing apostrophes (a known 3.2 bug). All target hosts

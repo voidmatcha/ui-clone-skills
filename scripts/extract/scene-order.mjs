@@ -14,7 +14,7 @@ export function orderOptions(args) {
   if (i < 0 || !['controlled', 'native'].includes(clock) || args.includes('--stream') || args.includes('--dispatch'))
     throw Error('Declare --clock native or controlled without stream or dispatch flags');
   const options = parseWheelScene([...args.slice(0, i), ...args.slice(i + 2)]);
-  const { stream, dispatch, ...plan } = options.plan;
+  const { stream: _stream, dispatch: _dispatch, ...plan } = options.plan;
   if (clock === 'controlled' && (plan.durationMs % 400 || plan.durationMs < 800 || plan.durationMs > 4800))
     throw Error('Controlled duration must be a multiple of 400 in 800..4800');
   return { ...options, plan: { ...plan, clock } };

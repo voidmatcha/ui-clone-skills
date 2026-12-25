@@ -235,12 +235,6 @@ test('stable observations do not resolve a missing source interval', () => {
 });
 
 
-const observedAt = (ms, px = ms) => ({ ms, px, readbackMs: ms, resolutionMs: 1, subjectKey: 'slide' });
-const recoil = (ms) => 100 * Math.cos(23 * ((ms - 100) / 900)) * Math.exp(-3 * ((ms - 100) / 900));
-const recoilRows = Array.from({ length: 91 }, (_, i) => {
-  const ms = 100 + 10 * i;
-  return observedAt(ms, recoil(ms));
-});
 
 
 

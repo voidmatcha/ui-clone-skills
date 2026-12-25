@@ -882,7 +882,7 @@
   // [width, height] of the image inside the box for cover/contain/auto/explicit
   // lengths + percentages. (No backslash regex — split on single spaces, the
   // form getComputedStyle serialises.)
-  function sizeLen(tok, boxDim, natDim) {
+  function sizeLen(tok, boxDim) {
     if (tok === "auto" || tok === "") return null;
     if (tok.charAt(tok.length - 1) === "%") return boxDim * (parseFloat(tok) / 100);
     var v = parseFloat(tok);
@@ -900,8 +900,8 @@
       return [natW * sc2, natH * sc2];
     }
     var toks = s.split(" ").filter(function (t) { return t.length; });
-    var w = sizeLen(toks[0] || "auto", box.width, natW);
-    var h = sizeLen(toks[1] || "auto", box.height, natH);
+    var w = sizeLen(toks[0] || "auto", box.width);
+    var h = sizeLen(toks[1] || "auto", box.height);
     if (w === null && h === null) { w = natW; h = natH; }
     else if (w === null) { w = natW * (h / natH); }
     else if (h === null) { h = natH * (w / natW); }

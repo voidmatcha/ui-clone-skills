@@ -6,10 +6,6 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  fitMotion,
-  fitSeekableMotion,
-  playback,
-  samplePlayback,
   sampleCubic,
 } from '../skills/visual-debug/scripts/motion-fit/index.js';
 
@@ -21,21 +17,6 @@ const curve = (ms) =>
     : 100 - 160 * sampleCubic((ms - bend) / (850 - bend), [0.3, 0.18, 0.75, 0.9]);
 const observe = (ms) => ({ ms, px: curve(ms) });
 const samples = clock.map(observe);
-const opts = { sourceKeyframeTimesMs: [bend] };
-const train = [
-  [0, 0],
-  [3, 0],
-  [8, 0],
-  [14, 0],
-  [27.47, 0],
-  [27.53, 7],
-  [34, 7],
-  [47.47, 7],
-  [47.53, 14],
-  [54, 14],
-  [67.499, 14],
-  [67.5, 21],
-].map(([ms, px]) => ({ ms, px }));
 
 
 

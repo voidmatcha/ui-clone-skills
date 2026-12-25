@@ -27,7 +27,7 @@ CLAUDE.md          Thin Claude Code entrypoint that imports this file
 ## Verification before commit
 
 ```
-[] bash scripts/ci/ci-local.sh — 0 failures (mirrors GitHub Actions; runs pytest + mypy + ruff + shell + review)
+[] bash scripts/ci/ci-local.sh — 0 failures (mirrors GitHub Actions; runs pytest + mypy + ruff + oxlint + shell + review)
 [] bash scripts/ci/pre-push-security.sh — 0 blockers (security + cross-ref + version sync + lockfile freshness)
 ```
 
@@ -44,6 +44,10 @@ checker defects, invalid measurements, and implementation defects in the report;
 a checker regression passing does not establish that the original clone is done.
 
 ## Rules
+
+### Lint
+- Python: ruff and mypy. JavaScript: `npx --yes oxlint@1.99.0` with `.oxlintrc.json`, which keeps only the rules for code that is certainly wrong. Silence one line with `// oxlint-disable-next-line <rule> -- <reason>`, never a whole file.
+- The Matchakit copies are linted in Matchakit, not here.
 
 ### Language
 - All skill docs (`skills/**/*.md`), README, CHANGELOG, eval fixtures (`skills/*/evals/*.json`): **English only**. Enforced by `scripts/ci/review.sh` language check.

@@ -48,7 +48,8 @@ use the installed `ui-reverse-engineering/scripts/ui-clone.mjs` in place of
 ### Find what moves
 
 `find-motion` needs no selector. It holds the page's clock, performs one action
-and reads the box and opacity of every element in view at each step. It lists
+and reads the box, opacity, colours and `clip-path` of every element in view at
+each step. It lists
 the elements that move by themselves and the interval of each stagger:
 
 ```bash
@@ -71,8 +72,8 @@ tag and resting place, and compared at the same times:
 
 `--strip` saves `strip.png`, up to eight frames across the movement with the
 copy below the original. Each page is opened twice, so allow about half a
-minute for a heavy site. Colour, `clip-path`, canvas and shadow roots are not
-read. The result is diagnostic and never changes the completion verdict.
+minute for a heavy site. What a canvas draws, shadow roots, filters and masks
+are not read, and `notRead` counts the canvases in view. It runs in Chromium. The result is diagnostic and never changes the completion verdict.
 Read one listed element closely with `check-motion` and its `selector`.
 
 ### Measure one animation

@@ -82,7 +82,7 @@ function tokensProbe(options) {
     if (style.backdropFilter && style.backdropFilter !== 'none') record('filters', 'backdrop:' + style.backdropFilter, selector);
     record('blendModes', style.mixBlendMode, selector);
     if (style.zIndex !== 'auto' && /^(fixed|sticky|absolute|relative)$/.test(style.position)) record('zIndex', style.zIndex + ' (' + style.position + ')', selector);
-    if (/px$/.test(style.maxWidth || '')) record('maxWidths', style.maxWidth, selector);
+    if ((style.maxWidth || '').endsWith('px')) record('maxWidths', style.maxWidth, selector);
   }
   try {
     const body = getComputedStyle(D.body);
