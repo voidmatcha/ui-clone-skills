@@ -18,6 +18,9 @@ rows whose pixels still differ; rerun only those.
 When QA cannot find a target or canvas on the clone, add the reference class it names
 to the element you rebuilt for it, then rerun QA. The class identifies; it proves nothing.
 Then report. Do not retry `UNMEASURABLE` rows or wait for a quieter computer.
+To name the elements behind a wrong delay, easing or stagger, run
+`node "$UI_CLONE_ROOT/bin/ui-clone" find-motion --url <url> --copy <impl-url> --watch-ms 3000 --out <new dir>`
+from load, and again with `--scroll-to <px>` or `--click <css>`. It is diagnostic and changes no row.
 
 Require React entry/authored components and conflict-free Tailwind. Static HTML/
 TypeScript or page-sized strings in React do not prove component reconstruction.

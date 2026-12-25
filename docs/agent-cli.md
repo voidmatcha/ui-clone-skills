@@ -45,6 +45,36 @@ use the installed `ui-reverse-engineering/scripts/ui-clone.mjs` in place of
   indicates a timely window, 2 means outside or inconclusive and 1 means
   input or tooling error. Preserve the original diagnostic and all failures.
 
+### Find what moves
+
+`find-motion` needs no selector. It holds the page's clock, performs one action
+and reads the box and opacity of every element in view at each step. It lists
+the elements that move by themselves and the interval of each stagger:
+
+```bash
+node bin/ui-clone find-motion --url URL --copy COPY_URL \
+  --scroll-to 1800 --watch-ms 2000 --strip --out tmp/reveal
+```
+
+Leave the action out for motion that begins on load, or use `--click CSS`.
+With `--copy`, each element is paired with the copy's by its text, or else by
+tag and resting place, and compared at the same times:
+
+- `mismatch` (exit 3) names each element with its largest difference, when it
+  happens, and `lagMs` when the copy does about the same thing later. It also
+  names a stagger with another interval and an element with text that moves in
+  one page only.
+- `not-measured` (exit 2) means nothing moved, or a moving element without
+  text found no pair.
+- `match` (exit 0) covers the elements and times read. An element that differs
+  between two visits of one page is listed and left out.
+
+`--strip` saves `strip.png`, up to eight frames across the movement with the
+copy below the original. Each page is opened twice, so allow about half a
+minute for a heavy site. Colour, `clip-path`, canvas and shadow roots are not
+read. The result is diagnostic and never changes the completion verdict.
+Read one listed element closely with `check-motion` and its `selector`.
+
 ### Measure one animation
 
 `check-motion` opens a page, triggers one element and prints the easing that

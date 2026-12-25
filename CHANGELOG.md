@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.9.3] - 2026-12-26
+
+- Add `ui-clone find-motion`, which needs no selector. It holds the page's
+  clock, performs one load, click or scroll and reads the box and opacity of
+  every element in view at each step. It lists the elements that move by
+  themselves, leaves out children that a moving parent carries, and gives the
+  interval of each stagger. With `--copy` it pairs each element with the
+  copy's, compares them at the same times and names a different easing, a
+  delay (`lagMs`), a stagger with another interval and an element that moves
+  in one page only. `--strip` saves the movement as one picture. Each page is
+  read twice, and what differs between the two visits is listed and left out.
+  The result is diagnostic and changes no completion verdict.
+
+- Let `readHeld` run a callback after each read while the page stands still.
+
 ## [0.9.2] - 2026-12-25
 
 - Rewrite the README in four languages around what a new visitor needs first,

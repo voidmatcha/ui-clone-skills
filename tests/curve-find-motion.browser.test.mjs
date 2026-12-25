@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const command = fileURLToPath(new URL('../skills/visual-debug/scripts/find-motion.mjs', import.meta.url));
+// Three cards rise one after another, a box slides with a label that only rides on it, and a button opens a panel.
+const page = ({ gap = 80, ease = 'ease-out', panel = '0px' } = {}) => `<!doctype html><style>
+body{margin:0}.card{position:absolute;top:40px;width:80px;height:60px;animation:rise .4s ${ease} both}
+@keyframes rise{from{transform:translateY(120px);opacity:0}}
+#box{position:absolute;top:300px;left:0;width:200px;height:50px;animation:slide .5s linear both}@keyframes slide{to{transform:translateX(300px)}}
+#panel{position:absolute;top:500px;left:${panel};width:100px;height:0;transition:height .2s linear}#panel.open{height:120px}
+#far{position:absolute;top:2600px;left:0;width:50px;height:50px}</style>
+<ul>${[0, 1, 2].map((i) => `<li class="card" style="left:${i * 100}px;animation-delay:${i * gap}ms">Card ${i}</li>`).join('')}</ul>
+<div id="box"><span id="label">rides</span></div><button id="go" style="position:absolute;top:400px">Open</button><div id="panel"></div><div id="far"></div>
+<script>document.querySelector('#go').onclick = () => document.querySelector('#panel').classList.add('open');
+addEventListener('scroll', () => { document.querySelector('#far').style.transform = 'translateX(' + scrollY / 10 + 'px)'; });</script>`;
+
+test('one command finds what moves and compares each element with a copy', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'find-motion-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pages = { original: page(), same: page({ panel: '7px' }), late: page({ gap: 144 }), eased: page({ ease: 'ease-in' }) };
+  for (const [name, html] of Object.entries(pages)) writeFileSync(join(dir, name + '.html'), html);
+  const url = (name) => pathToFileURL(join(dir, name + '.html')).href;
+  const run = (name, { copy, more = [], watch = '720' } = {}) => new Promise((done) => {
+    const out = join(dir, 'out-' + name), job = spawn(process.execPath, [command, '--url', url('original'), '--watch-ms', watch, '--out', out, ...(copy ? ['--copy', url(copy)] : []), ...more]);
+    let stdout = '', stderr = '';
+    job.stdout.on('data', (d) => (stdout += d));
+    job.stderr.on('data', (d) => (stderr += d));
+    job.on('close', (code) => done({ code, out, stderr, ...(stdout && JSON.parse(stdout)) }));
+  });
+  const [alone, same, late, eased, click, scroll, still] = await Promise.all([run('alone'), run('same', { copy: 'same', more: ['--strip'] }), run('late', { copy: 'late' }), run('eased', { copy: 'eased' }),
+    run('click', { copy: 'same', more: ['--click', '#go', '--lead-ms', '800'], watch: '320' }), run('scroll', { copy: 'same', more: ['--scroll-to', '1500', '--lead-ms', '800'], watch: '160' }),
+    run('still', { more: ['--reduced-motion', '--lead-ms', '800', '--scroll-to', '0'], watch: '160' })]);
+  // The label does nothing itself and is left out. The three cards are one stagger.
+  assert.deepEqual([alone.code, alone.verdict, alone.moving, alone.elements.map((e) => e.selector.split(' > ').at(-1)).sort()], [0, 'moving', 4, ['#box', 'li:nth-of-type(1)', 'li:nth-of-type(2)', 'li:nth-of-type(3)']], alone.stderr);
+  assert.deepEqual(alone.staggers, [{ parent: 'body > ul', members: 3, intervalMs: 80 }]);
+  assert.deepEqual(alone.elements.find((e) => e.selector === '#box').channels, { x: { from: 0, to: 300, startMs: 0, endMs: 512 } });
+  assert.deepEqual([alone.diagnosticOnly, alone.acceptanceEligible], [true, false]);
+  assert.deepEqual([same.code, same.verdict, same.paired, same.mismatched, same.staggers[0].copyIntervalMs], [0, 'match', 4, 0, 80], same.stderr);
+  assert(existsSync(join(same.out, 'strip.png')) && same.strip.timesMs.length >= 2 && same.strip.timesMs.length <= 8);
+  // A wrong delay: the same motion later, and another interval for the group.
+  assert.deepEqual([late.code, late.verdict, late.mismatched, late.staggers[0].copyIntervalMs], [3, 'mismatch', 2, 144], late.stderr);
+  assert.deepEqual(late.elements.filter((e) => e.copy.verdict === 'mismatch').map((e) => e.copy.lagMs).sort(), [128, 64]);
+  // Another easing ends in the same place at the same time, and no shift in time explains it.
+  assert.deepEqual([eased.code, eased.verdict, eased.mismatched, eased.staggers[0].copyIntervalMs], [3, 'mismatch', 3, 80], eased.stderr);
+  assert(eased.elements.every((e) => e.copy.verdict === 'match' || e.copy.lagMs === undefined));
+  assert.equal(JSON.parse(readFileSync(join(eased.out, 'result.json'), 'utf8')).elements.length, 4);
+  // After the click only the panel moves. It rests 7 px to the side in the copy, which is told apart from its motion.
+  assert.deepEqual([click.code, click.verdict, click.moving, click.elements[0].selector, click.elements[0].channels.height.to], [0, 'match', 1, '#panel', 120], click.stderr);
+  assert.deepEqual(click.elements[0].copy.restOffset, { x: 7 });
+  // What a scroll moves at once is seen whichever frame it lands in.
+  assert.deepEqual([scroll.code, scroll.verdict, scroll.elements.map((e) => [e.selector, e.channels.x.to])], [0, 'match', [['#far', 150]]], scroll.stderr);
+  assert.deepEqual([still.code, still.verdict], [2, 'not-measured'], still.stderr);
+});
+
+test('wrong input is refused before a browser starts', async () => {
+  const run = (args) => new Promise((done) => { const job = spawn(process.execPath, [command, ...args]); let err = ''; job.stderr.on('data', (d) => (err += d)); job.on('close', (code) => done([code, err])); });
+  for (const args of [[], ['--url', 'https://example.com', '--out', 'x', '--watch-ms', '50'], ['--url', 'example.com', '--out', 'x', '--watch-ms', '500'],
+    ['--url', 'https://example.com', '--out', 'x', '--watch-ms', '500', '--click', '#a', '--scroll-to', '10'], ['--url', 'https://example.com', '--out', tmpdir(), '--watch-ms', '500']]) {
+    const [code, err] = await run(args);
+    assert.equal(code, 1, err);
+  }
+});
