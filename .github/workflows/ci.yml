@@ -113,7 +113,9 @@ jobs:
           version: "latest"
 
       - name: Audit locked Python dependencies
-        run: uv audit --locked
+        # Pillow's ImageMath can crash on a crafted image. Nothing here uses ImageMath and no fixed
+        # release exists. This exception ends by itself once one does.
+        run: uv audit --locked --ignore-until-fixed GHSA-rr9w-vmjp-9cg9
 
       # Keep the credential-free audit above mandatory. Report Snyk availability
       # separately and use the locked Python environment instead of Poetry.
