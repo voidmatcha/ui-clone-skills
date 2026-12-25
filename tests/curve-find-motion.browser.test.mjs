@@ -92,3 +92,21 @@ for (const engine of ['firefox', 'webkit']) {
     rmSync(dir, { recursive: true, force: true });
   });
 }
+
+test('a start shifted after a load is not measured, and after a click it is a difference', { timeout: 60000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'find-motion-shift-'));
+  // Three boxes slide one after another on load, and one more slides after a click. `late` delays every one of them.
+  const html = (late) => `<!doctype html><style>body{margin:0}i{position:absolute;left:0;width:40px;height:40px;background:#000;animation:go .2s linear both}
+i:nth-of-type(1){top:20px;animation-delay:${late}ms}i:nth-of-type(2){top:80px;animation-delay:${late + 64}ms}i:nth-of-type(3){top:140px;animation-delay:${late + 128}ms}
+@keyframes go{from{transform:translateX(0)}to{transform:translateX(200px)}}
+b{position:absolute;top:300px;left:0;width:40px;height:40px;background:#000;transition:transform .2s linear ${late}ms}.on b{transform:translateX(200px)}</style>
+<p><i></i><i></i><i></i></p><button id="go" onclick="document.body.className='on'">go</button><b></b>`;
+  writeFileSync(join(dir, 'a.html'), html(0));
+  writeFileSync(join(dir, 'b.html'), html(160));
+  const run = (name, more) => new Promise((done) => { const out = join(dir, name); const job = spawn(process.execPath, [command, '--url', pathToFileURL(join(dir, 'a.html')).href, '--copy', pathToFileURL(join(dir, 'b.html')).href, '--watch-ms', '640', '--out', out, ...more]); let err = ''; job.stderr.on('data', (d) => (err += d)); job.on('close', (code) => done({ code, err, ...(existsSync(join(out, 'result.json')) ? JSON.parse(readFileSync(join(out, 'result.json'), 'utf8')) : {}) })); });
+  const [load, click] = await Promise.all([run('load', []), run('click', ['--click', '#go', '--lead-ms', '1200'])]);
+  assert.deepEqual([load.code, load.verdict, load.commonLagMs, load.sharedBy, load.mismatched], [2, 'not-measured', 160, 3, 3], load.err);
+  assert.match(load.reason, /160 ms later in the copy\. After a load the start follows loading time/);
+  assert.deepEqual([click.code, click.verdict, click.mismatched, click.elements[0].copy.lagMs], [3, 'mismatch', 1, 160], click.err);
+  rmSync(dir, { recursive: true, force: true });
+});

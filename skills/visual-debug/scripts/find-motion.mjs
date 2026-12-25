@@ -211,7 +211,7 @@ export function scrollGap(original, copy, times, budget) {
     varies: twins.some((t) => t.px > budget), ...(between.px > budget ? { largestGapPx: between.px, atMs: between.atMs, originalAt: between.a, copyAt: between.b } : {}) };
 }
 
-export function judge({ original, copy, times, budget }) {
+export function judge({ original, copy, times, budget, afterLoad = false }) {
   const start = (track) => { const c = describe(track, times); return Math.min(...Object.values(c).map((v) => v.startMs)); };
   const split = ([first, second]) => {
     // The same page twice: a track without its twin, or away from it, is not a fact about the page.
@@ -242,7 +242,7 @@ export function judge({ original, copy, times, budget }) {
     partner.set(ta, tb);
     // Read every step, a change is timed to one step. A copy within one step of the original is not told apart.
     const lag = scaled <= budget ? null : lagOf(ta, tb, times, budget, scaled), near = Boolean(lag?.exact) && Math.abs(lag.ms) <= times[1] - times[0];
-    rows.get(ta).copy = { label: tb.label, selector: tb.selector, pairedBy: by, ...difference, ...(lag ? { lagMs: lag.ms } : {}), verdict: scaled <= budget ? 'match' : near ? 'within-one-step' : 'mismatch' };
+    rows.get(ta).copy = { label: tb.label, selector: tb.selector, pairedBy: by, ...difference, ...(lag ? { lagMs: lag.ms, ...(lag.exact ? { lagExact: true } : {}) } : {}), verdict: scaled <= budget ? 'match' : near ? 'within-one-step' : 'mismatch' };
   }
   const lone = (tracks, used) => tracks.filter((t) => !used.has(t) && !unsure.has(t));
   const missing = lone(a.steady, partner), extra = lone(b.steady, new Set(partner.values()));
@@ -255,13 +255,19 @@ export function judge({ original, copy, times, budget }) {
   const late = staggered.filter((s) => s.copyIntervalMs !== null && Math.abs(s.copyIntervalMs - s.intervalMs) > step).length;
   // A lone element with text is a fact. Without text, the pairing may have failed instead.
   const named = [...missing, ...extra].filter((t) => t.text).length, unpaired = missing.length + extra.length - named;
-  const verdict = wrong || late || named ? 'mismatch' : unpaired || !a.steady.length ? 'not-measured' : 'match';
+  // One exact shift shared by the elements that differ: the same sequence, started at another time.
+  const shifts = elements.filter((e) => e.copy?.verdict === 'mismatch' && e.copy.lagExact).map((e) => e.copy.lagMs), common = shifts.length >= 2 && shifts.every((ms) => Math.abs(ms - shifts[0]) <= step) ? shifts[0] : null;
+  // After a load the start follows loading time, which a held clock does not fix. A click or a scroll starts the motion itself, so there a shift is a difference.
+  const startOnly = afterLoad && common !== null && shifts.length === wrong && !late && !named;
+  const verdict = startOnly ? 'not-measured' : wrong || late || named ? 'mismatch' : unpaired || !a.steady.length ? 'not-measured' : 'match';
   const left = new Set([...a.varies, ...b.varies, ...unsure]).size;
   const aside = (close ? ` ${close} of them only after a shift in time of at most one ${step} ms step.` : '') + (left ? ` ${left} more, counted in both pages, differ between two visits of one page and were not compared.` : '');
-  const reason = verdict === 'match' ? `All ${pairs.length} steadily moving elements stay within ${budget} px of the copy at the ${times.length} times read.${aside}`
-    : verdict === 'mismatch' ? [wrong && `${wrong} of ${pairs.length} paired elements move differently` + (elements.filter((e) => e.copy?.verdict === 'mismatch' && e.copy.lagMs).length === wrong ? ', each the same motion at another time (lagMs)' : ''), late && `${late} staggers have another interval`, named && `${named} elements with text move in one page only`].filter(Boolean).join('; ') + '.'
+  const when = (ms) => `${Math.abs(ms)} ms ${ms < 0 ? 'earlier' : 'later'} in the copy`;
+  const reason = startOnly ? `All ${wrong} differing elements move as in the original, ${when(common)}. After a load the start follows loading time, so the start is not measured here. Time it from a click or a scroll.`
+    : verdict === 'match' ? `All ${pairs.length} steadily moving elements stay within ${budget} px of the copy at the ${times.length} times read.${aside}`
+    : verdict === 'mismatch' ? [wrong && `${wrong} of ${pairs.length} paired elements move differently` + (elements.filter((e) => e.copy?.verdict === 'mismatch' && e.copy.lagMs).length === wrong ? ', each the same motion at another time (lagMs)' : '') + (common !== null ? `, ${shifts.length} of them ${when(common)}` : ''), late && `${late} staggers have another interval`, named && `${named} elements with text move in one page only`].filter(Boolean).join('; ') + '.'
       : !a.steady.length ? 'Nothing steady moved in the original. Check the action and --watch-ms.' : `${unpaired} moving elements without text have no pair, so the copy is not measured in full.${aside}`;
-  return { verdict, reason, ...result, moving: rows.size, paired: pairs.length, mismatched: wrong, withinOneStep: close, staggers: staggered, missingInCopy: missing.map(short), extraInCopy: extra.map(short), copyVariesBetweenVisits: b.varies.map(short), elements };
+  return { verdict, reason, ...result, ...(common !== null ? { commonLagMs: common, sharedBy: shifts.length } : {}), moving: rows.size, paired: pairs.length, mismatched: wrong, withinOneStep: close, staggers: staggered, missingInCopy: missing.map(short), extraInCopy: extra.map(short), copyVariesBetweenVisits: b.varies.map(short), elements };
 }
 
 async function main(argv) {
@@ -318,7 +324,7 @@ async function main(argv) {
     // Two rounds, one after the other: visits that share a moment also share what the network and the hour did to them.
     const urls = [v.url, ...(v.copy ? [v.copy] : [])], rounds = [await Promise.all(urls.map((url) => visit(url))), await Promise.all(urls.map((url) => visit(url)))];
     const seen = [rounds[0][0], rounds[1][0], rounds[0][1], rounds[1][1]].filter(Boolean);
-    const result = { ...judge({ original: seen.slice(0, 2).map((s) => s.tracks), copy: v.copy ? seen.slice(2).map((s) => s.tracks) : null, times: readAt, budget }),
+    const result = { ...judge({ original: seen.slice(0, 2).map((s) => s.tracks), copy: v.copy ? seen.slice(2).map((s) => s.tracks) : null, times: readAt, budget, afterLoad: !acts }),
       watchMs, stepMs, budgetPx: budget, browser: engine, notRead: { canvasesInView: Math.max(...seen.map((s) => s.canvases)) }, action: v.click !== undefined ? { click: v.click } : scrollTo !== null ? { scrollTo } : 'load', diagnosticOnly: true, acceptanceEligible: false };
     result.pageScroll = scrollGap(seen.slice(0, 2).map((s) => s.scroll), v.copy ? seen.slice(2).map((s) => s.scroll) : null, readAt, budget);
     if (result.pageScroll.varies) Object.assign(result, { verdict: 'not-measured', reason: 'A page is scrolled to different places on two visits, so the places of its elements cannot be compared.' });
