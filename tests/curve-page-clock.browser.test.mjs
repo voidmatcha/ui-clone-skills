@@ -9,12 +9,22 @@ const box = '<div id="n" style="position:absolute;left:0;width:50px;height:50px"
 const read = () => document.getElementById('n').getBoundingClientRect().left;
 const every = (step, end) => Array.from({ length: end / step + 1 }, (_, i) => i * step);
 
-test('a held page clock reads a script-driven animation at any time', { skip: !executablePath, concurrency: true }, async (t) => {
+// The parts wait for frames, not for the processor, so the open pages set the limit and not the cores.
+test('a held page clock reads a script-driven animation at any time', { skip: !executablePath, concurrency: 16 }, async (t) => {
   const browser = await chromium.launch({ headless: true, executablePath });
   t.after(() => browser.close());
   const context = await browser.newContext();
   await context.addInitScript(installPageClock);
   // Every visit is a page of its own, so the parts wait for rendering at the same time.
+  // With 36 pages open, Chrome on Linux drew one or two of them once a second for good.
+  const newPage = context.newPage.bind(context), waiting = [];
+  let free = 12;
+  context.newPage = async () => {
+    if (free > 0) free -= 1; else await new Promise((go) => waiting.push(go));
+    const page = await newPage();
+    page.once('close', () => { if (waiting.length) waiting.shift()(); else free += 1; });
+    return page;
+  };
   const parts = [], part = (name, run) => parts.push(t.test(name, run));
   const visit = async (options, html = box) => {
     const page = await context.newPage();
@@ -174,6 +184,7 @@ test('a held page clock reads a script-driven animation at any time', { skip: !e
       }
       return frames;
     });
+    await page.close();
     assert.deepEqual(seen, Array(40).fill(true));
   });
   await Promise.all(parts);
