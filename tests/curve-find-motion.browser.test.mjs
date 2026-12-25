@@ -8,12 +8,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const command = fileURLToPath(new URL('../skills/visual-debug/scripts/find-motion.mjs', import.meta.url));
 // Three cards rise one after another, a box slides with a label that only rides on it, and a button opens a panel.
-const page = ({ gap = 80, ease = 'ease-out', panel = '0px', blue = 255, clip = 100 } = {}) => `<!doctype html><style>
+const page = ({ gap = 80, ease = 'ease-out', panel = '0px', blue = 255, clip = 100, far = 2600 } = {}) => `<!doctype html><style>
 body{margin:0}.card{position:absolute;top:40px;width:80px;height:60px;animation:rise .4s ${ease} both}
 @keyframes rise{from{transform:translateY(120px);opacity:0}}
 #box{position:absolute;top:300px;left:0;width:200px;height:50px;animation:slide .5s linear both}@keyframes slide{to{transform:translateX(300px)}}
 #panel{position:absolute;top:500px;left:${panel};width:100px;height:0;transition:height .2s linear}#panel.open{height:120px}
-#far{position:absolute;top:2600px;left:0;width:50px;height:50px}
+#far{position:absolute;top:${far}px;left:0;width:50px;height:50px}
 #tint{position:absolute;top:600px;width:60px;height:30px;background:rgb(0,0,0);transition:background-color .2s linear}.open~#tint{background:rgb(0,0,${blue})}
 #wipe{position:absolute;top:650px;width:60px;height:30px;background:#888;clip-path:inset(0 ${clip}% 0 0);transition:clip-path .2s linear}.open~#wipe{clip-path:inset(0 0% 0 0)}</style>
 <ul>${[0, 1, 2].map((i) => `<li class="card" style="left:${i * 100}px;animation-delay:${i * gap}ms">Card ${i}</li>`).join('')}</ul>
@@ -24,7 +24,7 @@ addEventListener('scroll', () => { document.querySelector('#far').style.transfor
 test('one command finds what moves and compares each element with a copy', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'find-motion-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const pages = { original: page(), same: page({ panel: '7px' }), late: page({ gap: 144 }), eased: page({ ease: 'ease-in' }), tinted: page({ blue: 155, clip: 60 }) };
+  const pages = { original: page(), same: page({ panel: '7px' }), late: page({ gap: 144 }), eased: page({ ease: 'ease-in' }), tinted: page({ blue: 155, clip: 60 }), short: page({ far: 2000 }) };
   for (const [name, html] of Object.entries(pages)) writeFileSync(join(dir, name + '.html'), html);
   const url = (name) => pathToFileURL(join(dir, name + '.html')).href;
   const run = (name, { copy, more = [], watch = '720' } = {}) => new Promise((done) => {
@@ -34,8 +34,8 @@ test('one command finds what moves and compares each element with a copy', async
     job.stderr.on('data', (d) => (stderr += d));
     job.on('close', (code) => done({ code, out, stderr, ...(stdout && JSON.parse(stdout)) }));
   });
-  const [alone, same, late, eased, click, tinted, scroll, still] = await Promise.all([run('alone'), run('same', { copy: 'same', more: ['--strip'] }), run('late', { copy: 'late' }), run('eased', { copy: 'eased' }),
-    run('click', { copy: 'same', more: ['--click', '#go', '--lead-ms', '800'], watch: '320' }), run('tinted', { copy: 'tinted', more: ['--click', '#go', '--lead-ms', '800'], watch: '320' }), run('scroll', { copy: 'same', more: ['--scroll-to', '1500', '--lead-ms', '800'], watch: '160' }),
+  const [alone, same, late, eased, click, tinted, scroll, short, still] = await Promise.all([run('alone'), run('same', { copy: 'same', more: ['--strip'] }), run('late', { copy: 'late' }), run('eased', { copy: 'eased' }),
+    run('click', { copy: 'same', more: ['--click', '#go', '--lead-ms', '800'], watch: '320' }), run('tinted', { copy: 'tinted', more: ['--click', '#go', '--lead-ms', '800'], watch: '320' }), run('scroll', { copy: 'same', more: ['--scroll-to', '1500', '--lead-ms', '800'], watch: '160' }), run('short', { copy: 'short', more: ['--scroll-to', '1500', '--lead-ms', '800'], watch: '160' }),
     run('still', { more: ['--reduced-motion', '--lead-ms', '800', '--scroll-to', '0'], watch: '160' })]);
   // The label does nothing itself and is left out. The three cards are one stagger.
   assert.deepEqual([alone.code, alone.verdict, alone.moving, alone.elements.map((e) => e.selector.split(' > ').at(-1)).sort()], [0, 'moving', 4, ['#box', 'li:nth-of-type(1)', 'li:nth-of-type(2)', 'li:nth-of-type(3)']], alone.stderr);
@@ -61,6 +61,10 @@ test('one command finds what moves and compares each element with a copy', async
   assert.deepEqual([[of(tinted, '#tint').copy.channel, of(tinted, '#tint').copy.largestDifference], [of(tinted, '#wipe').copy.channel, of(tinted, '#wipe').copy.largestDifference]], [['backgroundB', 100], ['clip2', 40]]);
   // What a scroll moves at once is seen whichever frame it lands in.
   assert.deepEqual([scroll.code, scroll.verdict, scroll.elements.map((e) => [e.selector, e.channels.x.to])], [0, 'match', [['#far', 150]]], scroll.stderr);
+  assert.deepEqual(scroll.pageScroll, { original: { from: 0, to: 1500 }, copy: { from: 0, to: 1500 }, varies: false });
+  // A shorter copy cannot scroll as far. That is said first, and elements are not compared across two places.
+  assert.deepEqual([short.code, short.verdict, short.elementsCompared, short.pageScroll.originalAt, short.pageScroll.copyAt], [3, 'mismatch', false, 1500, 1150], short.stderr);
+  assert.match(short.reason, /original is at 1500 px and the copy at 1150 px/);
   assert.deepEqual([still.code, still.verdict], [2, 'not-measured'], still.stderr);
 });
 

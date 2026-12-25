@@ -45,10 +45,12 @@ const probe = `(() => {
     }
     return ['body', ...parts].join(' > ');
   };
+  const scroll = [];
   const one = (selector) => { try { return document.querySelectorAll(selector).length === 1; } catch { return false; } };
   const text = (el) => (el.textContent || el.getAttribute('alt') || el.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 60);
   return {
     // top: where a scroll is about to end. What is in view there is read from the start, so that it does not seem to appear.
+    scroll,
     sample(top = scrollY) {
       // An element moves itself when it is animated or when its own class, style or transform changes.
       const animated = new Set(document.getAnimations().map((a) => a.effect?.target));
@@ -69,6 +71,7 @@ const probe = `(() => {
         if (animated.has(el) || (marks.has(el) && marks.get(el) !== mark)) self.add(el);
         marks.set(el, mark);
       }
+      scroll.push(Math.round(scrollY));
       return ++count;
     },
     collect() {
@@ -198,6 +201,16 @@ const interval = (starts) => {
 };
 
 /** Sort the visits into one answer. original and copy hold the tracks of two visits each. */
+// Where each page is scrolled to at every reading. Places of elements can only be compared while the two pages are at the same place.
+export function scrollGap(original, copy, times, budget) {
+  const gap = (a, b) => a.reduce((worst, y, i) => (Math.abs(y - b[i]) > worst.px ? { px: Math.abs(y - b[i]), atMs: times[i] ?? times.at(-1), a: y, b: b[i] } : worst), { px: 0, atMs: null });
+  const twins = [gap(original[0], original[1]), ...(copy ? [gap(copy[0], copy[1])] : [])], between = copy ? gap(original[0], copy[0]) : { px: 0 };
+  const end = (rows) => ({ from: rows[0], to: rows.at(-1) });
+  return { original: end(original[0]), ...(copy ? { copy: end(copy[0]) } : {}),
+    // A page that scrolls differently on its second visit says nothing about the other page.
+    varies: twins.some((t) => t.px > budget), ...(between.px > budget ? { largestGapPx: between.px, atMs: between.atMs, originalAt: between.a, copyAt: between.b } : {}) };
+}
+
 export function judge({ original, copy, times, budget }) {
   const start = (track) => { const c = describe(track, times); return Math.min(...Object.values(c).map((v) => v.startMs)); };
   const split = ([first, second]) => {
@@ -296,7 +309,7 @@ async function main(argv) {
       }
       if (shots) options.after = async (ms) => shots.frames.push([ms, (await page.screenshot({ type: 'jpeg', quality: 80 })).toString('base64')]);
       await readHeld(page, options);
-      return shots ? null : await page.evaluate(() => ({ ...window.__motionProbe.collect(), canvases: [...document.querySelectorAll('canvas')].filter((c) => { const r = c.getBoundingClientRect(); return r.width * r.height > 0 && r.bottom > 0 && r.top < innerHeight; }).length }));
+      return shots ? null : await page.evaluate(() => ({ ...window.__motionProbe.collect(), scroll: window.__motionProbe.scroll, canvases: [...document.querySelectorAll('canvas')].filter((c) => { const r = c.getBoundingClientRect(); return r.width * r.height > 0 && r.bottom > 0 && r.top < innerHeight; }).length }));
     } finally {
       await context.close();
     }
@@ -307,6 +320,10 @@ async function main(argv) {
     const seen = [rounds[0][0], rounds[1][0], rounds[0][1], rounds[1][1]].filter(Boolean);
     const result = { ...judge({ original: seen.slice(0, 2).map((s) => s.tracks), copy: v.copy ? seen.slice(2).map((s) => s.tracks) : null, times: readAt, budget }),
       watchMs, stepMs, budgetPx: budget, browser: engine, notRead: { canvasesInView: Math.max(...seen.map((s) => s.canvases)) }, action: v.click !== undefined ? { click: v.click } : scrollTo !== null ? { scrollTo } : 'load', diagnosticOnly: true, acceptanceEligible: false };
+    result.pageScroll = scrollGap(seen.slice(0, 2).map((s) => s.scroll), v.copy ? seen.slice(2).map((s) => s.scroll) : null, readAt, budget);
+    if (result.pageScroll.varies) Object.assign(result, { verdict: 'not-measured', reason: 'A page is scrolled to different places on two visits, so the places of its elements cannot be compared.' });
+    else if (result.pageScroll.largestGapPx) Object.assign(result, { verdict: 'mismatch', elementsCompared: false,
+      reason: `The pages scroll differently: at ${result.pageScroll.atMs} ms the original is at ${result.pageScroll.originalAt} px and the copy at ${result.pageScroll.copyAt} px. Elements are not compared, because their places depend on where the page is.` });
     if (seen.some((s) => s.full)) result.note = 'More than 6000 elements were in view. The rest were not read.';
     mkdirSync(out, { recursive: true });
     writeFileSync(join(out, 'tracks.json'), JSON.stringify({ times: readAt, original: seen[0].tracks, copy: seen[2]?.tracks ?? null }) + '\n');

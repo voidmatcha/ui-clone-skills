@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareTracks, describe, judge, lagOf, matchTracks, ownMotion, staggers } from '../skills/visual-debug/scripts/find-motion.mjs';
+import { compareTracks, describe, judge, lagOf, matchTracks, ownMotion, staggers, scrollGap } from '../skills/visual-debug/scripts/find-motion.mjs';
 
 const times = [0, 16, 32, 48, 64, 80];
 const ease = [0, 4, 16, 36, 64, 100], line = [0, 20, 40, 60, 80, 100];
@@ -91,4 +91,16 @@ test('the visits become one answer that never says more than was read', () => {
   const alone = answer(letters(1));
   assert.deepEqual([alone.verdict, alone.moving, alone.staggers[0].intervalMs], ['moving', 3, 16]);
   assert.deepEqual([answer([]).verdict, answer([], []).verdict], ['not-measured', 'not-measured']);
+});
+
+test('pages at different scroll positions are reported before any element', () => {
+  const times = [-16, 0, 16, 32];
+  // The same place on both pages and on both visits.
+  assert.deepEqual(scrollGap([[0, 0, 500, 900], [0, 0, 500, 900]], [[0, 0, 500, 900], [0, 0, 500, 900]], times, 0.5), { original: { from: 0, to: 900 }, copy: { from: 0, to: 900 }, varies: false });
+  // The copy lags behind: the largest gap, when, and where each page was.
+  assert.deepEqual(scrollGap([[0, 0, 500, 900], [0, 0, 500, 900]], [[0, 0, 200, 900], [0, 0, 200, 900]], times, 0.5),
+    { original: { from: 0, to: 900 }, copy: { from: 0, to: 900 }, varies: false, largestGapPx: 300, atMs: 16, originalAt: 500, copyAt: 200 });
+  // A page that lands elsewhere on its second visit cannot be compared with anything.
+  assert.equal(scrollGap([[0, 0, 500, 900], [0, 0, 500, 640]], [[0, 0, 500, 900], [0, 0, 500, 900]], times, 0.5).varies, true);
+  assert.deepEqual(scrollGap([[0, 0], [0, 0]], null, [0, 16], 0.5), { original: { from: 0, to: 0 }, varies: false });
 });

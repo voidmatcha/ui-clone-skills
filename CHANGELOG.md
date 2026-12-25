@@ -4,7 +4,8 @@
 
 - Add `ui-clone find-motion`, which needs no selector. It holds the page's
   clock, performs one load, click or scroll and reads the box, opacity, colours and
-  `clip-path` of every element in view at each step. `--browser firefox` and
+  `clip-path` of every element in view at each step. It also records where each
+  page is scrolled to, and reports pages at different places before any element. `--browser firefox` and
   `--browser webkit` run it in Playwright's build of those engines. It lists the elements that move by
   themselves, leaves out children that a moving parent carries, and gives the
   interval of each stagger. With `--copy` it pairs each element with the
