@@ -1,6 +1,13 @@
 {
+  "plugins": ["import", "unicorn", "oxc"],
+  "env": { "node": true, "browser": true, "es2024": true },
+  "globals": { "SELECTOR_PLACEHOLDER": "readonly", "__MAX_TRANSITIONS__": "readonly", "__EXCLUDE_SELECTORS_JSON__": "readonly" },
   "categories": { "correctness": "error" },
+  "options": { "reportUnusedDisableDirectives": "error" },
   "rules": {
+    "no-undef": "error",
+    "import/named": "error",
+    "import/default": "error",
     "no-unused-vars": ["error", { "caughtErrors": "none", "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }]
   },
   "ignorePatterns": ["tmp/**", "skills/visual-debug/scripts/motion-fit/**", "skills/ui-capture/scripts/capture-ready/**"]

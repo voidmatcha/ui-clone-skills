@@ -16,7 +16,11 @@
 - Let `readHeld` run a callback after each read while the page stands still.
 
 - Lint the JavaScript with oxlint in the local CI, with only the rules for code
-  that is certainly wrong. Remove the unused imports and variables it found.
+  that is certainly wrong, plus an undefined name and an import that the other
+  file does not export. Remove the unused imports and variables it found.
+
+- Test the npm archive itself: unpack it and run each Node command from
+  outside the checkout, so a script missing from the `files` list fails here.
 
 ## [0.9.2] - 2026-12-25
 
