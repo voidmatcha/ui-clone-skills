@@ -305,3 +305,8 @@ let x=0,seen=false;new IntersectionObserver(e=>{{seen=e.at(-1).isIntersecting}})
     assert held.main([*urls, "--offsets", "1800", "--intro-ms", "100", "--out", str(out)]) == 0
     row = json.loads((out / "held.json").read_text(encoding="utf-8"))["slices"][0]
     assert (row["cause"], row["heldPair"]["changedPixels"]) == ("conditions", 0)
+
+
+def test_a_late_image_is_named(tmp_path: Path) -> None:
+    row = held.explain(shots(tmp_path, SAME, imagesReady=False, imagesPending=["/icons/arrow.svg"]))
+    assert row["cause"] == "not-held" and any("(/icons/arrow.svg)" in problem for problem in row["problems"])

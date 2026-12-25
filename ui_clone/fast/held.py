@@ -69,7 +69,8 @@ def explain(shots: dict[str, dict[str, Any]]) -> dict[str, Any]:
         if shots[name].get("hoverFound") is False:
             problems.append(f"the hover target was not found on the {side}")
         if shots[name].get("imagesReady") is not True:
-            problems.append(f"an image on the {side} did not finish loading")
+            names = ", ".join(str(n) for n in shots[name].get("imagesPending") or [])
+            problems.append(f"an image on the {side} did not finish loading" + (f" ({names})" if names else ""))
     reached = [float(value) for value in (shots[name].get("reached") for name in VISITS) if isinstance(value, int | float)]
     if len(reached) < len(VISITS) or max(reached) - min(reached) > 2:
         problems.append(f"the visits stopped at different scroll offsets {reached}")

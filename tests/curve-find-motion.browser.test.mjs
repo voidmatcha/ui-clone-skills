@@ -108,5 +108,9 @@ b{position:absolute;top:300px;left:0;width:40px;height:40px;background:#000;tran
   assert.deepEqual([load.code, load.verdict, load.commonLagMs, load.sharedBy, load.mismatched], [2, 'not-measured', 160, 3, 3], load.err);
   assert.match(load.reason, /160 ms later in the copy\. After a load the start follows loading time/);
   assert.deepEqual([click.code, click.verdict, click.mismatched, click.elements[0].copy.lagMs], [3, 'mismatch', 1, 160], click.err);
+  // This page is one screen tall, so a scroll of the window moves nothing. That is said, and the page at rest is not judged.
+  const stuck = await run('stuck', ['--scroll-to', '900', '--lead-ms', '1200']);
+  assert.deepEqual([stuck.code, stuck.verdict], [2, 'not-measured'], stuck.err);
+  assert.match(stuck.reason, /window of the original did not scroll to 900 px/);
   rmSync(dir, { recursive: true, force: true });
 });

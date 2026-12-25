@@ -327,7 +327,9 @@ async function main(argv) {
     const result = { ...judge({ original: seen.slice(0, 2).map((s) => s.tracks), copy: v.copy ? seen.slice(2).map((s) => s.tracks) : null, times: readAt, budget, afterLoad: !acts }),
       watchMs, stepMs, budgetPx: budget, browser: engine, notRead: { canvasesInView: Math.max(...seen.map((s) => s.canvases)) }, action: v.click !== undefined ? { click: v.click } : scrollTo !== null ? { scrollTo } : 'load', diagnosticOnly: true, acceptanceEligible: false };
     result.pageScroll = scrollGap(seen.slice(0, 2).map((s) => s.scroll), v.copy ? seen.slice(2).map((s) => s.scroll) : null, readAt, budget);
-    if (result.pageScroll.varies) Object.assign(result, { verdict: 'not-measured', reason: 'A page is scrolled to different places on two visits, so the places of its elements cannot be compared.' });
+    // A page that scrolls inside an element ignores a scroll of the window. What was read is then the page at rest.
+    if (scrollTo && result.pageScroll.original.to === result.pageScroll.original.from) Object.assign(result, { verdict: 'not-measured', reason: `The window of the original did not scroll to ${scrollTo} px. The page may scroll inside an element, which --scroll-to does not move.` });
+    else if (result.pageScroll.varies) Object.assign(result, { verdict: 'not-measured', reason: 'A page is scrolled to different places on two visits, so the places of its elements cannot be compared.' });
     else if (result.pageScroll.largestGapPx) Object.assign(result, { verdict: 'mismatch', elementsCompared: false,
       reason: `The pages scroll differently: at ${result.pageScroll.atMs} ms the original is at ${result.pageScroll.originalAt} px and the copy at ${result.pageScroll.copyAt} px. Elements are not compared, because their places depend on where the page is.` });
     if (seen.some((s) => s.full)) result.note = 'More than 6000 elements were in view. The rest were not read.';

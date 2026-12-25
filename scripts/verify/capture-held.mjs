@@ -27,7 +27,16 @@ const run = async ([ms, frameMs]) => {
 const holdMedia = async () => {
   const pauseReal = (ms) => new Promise((done) => window.__realTimeout(done, ms)); // the page's own timers are held
   const inView = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight; };
-  for (let i = 0; i < 80 && [...document.images].some((e) => inView(e) && !e.complete); i++) await pauseReal(100);
+  // Which images the browser itself counts as on screen: an observer also knows what an ancestor clips away.
+  // A lazy image that is clipped is never fetched, so waiting for it would never end.
+  const shown = () => new Promise((done) => {
+    const images = [...document.images].filter(inView);
+    if (!images.length) return done([]);
+    const watch = new IntersectionObserver((entries) => { watch.disconnect(); done(entries.filter((e) => e.isIntersecting).map((e) => e.target)); });
+    images.forEach((e) => watch.observe(e));
+  });
+  const pending = async () => (await shown()).filter((e) => !e.complete);
+  for (let i = 0; i < 80 && (await pending()).length; i++) await pauseReal(100);
   window.__holdFilms = true;
   const films = [...document.querySelectorAll('video')].filter(inView);
   const wanted = films.map((film) => (Number.isFinite(film.duration) ? Math.min(2, film.duration / 2) : null));
@@ -35,7 +44,8 @@ const holdMedia = async () => {
   const there = (film, i) => wanted[i] !== null && !film.seeking && film.readyState >= 2 && Math.abs(film.currentTime - wanted[i]) < 0.05;
   for (let i = 0; i < 50 && !films.every(there); i++) await pauseReal(100);
   await pauseReal(300);
-  return { imagesReady: [...document.images].every((e) => !inView(e) || e.complete),
+  const late = (await pending()).map((e) => (e.currentSrc || e.getAttribute('src') || '').split('?')[0].slice(-80));
+  return { imagesReady: !late.length, imagesPending: late.slice(0, 5),
     films: films.map((film, i) => ({ wanted: wanted[i], at: film.currentTime, held: there(film, i), playable: !film.error && film.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE, canSeek: film.seekable.length > 0 && film.seekable.end(film.seekable.length - 1) > 0 })) };
 };
 

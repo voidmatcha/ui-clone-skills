@@ -19,6 +19,10 @@
 
 - Let `readHeld` run a callback after each read while the page stands still.
 
+- In the `held` diagnosis, wait only for images that the browser itself counts
+  as on screen, and name an image that is late. A lazy image clipped by an
+  ancestor is never fetched, and it made every row of a real page `not-held`.
+
 - Lint the JavaScript with oxlint in the local CI, with only the rules for code
   that is certainly wrong, plus an undefined name and an import that the other
   file does not export. Remove the unused imports and variables it found.
