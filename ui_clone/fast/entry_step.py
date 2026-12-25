@@ -9,7 +9,7 @@ from typing import Any
 
 from PIL import Image
 
-from . import qa
+from . import entry_survey, qa
 
 # Match one visible, non-submitting button. A responsive layout can omit
 # the gate entirely. Do not dismiss overlays by mutating the document.
@@ -57,9 +57,18 @@ def _activate(session: str, selector: str, url: str, folder: Path) -> bool:
     return False
 
 
+def _access(session: str, probe: str, url: str) -> tuple[str, float]:
+    value = qa._unwrap_eval_json(qa._eval_text(session, probe))
+    if (not isinstance(value, dict) or value.get("url") != url
+            or type(value.get("origin")) not in (int, float) or type(value.get("count")) is not int
+            or value["count"] not in (0, 1) or not isinstance(value.get("state"), str)):
+        raise ValueError("missing, ambiguous or redirected entry target observation")
+    return ("absent" if value["count"] == 0 else value["state"], value["origin"])
+
+
 def measure(
     reference: str, implementation: str, selector: str, folder: Path,
-    slice_threshold: float, ssim_threshold: float,
+    slice_threshold: float, ssim_threshold: float, *, target: str | None = None,
 ) -> dict[str, Any]:
     """Measure both covers, activate via native input, then await both exits."""
     row: dict[str, Any] = {"name": "entry-button", "selector": selector, "pass": False,
@@ -81,20 +90,52 @@ def measure(
               Image.open(folder / "repeat.png") as repeat):
             if not ref.size == impl.size == repeat.size:
                 return {**row, "detail": "entry dimensions differ"}
+            images = {key: image.convert("RGB") for key, image in
+                      (("ref", ref), ("impl", impl), ("repeat", repeat))}
             comparison = qa.compare_slice(
-                ref.convert("RGB"), impl.convert("RGB"), calibration_image=repeat.convert("RGB"),
+                images["ref"], images["impl"], calibration_image=images["repeat"],
                 gpu_rects=[], slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
                 ref_out=folder / "reference.png", impl_out=folder / "candidate.png", diff_out=folder / "diff.png",
             )
+        # This sample must show a reviewed control. A solid color cannot
+        # establish its appearance, even if the pixels match exactly.
+        uniform = {key: image.getcolors(maxcolors=1) is not None for key, image in images.items()}
+        comparison["uniformRGB"] = uniform
+        if uniform["ref"] or uniform["repeat"]:
+            comparison.update({"pass": False, "unmeasurable": True, "status": "unmeasurable"})
+        elif uniform["impl"]:
+            comparison.update({"pass": False, "status": "fail"})
         row["cover"] = comparison
+        origins = {}
+        if target:
+            probe = entry_survey.target_probe(target)
+            row.update(target=target, access={})
+            for key, session in sessions.items():
+                state, origins[key] = _access(session, probe, before[key]["url"])
+                row["access"][key] = [state]
+                if state not in entry_survey.OBSTRUCTED:
+                    return {**row, "detail": f"{key} target was not demonstrably obstructed before entry"}
         for key, session in sessions.items():
             if _state(session, selector) != before[key]:
                 return {**row, "detail": "entry changed before activation"}
             if not _activate(session, selector, before[key]["url"], folder / key):
                 return {**row, "detail": key + " entry did not close on the same page"}
+        if target:
+            for attempt in range(2):
+                if attempt:
+                    time.sleep(.15)
+                for key, session in sessions.items():
+                    state, origin = _access(session, probe, before[key]["url"])
+                    row["access"][key].append(state if origin == origins[key] else "navigation")
+                    if origin != origins[key] or state != "reachable":
+                        return {**row, "detail": key + " entry did not reveal the intended target"}
         row["activated"] = True
+        if uniform["ref"] or uniform["repeat"]:
+            return {**row, "detail": "uniform reference cannot verify a visible entry control"}
         if not comparison["selfCalibration"]["pass"]:
             return {**row, "detail": "entry reference unstable"}
+        if uniform["impl"]:
+            return {**row, "status": "fail", "detail": "uniform implementation omitted the visible entry"}
         return {**row, "pass": comparison["pass"], "status": "pass" if comparison["pass"] else "fail",
                 "detail": "entry view before native click; motion measured separately"}
     except (OSError, ValueError, RuntimeError) as exc:
@@ -109,8 +150,17 @@ def resume_after_reload(session: str, entry: dict[str, Any], side: str, folder: 
         if before["url"] != state.get("url"):
             return False
         if state.get("state") == "absent":
-            return entry.get("activated") is True or before.get("state") == "absent"
-        return (entry.get("activated") is True and state == before and state.get("state") == "button"
-                and _activate(session, entry["selector"], before["url"], folder))
+            arrived = entry.get("activated") is True or before.get("state") == "absent"
+        else:
+            arrived = (entry.get("activated") is True and state == before and state.get("state") == "button"
+                       and _activate(session, entry["selector"], before["url"], folder))
+        if arrived and "target" in entry:
+            if not entry_survey.access_proven(entry):
+                return False
+            probe = entry_survey.target_probe(entry["target"])
+            first = _access(session, probe, before["url"])
+            time.sleep(.15)
+            return first[0] == "reachable" and _access(session, probe, before["url"]) == first
+        return arrived
     except (KeyError, ValueError, OSError, TypeError):
         return False

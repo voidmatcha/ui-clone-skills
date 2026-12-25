@@ -100,6 +100,14 @@ def render_input_report(report: dict[str, Any]) -> str:
         _safe_json({"rows": rows, "initial": initial}), ensure_ascii=False, allow_nan=False
     )
     payload = payload.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    css = "CSS control unspecified"
+    if options.get("controlCss") is True:
+        css = "CSS control requested"
+        counts = _dict(clock.get("controlledAnimations"))
+        if all(_count(counts.get(k)) is not None for k in "abc"):
+            css += " · verified counts A/B/C " + "/".join(str(counts[k]) for k in "abc")
+    elif options.get("controlCss") is False:
+        css = "CSS control off"
     fragments = {
         "STATUS": esc(status.upper()),
         "REASON": esc(
@@ -108,7 +116,7 @@ def render_input_report(report: dict[str, Any]) -> str:
         ),
         "SCOPE": esc(
             f"{options.get('selector', 'Unknown')} · {_display(options.get('width'))} × {_display(options.get('height'))} · scroll {_display(options.get('startPx'))} → {_display(options.get('endPx'))} px · step {_display(options.get('stepMs', 16), ' ms')}"
-            f" · setup dwell {_display(options.get('setupMs'), ' ms')}"
+            f" · setup dwell {_display(options.get('setupMs'), ' ms')} · {css}"
         ),
         "COUNTS": esc(
             f"{exact} / {requested} exact frames · {len(measured)} measured · {requested - len(measured)} unresolved"

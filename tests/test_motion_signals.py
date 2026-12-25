@@ -83,6 +83,17 @@ document.getAnimations=()=>[broken,scroll,animation()];
     assert report["waapi"]["staggerGroups"] == []
 
 
+def test_generated_lenis_handle_is_observed_once(tmp_path: Path) -> None:
+    report = sample(tmp_path, """
+window.lenis={version:'decoy'};
+window.__lenis=window.Lenis={scrollTo:forbidden,options:{wheelMultiplier:0.5}};
+""")
+    instances = report["lenis"]["instances"]
+    assert len(instances) == 1
+    assert instances[0]["source"] == "window.__lenis"
+    assert instances[0]["options"]["wheelMultiplier"] == .5
+
+
 def test_public_runtimes_are_read_without_driving_them(tmp_path: Path) -> None:
     report = sample(tmp_path, """
 const tween={targets:()=>[element()],duration:()=>2,delay:()=>.2,startTime:()=>1,

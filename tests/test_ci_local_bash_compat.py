@@ -85,11 +85,23 @@ def test_native_browser_cases_run_only_in_the_serial_job() -> None:
 
     reveal = "tests/test_native_reveal.py"
     scene = "tests/test_scene_trace.py::test_native_browser_matrix_pairing_and_draw_noninterference"
+    browser_cases = (
+        "tests/test_capture_ready.py::test_capture_diagnostics[capture-ready.browser.mjs]",
+        "tests/test_capture_ready.py::test_recorded_failure_reaches_the_report_without_retry",
+        "tests/test_curve_fit.py::test_curve_library_node_regressions[browser]",
+        "tests/test_transition_property_observation.py::test_settled_hover_and_reset_observe_declared_layout_and_svg_properties",
+    )
     motion = arguments("--motion")
     assert motion.count(reveal) == motion.count(scene) == 1
+    for case in browser_cases:
+        assert motion.count(case) == 1
     assert "tests/test_input_clock.py" in motion
     assert "tests/test_motion_omission_controls.py" in motion
+    assert "tests/test_observe_state_events.py::test_drag_baseline_release_settle_and_uncertain_controls" in motion
     for default in (arguments(), arguments("--quiet")):
+        for case in browser_cases:
+            assert "--deselect=" + case in default
+            assert "--ignore=" + case.split("::")[0] not in default
         assert "--ignore=" + reveal in default
         assert "--deselect=" + scene in default
         assert "--ignore=tests/test_scene_trace.py" not in default
@@ -102,7 +114,7 @@ def test_ci_local_scopes_bash_compat_to_pytest_children() -> None:
 
     assert "export BASH_COMPAT" not in source
     assert 'PYTEST_ENV=(env "BASH_COMPAT=${UI_CLONE_TEST_BASH_COMPAT:-5.0}")' in source
-    pytest_cmd = '"${PYTEST_ENV[@]}" uv run python -m pytest tests/ -q'
+    pytest_cmd = '${PYTEST_ENV[@]+"${PYTEST_ENV[@]}"} uv run python -m pytest tests/ -q'
     assert source.count(pytest_cmd) == 2
     # internal/ is gitignored scratch: CI must never wire it into pytest/mypy/ruff.
     assert "internal/" not in source
@@ -126,7 +138,7 @@ def test_ci_local_quiet_mode_preserves_failure_output() -> None:
 
     assert "run_quiet()" in source
     assert 'cat "$log_path" >&2' in source
-    assert 'run_quiet "tests" "${PYTEST_ENV[@]}" uv run python -m pytest' in source
+    assert 'run_quiet "tests" ${PYTEST_ENV[@]+"${PYTEST_ENV[@]}"} uv run python -m pytest' in source
     assert '>/dev/null 2>&1 || fail "tests"' not in source
 
 

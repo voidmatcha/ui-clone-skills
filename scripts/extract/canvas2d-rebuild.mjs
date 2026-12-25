@@ -1,9 +1,35 @@
 // Install before application code in a fresh browser context. A read returns
 // drawing instructions for one measured state, never a bitmap or page code.
-export function installCanvas2DProbe({ recordProgress = false } = {}) {
+export function installCanvas2DProbe({ recordProgress = false, verifyClearEdges = false } = {}) {
   const proto = globalThis.CanvasRenderingContext2D?.prototype;
   if (!proto || globalThis.__ucsCanvas2D) throw Error('Canvas 2D probe unavailable');
   const records = new WeakMap();
+  const gradients = new WeakMap();
+  for (const [kind, method] of Object.entries({linear:'createLinearGradient', radial:'createRadialGradient', conic:'createConicGradient'})) {
+    const original = proto[method];
+    if (!original) continue;
+    proto[method] = function (...args) {
+      const gradient = Reflect.apply(original, this, args);
+      const {a,b,c,d,e,f} = this.getTransform();
+      gradients.set(gradient, {kind, args, matrix:[a,b,c,d,e,f], stops:[],
+        invalid:!args.every(Number.isFinite)});
+      return gradient;
+    };
+  }
+  const gradientProto = globalThis.CanvasGradient?.prototype;
+  if (gradientProto) {
+    const original = gradientProto.addColorStop;
+    gradientProto.addColorStop = function (...args) {
+      const result = Reflect.apply(original, this, args);
+      const data = gradients.get(this);
+      if (data) {
+        if (args.length < 2 || !Number.isFinite(args[0]) || typeof args[1] !== 'string' ||
+            args[1].length > 512 || data.stops.length >= 256) data.invalid = true;
+        else data.stops.push(args.slice(0,2));
+      }
+      return result;
+    };
+  }
   const stateKeys = ['globalAlpha', 'globalCompositeOperation', 'lineWidth', 'lineCap',
     'lineJoin', 'miterLimit', 'lineDashOffset', 'shadowBlur', 'shadowColor', 'shadowOffsetX',
     'shadowOffsetY', 'imageSmoothingEnabled', 'imageSmoothingQuality'];
@@ -23,6 +49,7 @@ export function installCanvas2DProbe({ recordProgress = false } = {}) {
     row.patterns = [];
     row.patternIndex = new Map();
     row.argBytes = 0;
+    row.paintBytes = 0;
     row.progress = [];
     row.progressClipped = false;
     row.version = (row.version || 0) + 1;
@@ -60,16 +87,37 @@ export function installCanvas2DProbe({ recordProgress = false } = {}) {
         ops: row.ops, patterns: row.patterns, layers: row.layers,
       }) };
   }
+  function clearsSurface(ctx, matrix, args) {
+    const {a,b,c,d,e,f} = matrix;
+    if (b || c || e || f || a <= 0 || d <= 0 || args[0] !== 0 || args[1] !== 0 ||
+        !Number.isFinite(args[2]) || !Number.isFinite(args[3])) return false;
+    const {width, height} = ctx.canvas;
+    const x = a * args[2], y = d * args[3];
+    if (a === 1 && d === 1 && x === width && y === height) return true;
+    // CSS dimensions can round to a backing store one pixel wider or taller.
+    // Rounding a clear up unconditionally loses real edge pixels. Read only
+    // the uncertain strips after the native clear, in diagnostic visits.
+    if (!verifyClearEdges || Math.abs(x - width) >= 1 || Math.abs(y - height) >= 1 ||
+        !width || !height || width > 8192 || height > 8192 || !ctx.getContextAttributes().alpha)
+      return false;
+    const transparent = (x,y,w,h) => {
+      const data = ctx.getImageData(x,y,w,h).data;
+      for (let i = 3; i < data.length; i += 4) if (data[i]) return false;
+      return true;
+    };
+    return transparent(width-1,0,1,height) && transparent(0,height-1,width,1);
+  }
   function record(ctx, row, name, args) {
     row.version++;
     if (name === 'reset') { clear(row); return; }
     if (row.error) return;
     if (unsupported.includes(name)) { row.error = name; return; }
-    const { a, b, c, d, e, f } = ctx.getTransform();
-    if (name === 'clearRect' && a === 1 && d === 1 && !b && !c && !e && !f &&
-        args[0] === 0 && args[1] === 0 && args[2] === ctx.canvas.width && args[3] === ctx.canvas.height) {
+    const transform = ctx.getTransform();
+    const { a, b, c, d, e, f } = transform;
+    if (name === 'clearRect' && clearsSurface(ctx, transform, args)) {
       // Clearing the bitmap leaves the current path in place.
-      const path = row.ops.filter(op => paths.includes(op.name));
+      const start = row.ops.findLastIndex(op => op.name === 'beginPath');
+      const path = row.ops.slice(Math.max(0, start)).filter(op => paths.includes(op.name));
       clear(row);
       row.ops = path;
       return;
@@ -112,7 +160,9 @@ export function installCanvas2DProbe({ recordProgress = false } = {}) {
       const keys = [...stateKeys];
       if (name !== 'drawImage') {
         const paint = name.startsWith('fill') ? 'fillStyle' : 'strokeStyle';
-        if (typeof ctx[paint] !== 'string') { row.error = 'gradient or pattern'; return; }
+        if (typeof ctx[paint] !== 'string' && !gradients.has(ctx[paint])) {
+          row.error = 'gradient or pattern'; return;
+        }
         keys.push(paint);
       }
       if (isText) keys.push(...textKeys);
@@ -121,6 +171,15 @@ export function installCanvas2DProbe({ recordProgress = false } = {}) {
         return;
       }
       op.style = Object.fromEntries(keys.map(k => [k, ctx[k]]));
+      for (const paint of ['fillStyle','strokeStyle']) {
+        if (!(paint in op.style) || typeof op.style[paint] === 'string') continue;
+        const data = gradients.get(op.style[paint]);
+        if (!data || data.invalid) { row.error = 'unsupported gradient'; return; }
+        // Color stops remain mutable after assignment. Each paint owns its
+        // observed value, including duplicate offsets and their insertion order.
+        op.style[paint] = structuredClone(data);
+        delete op.style[paint].invalid;
+      }
       if (op.style.direction === 'inherit') op.style.direction = getComputedStyle(ctx.canvas).direction;
       op.dash = ctx.getLineDash();
       // Repeated tiles and glyphs share immutable paint state. Keep every
@@ -130,6 +189,8 @@ export function installCanvas2DProbe({ recordProgress = false } = {}) {
       let pattern = row.patternIndex.get(key);
       if (pattern === undefined) {
         if (row.patterns.length >= 2048) { row.error = 'paint limit'; return; }
+        row.paintBytes += key.length * 2;
+        if (row.paintBytes > 1048576) { row.error = 'paint budget'; return; }
         pattern = row.patterns.push(op) - 1;
         row.patternIndex.set(key, pattern);
       }
@@ -186,6 +247,30 @@ function checkArgs(name, args) {
     && (name !== 'arcTo' || args[4] >= 0);
 }
 
+function prepareGradient(value, ctx) {
+  if (!value || typeof value !== 'object') throw Error('Invalid canvas gradient');
+  const {kind,args,matrix,stops} = value;
+  const sizes = {linear:4, radial:6, conic:3};
+  if (typeof kind !== 'string' || !Object.hasOwn(sizes,kind) ||
+      !Array.isArray(args) || args.length !== sizes[kind] ||
+      !args.every(Number.isFinite) || !Array.isArray(matrix) || matrix.length !== 6 ||
+      !matrix.every(Number.isFinite) || !Array.isArray(stops) || stops.length > 256 ||
+      (kind === 'radial' && (args[2] < 0 || args[5] < 0)) || stops.some(stop =>
+        !Array.isArray(stop) || stop.length !== 2 || !Number.isFinite(stop[0]) ||
+        stop[0] < 0 || stop[0] > 1 || typeof stop[1] !== 'string' || stop[1].length > 512))
+    throw Error('Invalid canvas gradient');
+  // Construct on a detached context so invalid native colors or methods fail
+  // before resizing, clearing or painting the destination canvas.
+  const method = {linear:'createLinearGradient',radial:'createRadialGradient',conic:'createConicGradient'}[kind];
+  if (!ctx || typeof ctx[method] !== 'function') throw Error('Unsupported canvas gradient');
+  try {
+    ctx.setTransform(...matrix);
+    const gradient = ctx[method](...args);
+    for (const [offset,color] of stops) gradient.addColorStop(offset,color);
+    return gradient;
+  } catch { throw Error('Invalid canvas gradient'); }
+}
+
 // Validate before changing the target. Asset keys are never fetched here.
 // Callers supply decoded, locally verified assets keyed by the reference URL.
 function prepare(pose, assets, layer = false) {
@@ -205,6 +290,8 @@ function prepare(pose, assets, layer = false) {
     render(surface);
     return surface;
   });
+  const gradientPaints = new WeakMap();
+  let gradientContext;
   const commands = pose.ops.map(entry => {
     const packed = Array.isArray(entry);
     if (packed && (!Number.isInteger(entry[0]) || entry[0] < 0 || entry[0] >= pose.patterns.length))
@@ -215,16 +302,27 @@ function prepare(pose, assets, layer = false) {
     if (typeof name !== 'string' || !Object.hasOwn(sizes, name) || !Array.isArray(args) || !checkArgs(name, args)
         || !Array.isArray(matrix) || matrix.length !== 6 || !matrix.every(Number.isFinite)) throw Error('Invalid canvas operation');
     let input;
+    const gradients = {};
     const keys = [];
     if (/^(fill|stroke)/.test(name) || name === 'drawImage') {
       keys.push(...strings);
       if (name !== 'drawImage') keys.push(name.startsWith('fill') ? 'fillStyle' : 'strokeStyle');
       if (name.endsWith('Text')) keys.push(...textKeys);
       if (!style || !numeric.every(k => Number.isFinite(style[k])) ||
-          !keys.every(k => typeof style[k] === 'string' && style[k].length <= 512)
+          !keys.every(k => ((k === 'fillStyle' || k === 'strokeStyle') && typeof style[k] === 'object') ||
+            (typeof style[k] === 'string' && style[k].length <= 512))
           || typeof style.imageSmoothingEnabled !== 'boolean' || !Array.isArray(dash)
           || dash.length > 64 || !dash.every(v => Number.isFinite(v) && v >= 0)) throw Error('Invalid canvas style');
       keys.push(...numeric, 'imageSmoothingEnabled');
+      for (const key of ['fillStyle','strokeStyle']) {
+        if (keys.includes(key) && typeof style[key] !== 'string') {
+          if (!gradientPaints.has(style[key])) {
+            gradientContext ??= document.createElement('canvas').getContext('2d');
+            gradientPaints.set(style[key], prepareGradient(style[key], gradientContext));
+          }
+          gradients[key] = gradientPaints.get(style[key]);
+        }
+      }
       draws++;
     }
     if (name === 'drawImage') {
@@ -236,7 +334,7 @@ function prepare(pose, assets, layer = false) {
             input.naturalWidth !== op.asset.width || input.naturalHeight !== op.asset.height) throw Error('Missing or mismatched canvas asset');
       } else throw Error('Invalid canvas layer');
     }
-    return { name, args, matrix, style, dash, keys, input };
+    return { name, args, matrix, style, dash, keys, input, gradients };
   });
   if (!draws) throw Error('No canvas paint');
   let previous = 0;
@@ -252,10 +350,10 @@ function prepare(pose, assets, layer = false) {
       previous = 0;
     }
     for (let i = previous; i < end; i++) {
-      const { name, args, matrix, style, dash, keys, input } = commands[i];
+      const { name, args, matrix, style, dash, keys, input, gradients } = commands[i];
       ctx.setTransform(...matrix);
       if (keys.length) {
-        for (const key of keys) ctx[key] = style[key];
+        for (const key of keys) ctx[key] = gradients[key] ?? style[key];
         ctx.setLineDash(dash);
       }
       ctx[name](...(input ? [input, ...args] : args));
@@ -266,6 +364,52 @@ function prepare(pose, assets, layer = false) {
 
 export function drawCanvas2DPose(canvas, pose, assets = new Map()) {
   prepare(pose, assets)(canvas);
+}
+
+// Diagnostic only. A histogram alone cannot establish a noise generator.
+// Keep arbitrary pixel writes unsupported in the vector recorder.
+export function measureGrain(canvas) {
+  const {width, height} = canvas;
+  if (!width || !height || width * height > 4194304) throw Error('Unsupported grain dimensions');
+  const ctx = canvas.getContext('2d');
+  if (!ctx || ctx.isContextLost()) throw Error('Expected a readable grain canvas');
+  const pixels = ctx.getImageData(0,0,width,height).data;
+  let colored = 0, translucent = 0, sum = 0, square = 0, across = 0, down = 0;
+  const counts = new Uint32Array(256);
+  for (let i = 0; i < pixels.length; i += 4) {
+    const c = pixels[i];
+    if (c !== pixels[i+1] || c !== pixels[i+2]) colored++;
+    if (pixels[i+3] !== 255) translucent++;
+    counts[c]++;
+    sum += c;
+    square += c*c;
+    if (i % (4 * width)) across += Math.abs(c - pixels[i-4]);
+    if (i >= 4 * width) down += Math.abs(c - pixels[i - 4 * width]);
+  }
+  const n = width * height;
+  return {width, height, colored, translucent, levels:counts.filter(Boolean).length,
+    mean:sum/n, variance:square/n - (sum/n)**2,
+    horizontalDelta:width > 1 ? across / (n - height) : null,
+    verticalDelta:height > 1 ? down / (n - width) : null};
+}
+
+// Use only for a reviewed uniform, opaque, grayscale source. Generate a
+// fresh texture on a dedicated layer, leaving CSS to animate its placement.
+export function drawUniformGrain(canvas, {width, height}) {
+  if (![width,height].every(v => Number.isInteger(v) && v > 0 && v <= 8192) ||
+      width * height > 4194304) throw Error('Unsupported grain dimensions');
+  const ctx = canvas.getContext('2d');
+  if (!ctx || ctx.isContextLost()) throw Error('Expected a dedicated grain canvas');
+  const frame = ctx.createImageData(width,height);
+  const pixels = frame.data;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const gray = Math.floor(Math.random() * 256);
+    pixels[i] = pixels[i+1] = pixels[i+2] = gray;
+    pixels[i+3] = 255;
+  }
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  ctx.putImageData(frame,0,0);
 }
 
 // For cumulative drawings, compile once and submit only new calls on a

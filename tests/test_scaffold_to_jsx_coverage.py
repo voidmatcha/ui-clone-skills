@@ -1543,6 +1543,12 @@ def test_scaffold_emits_required_video_runtime_bridge(tmp_path: Path) -> None:
                     "muted": True,
                     "playsInline": True,
                 },
+                {
+                    "section": "intro",
+                    "src": "https://cdn.example.com/intro.mp4",
+                    "autoplay": False,
+                    "preload": "none",
+                },
             ],
             "lottie": [],
             "svgs": [],
@@ -1578,6 +1584,9 @@ def test_scaffold_emits_required_video_runtime_bridge(tmp_path: Path) -> None:
     assert "video.play()" in bridge_text
     assert "autoPlay={item.autoplay !== false}" in bridge_text
     assert "muted={item.muted !== false}" in bridge_text
+    assert '"preload": "none"' in bridge_text and '"autoplay": false' in bridge_text
+    assert "preload={item.preload" in bridge_text
+    assert bridge_text.index("if (!video.autoplay)") < bridge_text.index("video.play()")
     app = (impl / "src" / "App.tsx").read_text(encoding="utf-8")
     assert "import RequiredVideos from './components/RequiredVideos';" in app
     assert "<RequiredVideos />" in app
@@ -2929,8 +2938,13 @@ def test_autoplay_background_video_gets_playback_attrs(tmp_path: Path) -> None:
     )
     (ref / "assets.json").write_text(json.dumps({"videos": [
         {"src": "https://realfood.gov/video/bgv.mp4", "autoplay": True, "loop": True, "muted": True},
-        {"src": "https://realfood.gov/video/announce.mp4", "autoplay": False, "loop": False, "muted": True},
+        {"src": "https://realfood.gov/video/announce.mp4", "autoplay": False, "loop": False, "muted": True,
+         "playsInline": True, "preload": "none"},
     ]}), encoding="utf-8")
+    # A required source with no playback flags must not override explicit false.
+    (ref / "required-media.json").write_text(json.dumps({
+        "videos": [{"src": "https://realfood.gov/video/announce.mp4"}]
+    }), encoding="utf-8")
     proc = subprocess.run(
         ["bash", str(SCRIPT), str(ref), str(impl)],
         capture_output=True, text=True, timeout=120,
@@ -2946,6 +2960,7 @@ def test_autoplay_background_video_gets_playback_attrs(tmp_path: Path) -> None:
     # the announce video must NOT autoplay
     ann = _re.search(r"<video[^>]*announce\.mp4[^>]*>", blob)
     assert ann and "autoPlay" not in ann.group(0), "non-autoplay video must not autoplay"
+    assert all(attr in ann.group(0) for attr in ('preload="none"', "muted", "playsInline"))
 
 
 def test_stroke_draw_paths_stamped_and_driver_wired(tmp_path: Path) -> None:

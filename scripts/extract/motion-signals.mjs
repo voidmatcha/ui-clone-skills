@@ -126,7 +126,7 @@ export function collectMotionSignals() {
   if (issues.includes('gsap.getChildren') || (gsap === null && issues.includes('gsap-handle'))) out.gsap.status = 'unavailable';
   const seen = new Set();
   // Only conventional public instance slots; never enumerate arbitrary globals or private framework internals.
-  for (const name of ['lenis', 'Lenis']) {
+  for (const name of ['lenis', '__lenis', 'Lenis']) {
     const instance = read(() => window[name]);
     if (!instance || typeof instance !== 'object' || seen.has(instance) ||
       !read(() => typeof instance.scrollTo === 'function')) continue;

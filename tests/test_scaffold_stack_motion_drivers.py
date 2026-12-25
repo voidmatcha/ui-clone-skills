@@ -103,6 +103,28 @@ def _seed_word_reveal_ref(ref: Path, *, include_highlight_css: bool = True) -> N
     css_dir.joinpath("ref.css").write_text(css, encoding="utf-8")
 
 
+def test_entry_dismissal_mounts_without_a_scroll_dependency(tmp_path: Path) -> None:
+    for stack, deps, config, target in [
+        ("vite", {"vite": "5"}, "vite.config.js", "src/App.tsx"),
+        ("next", {"next": "14.0.0"}, "next.config.js", "src/app/page.tsx"),
+        ("remix", {"@remix-run/react": "2"}, None, "app/_index.tsx"),
+    ]:
+        ref, impl = tmp_path / stack / "ref", tmp_path / stack / "impl"
+        _seed_ref(ref)
+        _seed_impl(impl, {**deps, "react": "18"}, config)
+        (ref / "generation-plan.json").write_text(json.dumps({"entryDismissal": {
+            "label": "Reject all", "panel": ".notice", "selector": "button.reject",
+            "hash": "", "points": [[1, 0]] * 21, "durationMs": 200,
+        }}))
+        proc = subprocess.run(["bash", str(SCRIPT), str(ref), str(impl)],
+                              capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        page = (impl / target).read_text()
+        assert "import EntryDismissal" in page and page.count("<EntryDismissal />") == 1
+        assert (impl / "src/lib/EntryDismissal.tsx").is_file()
+        assert "lenis" not in json.loads((impl / "package.json").read_text())["dependencies"]
+
+
 def test_next_mounts_smoothscroll(tmp_path: Path) -> None:
     proc = _run(tmp_path, {"next": "14.0.0", "react": "18"}, "next.config.js")
     assert proc.returncode == 0, proc.stdout + proc.stderr

@@ -16,7 +16,7 @@ set -euo pipefail
 
 REF_DIR="${1:-}"
 if [ -z "$REF_DIR" ] || [ ! -d "$REF_DIR" ]; then
-  echo "Usage: $0 <ref-dir>" >&2
+  echo "Usage: $0 <ref-dir> [--list]" >&2
   exit 2
 fi
 
@@ -36,4 +36,4 @@ if [ ! -f "$PYTHON_MODULE" ]; then
   exit 1
 fi
 
-python3 "$PYTHON_MODULE" "$REF_DIR" "$OUT"
+python3 "$PYTHON_MODULE" "$REF_DIR" "$OUT" "${@:2}"

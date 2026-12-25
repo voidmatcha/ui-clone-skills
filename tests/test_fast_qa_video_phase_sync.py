@@ -1,6 +1,7 @@
 """Looping-video phase synchronization must gate, not weaken, pixel grading."""
 
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -113,7 +114,7 @@ def test_no_video_keeps_existing_capture_path(
         gpu_selectors=[], gpu_surfaces=[], slice_threshold=0.03, ssim_threshold=0.90,
     )
     assert row["pass"] is True
-    assert calls == ["ref", "ref", "impl"]
+    assert sorted(calls) == ["impl", "ref", "ref"]
     assert row["mediaPhase"]["status"] == "no-visible-video"
 
 
@@ -262,3 +263,120 @@ def test_successful_seek_is_not_overridden_by_range_diagnostics(monkeypatch: pyt
     receipt = qa.sync_looping_video_phase("ref", "impl", observed, observed)
     assert receipt["status"] == "synced"
     assert receipt["pairs"][0]["targetTime"] == 2.0
+
+
+def _reel(at: float = 0.5, **changes: Any) -> dict[str, Any]:
+    return {**_video(at), "autoplay": False, "paused": False, **changes}
+
+
+def _sync_reels(monkeypatch: pytest.MonkeyPatch, ref: list[dict[str, Any]], impl: list[dict[str, Any]],
+                *, seek_ok: bool = True) -> tuple[dict[str, Any], list[str]]:
+    calls: list[str] = []
+
+    def seek(_session: str, _index: int, target: float) -> dict[str, Any]:
+        return {"ok": seek_ok, "reason": "seeked timeout", "currentTime": target, "readyState": 4,
+                "seeked": True, "paused": True}
+
+    monkeypatch.setattr(qa, "_seek_looping_video", seek)
+    def evaluate(_session: str, script: str) -> str:
+        calls.append("release" if "delete window.__uiCloneFilmHold" in script else "hold")
+        return "true"
+
+    monkeypatch.setattr(qa, "_eval_text", evaluate)
+    receipt = qa.sync_looping_video_phase(
+        "ref", "impl", {"status": "captured", "videos": ref}, {"status": "captured", "videos": impl})
+    qa._FILM_HOLDS.clear()
+    return receipt, calls
+
+
+def test_reels_played_by_a_script_are_held_at_one_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    receipt, calls = _sync_reels(monkeypatch, [_reel(1.0), _reel(3.0, index=1)], [_reel(5.0), _reel(7.0, index=1)])
+    assert (receipt["status"], receipt["scriptedReels"], calls) == ("synced", 2, ["hold", "hold"])
+    assert [pair["targetTime"] for pair in receipt["pairs"]] == [2.0, 2.0]
+
+
+@pytest.mark.parametrize("impl", [
+    [], [_reel(paused=True)], [_reel(duration=8.0)], [_reel(duration=None)], [_reel(), _reel(index=1)], [_reel(loop=False)],
+])
+def test_reels_without_an_equal_partner_are_compared_as_before(
+    monkeypatch: pytest.MonkeyPatch, impl: list[dict[str, Any]],
+) -> None:
+    receipt, calls = _sync_reels(monkeypatch, [_reel()], impl)
+    assert (receipt["status"], calls) == ("no-paired-looping-video", [])
+
+
+def test_reels_that_cannot_be_held_play_on_and_are_compared_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    receipt, calls = _sync_reels(monkeypatch, [_reel()], [_reel()], seek_ok=False)
+    assert (receipt["status"], calls) == ("no-paired-looping-video", ["hold", "hold", "release", "release"])
+    assert "seek" in receipt["scriptedReelsNotHeld"]
+
+
+def test_script_reels_do_not_excuse_a_missing_autoplay_reel(monkeypatch: pytest.MonkeyPatch) -> None:
+    receipt, _ = _sync_reels(monkeypatch, [_video(), _reel(index=1)], [_reel(index=1)])
+    assert (receipt["status"], receipt["reason"]) == ("unmeasurable", "looping-video missing on one side")
+
+
+@pytest.mark.skipif(not os.environ.get("UI_CLONE_CHROMIUM_PATH") or shutil.which("ffmpeg") is None
+                    or shutil.which("agent-browser") is None, reason="needs agent-browser, ffmpeg and UI_CLONE_CHROMIUM_PATH")
+def test_script_reels_match_only_when_the_film_is_the_same(tmp_path: Path) -> None:
+    for name, source in (("same", "testsrc=s=640x480:r=25:d=6"), ("wrong", "mandelbrot=s=640x480:r=25")):
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source, "-t", "6", "-c:v", "libvpx", "-g", "10",
+                        str(tmp_path / f"{name}.webm")], check=True, timeout=60)
+    sessions = {name: f"reel-{os.getpid()}-{name}" for name in ("reference", "same", "wrong")}
+
+    def browser(name: str, *args: str) -> None:
+        subprocess.run(["agent-browser", "--session", sessions[name], *args], check=True, capture_output=True, timeout=60)
+
+    try:
+        for name in sessions:
+            film, start = ("same", 0) if name == "reference" else (name, 3)
+            page = tmp_path / f"{name}.html"
+            # The page restarts its film, so a plain pause does not hold it.
+            page.write_text(f"""<body style="margin:0"><video id="v" src="{film}.webm" muted loop width="640" height="480"></video>
+<script>v.currentTime={start};v.play();v.addEventListener('pause',()=>v.play())</script>""", encoding="utf-8")
+            browser(name, "--allow-file-access", "open", page.as_uri())
+            browser(name, "set", "viewport", "640", "480")
+        for name, expected in (("same", True), ("wrong", False)):
+            out = tmp_path / f"out-{name}"
+            out.mkdir()
+            row = qa.capture_and_compare_slice(
+                sessions["reference"], sessions[name], 0, width=640, slice_dir=out, toggle=False,
+                gpu_selectors=[], gpu_surfaces=[], slice_threshold=0.03, ssim_threshold=0.90)
+            assert (row["videoPhaseSync"]["status"], row["pass"]) == ("synced", expected)
+            assert qa._visible_video_state(sessions[name])["videos"][0]["paused"] is False
+    finally:
+        for name in sessions:
+            browser(name, "close")
+
+
+@pytest.mark.skipif(not os.environ.get("UI_CLONE_CHROMIUM_PATH") or shutil.which("agent-browser") is None,
+                    reason="needs agent-browser and UI_CLONE_CHROMIUM_PATH")
+def test_layers_that_follow_the_pointer_are_compared_at_one_position(tmp_path: Path) -> None:
+    sessions = {name: f"pointer-{os.getpid()}-{name}" for name in ("reference", "same", "still")}
+
+    def browser(name: str, *args: str) -> None:
+        subprocess.run(["agent-browser", "--session", sessions[name], *args], check=True, capture_output=True, timeout=60)
+
+    def compare(name: str, step: str) -> bool:
+        out = tmp_path / f"{name}-{step}"
+        out.mkdir()
+        return bool(qa.capture_and_compare_slice(
+            sessions["reference"], sessions[name], 0, width=640, slice_dir=out, toggle=False,
+            gpu_selectors=[], gpu_surfaces=[], slice_threshold=0.03, ssim_threshold=0.90)["pass"])
+
+    try:
+        for name in sessions:
+            page = tmp_path / f"{name}.html"
+            follow = "" if name == "still" else "onmousemove=e=>{s.style.left=e.clientX/2+'px';s.style.top=e.clientY/2+'px'}"
+            page.write_text(f"""<body style="margin:0;background:#fff"><div id="s" style="position:absolute;left:150px;top:150px;
+width:300px;height:200px;background:repeating-linear-gradient(45deg,#036 0 12px,#fc3 12px 24px)"></div><script>{follow}</script>""", encoding="utf-8")
+            browser(name, "--allow-file-access", "open", page.as_uri())
+            browser(name, "set", "viewport", "640", "480")
+            browser(name, "mouse", "move", *(("500", "20") if name == "reference" else ("20", "400")))
+        assert compare("same", "before") is False
+        assert qa._align_pointer(*sessions.values()) is True
+        assert compare("same", "after") is True
+        assert compare("still", "after") is False  # a copy without the behaviour still fails
+    finally:
+        for name in sessions:
+            browser(name, "close")

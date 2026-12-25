@@ -48,7 +48,12 @@ _LOCATE_JS = r"""(() => {
 
 _MARK_JS = "(() => { window.__uiCloneClickProbe.t0 = performance.now(); return 'ok'; })()"
 
-_SYNTHETIC_CLICK_JS = "(() => { window.__uiCloneClickEl.click(); return 'ok'; })()"
+_RECHECK_JS = r"""(() => {
+  const el = window.__uiCloneClickEl;
+  const x = %(x)s, y = %(y)s;
+  const hit = document.elementFromPoint(x, y);
+  return JSON.stringify({ pointerHit: !!el && el.isConnected && !!hit && (hit === el || el.contains(hit)) });
+})()"""
 
 _COUNT_JS = "(() => String(performance.getEntriesByType('resource').length))()"
 
@@ -177,19 +182,26 @@ def probe_side(session: str, url: str, selector: str, *, width: int, height: int
         if not isinstance(located, dict) or located.get("found") is not True:
             out["error"] = "selector matched no visible element"
             return out
+        out["target"] = located
+        if located.get("pointerHit") is not True:
+            out["error"] = "UNMEASURABLE: click target is occluded"
+            return out
+        x, y = round(located["x"]), round(located["y"])
+        if _ab(session, "mouse", "move", str(x), str(y)).returncode != 0:
+            out["error"] = "pointer click dispatch failed"
+            return out
+        rechecked = _eval_json(session, _RECHECK_JS % {"x": x, "y": y})
+        out["pointerRecheck"] = rechecked
+        if not isinstance(rechecked, dict) or rechecked.get("pointerHit") is not True:
+            out["error"] = "UNMEASURABLE: click target is occluded after pointer move"
+            return out
         _eval_json(session, _MARK_JS)
-        pointer = located.get("pointerHit") is True
-        if pointer:
-            moved = all(
-                _ab(session, "mouse", *step).returncode == 0
-                for step in (("move", str(round(located["x"])), str(round(located["y"]))), ("down", "left"), ("up", "left"))
-            )
-            if not moved:
-                out["error"] = "pointer click dispatch failed"
-                return out
-        else:
-            _eval_json(session, _SYNTHETIC_CLICK_JS)
-        out["clicked"], out["dispatch"] = True, "pointer" if pointer else "synthetic-click"
+        down = _ab(session, "mouse", "down", "left")
+        up = _ab(session, "mouse", "up", "left")
+        if down.returncode != 0 or up.returncode != 0:
+            out["error"] = "pointer click dispatch failed"
+            return out
+        out["clicked"], out["dispatch"] = True, "pointer"
         started, last_change, last_count = time.monotonic(), time.monotonic(), -1
         while time.monotonic() - started < MAX_WAIT_S:
             time.sleep(SETTLE_POLL_S)

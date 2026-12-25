@@ -79,10 +79,28 @@ def test_export_contains_public_skills_scripts_and_rebased_guides(
         assert "](../../docs/" not in text
         assert not (entry.parent / "evals").exists()
     for relative in (
+        "skills/ui-capture/scripts/capture-ready/cli.mjs",
+        "skills/ui-reverse-engineering/scripts/ui-clone.mjs",
+        "skills/ui-reverse-engineering/scripts/skill-modules.json",
+        "skills/visual-debug/scripts/motion-fit/cli.mjs",
+        "skills/visual-debug/scripts/timed-motion.mjs",
+        "skills/visual-debug/scripts/motion-fit/frame-gap.js",
+        "skills/visual-debug/scripts/motion-fit/timing.js",
+        "skills/visual-debug/scripts/motion-fit/timing.d.ts",
+        "skills/visual-debug/scripts/grain-diagnostics.mjs",
+        "skills/visual-debug/references/variable-motion.md",
+        "skills/visual-debug/references/choose-measurement.md",
         "skills/visual-debug/scripts/auto-diagnose.sh",
         "skills/visual-debug/scripts/section-compare.sh",
         "skills/visual-debug/scripts/batch-compare.sh",
+        str(PROJECT / "skills/ui-capture/scripts/capture-ready/README.md"),
+        str(PROJECT / "skills/visual-debug/scripts/motion-fit/README.md"),
+        str(PROJECT / "skills/visual-debug/scripts/motion-fit/guide/checking.md"),
+        "skills/visual-debug/scripts/check-motion.mjs",
+        str(PROJECT / "skills/visual-debug/scripts/page-clock.mjs"),
+        "skills/visual-debug/scripts/page-clock.mjs",
         str(PROJECT / "scripts/extract/canvas2d-rebuild.mjs"),
+        str(PROJECT / "scripts/extract/clock-face.mjs"),
         str(PROJECT / "scripts/extract/captured-layout.mjs"),
         str(PROJECT / "scripts/extract/protect_paragraphs.py"),
         str(PROJECT / "docs/motion.md"),
@@ -91,6 +109,8 @@ def test_export_contains_public_skills_scripts_and_rebased_guides(
         str(PROJECT / "README_detail/install.md"),
     ):
         assert (plugin / relative).is_file(), relative
+    example = Path("skills/ui-capture/scripts/capture-ready/examples/after-failure.mjs")
+    assert (plugin / PROJECT / example).read_bytes() == (ROOT / example).read_bytes()
     files = [p.relative_to(plugin) for p in plugin.rglob("*") if p.is_file()]
     assert all(p.parts[0] in {"skills", "evals", ".tessl-plugin"} for p in files)
     assert not any(
@@ -118,6 +138,8 @@ def test_export_contains_public_skills_scripts_and_rebased_guides(
     assert all(
         row == {"entryLinks": 0, "allLinks": 0, "targets": []} for row in isolated.values()
     )
+    API["write_report"](tmp_path, report)
+    assert json.loads((tmp_path / "result.json").read_text()) == report
     assert (plugin / PROJECT / "docs/motion-scroll.md").is_file()
 
 
@@ -144,6 +166,9 @@ def test_scope_audit_counts_link_occurrences_and_distinct_targets(tmp_path: Path
         "allLinks": 3,
         "targets": ["skills/ui-capture/SKILL.md"],
     }
+    with pytest.raises(SystemExit, match="visual-debug -> skills/ui-capture/SKILL.md"):
+        API["write_report"](tmp_path, report)
+    assert json.loads((tmp_path / "result.json").read_text()) == report
     assert isolated["ui-capture"]["allLinks"] == 0
 
 

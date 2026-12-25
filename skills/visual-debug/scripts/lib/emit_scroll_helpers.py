@@ -72,43 +72,334 @@ def _scaffold_references(name: str) -> bool:
     return False
 
 
-# ── SmoothScroll.tsx (Lenis, from smoothScroll.config — Fix 28) ──────────────
+def _bounded(value: Any, lower: float, upper: float) -> bool:
+    return _is_number(value) and lower <= value <= upper
+
+
+def _controller_options(rule: Any) -> tuple[dict[str, Any], str]:
+    """Convert the vertical document controller, never an executable easing string."""
+    if (not isinstance(rule, dict) or rule.get("roundTarget") is not False
+            or not _bounded(rule.get("wheelMultiplier"), 0, 100)
+            or rule["wheelMultiplier"] == 0):
+        raise SystemExit("Unsupported wheel controller or target rounding")
+    options = {"wheelMultiplier": rule["wheelMultiplier"], "smoothWheel": True}
+    keys = set(rule) - {"wheelMultiplier", "roundTarget"}
+    if keys == {"lerp"} and _bounded(rule["lerp"], 0, 1) and rule["lerp"] > 0:
+        return {**options, "lerp": rule["lerp"]}, ""
+    points = rule.get("samples")
+    if (keys != {"durationMs", "samples"} or not _bounded(rule.get("durationMs"), 1, 60000)
+            or not isinstance(points, list) or len(points) != 1025
+            or not all(_bounded(p, -100, 100) for p in points)):
+        raise SystemExit("Invalid wheel damping or sampled easing")
+    curve = json.dumps(points, separators=(",", ":"), allow_nan=False)
+    return {**options, "duration": rule["durationMs"] / 1000}, f"""
+const samples = {curve};
+function measuredEasing(progress: number) {{
+  if (progress >= 1) return 1;
+  const x = Math.max(0, progress) * (samples.length - 1);
+  const i = Math.floor(x);
+  return samples[i]! + (samples[i + 1]! - samples[i]!) * (x - i);
+}}
+"""
+
+
+def _entry_config(raw: Any) -> str:
+    """Serialize data only. Never replay a page callback, URL, or consent write."""
+    if not isinstance(raw, dict):
+        raise SystemExit("Invalid entry dismissal")
+    keys = ("selector", "panel", "label", "hash")
+    if not all(isinstance(raw.get(k), str) and len(raw[k]) <= 200 for k in keys):
+        raise SystemExit("Invalid entry identifiers")
+    phase_keys = ("phase", "resultPhase")
+    phases = [raw.get(k) for k in phase_keys]
+    if phases != [None, None] and not all(
+        isinstance(v, str) and _re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", v) for v in phases
+    ):
+        raise SystemExit("Unsupported entry phase")
+    points = raw.get("points")
+    if (not raw["panel"].strip() or not raw["selector"].strip()
+            or not _re.fullmatch(r"(?i)(?:decline|deny|reject)(?: all)?|enter without cookies", raw["label"])
+            or not _re.fullmatch(r"(?:#/[a-zA-Z0-9_/-]+)?", raw["hash"])
+            or not _bounded(raw.get("durationMs"), 0, 3000)
+            or not isinstance(points, list) or len(points) != 21
+            or not all(isinstance(p, list) and len(p) == 2 and _bounded(p[0], 0, 1)
+                       and _bounded(p[1], -4096, 4096) for p in points)):
+        raise SystemExit("Unsupported entry dismissal or invalid exit samples")
+    data: dict[str, Any] = {k: raw.get(k) for k in (*keys, *phase_keys, "durationMs", "points")}
+    if "rootTheme" in raw:
+        if raw["rootTheme"] not in ("light", "dark"):
+            raise SystemExit("Unsupported root theme")
+        data["rootTheme"] = raw["rootTheme"]
+    intro = raw.get("sampledIntro")
+    if intro is not None:
+        if (not isinstance(intro, dict) or not isinstance(intro.get("selector"), str)
+                or not 0 < len(intro["selector"].strip()) <= 200
+                or intro.get("property") not in ("translate", "opacity", "transform", "scale", "rotate")):
+            raise SystemExit("Invalid sampled intro binding")
+        samples = intro.get("samples")
+        if (not isinstance(samples, list) or len(samples) < 3
+                or not all(isinstance(s, list) and len(s) == 2 and _bounded(s[0], 0, 120000)
+                           and isinstance(s[1], str) and s[1].strip() for s in samples)
+                or any(a[0] >= b[0] for a, b in zip(samples, samples[1:]))
+                or len({s[1] for s in samples}) < 3):
+            raise SystemExit("Expected an ordered, changing inline intro track")
+        data["sampledIntro"] = {
+            "selector": intro["selector"], "property": intro["property"], "until": samples[-1][0],
+        }
+    media = raw.get("media")
+    if media is not None:
+        if (not isinstance(media, dict) or not all(
+            isinstance(media.get(k), str) and 0 < len(media[k].strip()) <= 200
+            for k in ("video", "cover")
+        )
+                or not isinstance(media.get("points"), list) or len(media["points"]) != 41
+                or not all(_bounded(p, 0, 1) for p in media["points"])
+                or media["points"][0] != 1 or media["points"][-1] != 0):
+            raise SystemExit("Invalid muted video reveal")
+        data["media"] = {k: media.get(k) for k in ("video", "cover", "points")}
+        if "regions" in media:
+            regions = media["regions"]
+            if (not phases[0] or phases[0] == phases[1] or not isinstance(regions, list)
+                    or not 1 <= len(regions) <= 8
+                    or not all(isinstance(s, str) and 0 < len(s.strip()) <= 200 for s in regions)
+                    or len(set(regions)) != len(regions)):
+                raise SystemExit("Invalid phase regions")
+            data["media"]["regions"] = regions
+        if "settle" in media:
+            final = media["settle"]
+            if ("regions" not in media or not isinstance(final, dict)
+                    or not isinstance(final.get("phase"), str) or final["phase"] in phases
+                    or not _re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", final["phase"])
+                    or not _bounded(final.get("delayMs"), 1, 120000)):
+                raise SystemExit("Invalid final phase")
+            data["media"]["settle"] = {k: final[k] for k in ("phase", "delayMs")}
+    return json.dumps(data, allow_nan=False)
+
+
+if "entryDismissal" in plan:
+    _emit("EntryDismissal.tsx", r'''"use client";
+import { useLayoutEffect } from "react";
+
+const entry: {
+  panel: string; selector: string; label: string; hash: string; durationMs: number;
+  phase: string | null; resultPhase: string | null; points: [number, number][];
+  rootTheme?: "dark" | "light";
+  media?: {video: string; cover: string; points: number[]; regions?: string[];
+    settle?: {phase: string; delayMs: number}};
+  sampledIntro?: {selector: string; property: string; until: number};
+} = __ENTRY_CONFIG__;
+const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+function unique(selector: string) {
+  try {
+    const matches = document.querySelectorAll(selector);
+    return matches.length === 1 ? matches[0] : null;
+  } catch { return null; }
+}
+
+// Call from a custom media initializer before it tries to play muted videos.
+export function isEntryMedia(node: HTMLVideoElement) {
+  return !!entry.media && unique(entry.media.video) === node;
+}
+
+// A sampled inline track already includes easing. A second CSS delay on
+// every frame can keep the button outside the viewport for several seconds.
+function ownIntro(panel: HTMLElement, button: HTMLButtonElement) {
+  const track = entry.sampledIntro;
+  if (!track) return;
+  const node = unique(track.selector);
+  const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  const remaining = track.until - (performance.now() - (nav?.domContentLoadedEventStart ?? 0));
+  if (!(node instanceof HTMLElement) || !panel.contains(node) || !node.contains(button) ||
+      remaining <= 0 || !node.style.getPropertyValue(track.property) ||
+      getComputedStyle(node).transitionProperty !== track.property) return;
+  const key = "transition-property";
+  const value = node.style.getPropertyValue(key), priority = node.style.getPropertyPriority(key);
+  node.style.setProperty(key, "none", "important");
+  const restore = () => {
+    clearTimeout(timer);
+    if (node.style.getPropertyValue(key) === "none" && node.style.getPropertyPriority(key) === "important")
+      node.style.setProperty(key, value, priority);
+  };
+  const timer = window.setTimeout(restore, remaining);
+  return restore;
+}
+
+// Local, user-triggered presentation only. No automatic choices or storage.
+export default function EntryDismissal() {
+  useLayoutEffect(() => {
+    const panel = unique(entry.panel), button = unique(entry.selector);
+    if (!(panel instanceof HTMLElement) || !(button instanceof HTMLButtonElement) ||
+        panel === button || !panel.contains(button) ||
+        panel.matches("html, body, main, form, [role=main]")) return;
+    const owner = panel.parentElement?.closest("[data-phase]");
+    let expected = entry.phase;
+    const samePhase = () => !expected ||
+      (owner?.isConnected && owner.getAttribute("data-phase") === expected);
+    const phase = (next: string | null) => {
+      if (!next || !samePhase() || next === expected) return;
+      owner?.setAttribute("data-phase", next);
+      expected = next;
+    };
+    let running = false, animation: Animation | undefined, slide: Animation | undefined;
+    const media = entry.media;
+    const video = media && unique(media.video), cover = media && unique(media.cover);
+    let raf = 0, phaseFrame = 0, timer = 0, revealed = false;
+    const regions = (media?.regions ?? []).map(unique);
+    const boundRegions = () => new Set(regions).size === regions.length && regions.every((node, i) =>
+      node instanceof HTMLElement && node === unique(media!.regions![i]!) && node.inert &&
+      node.matches("section, header, nav, article, aside") && node.closest("[data-phase]") === owner &&
+      !node.contains(panel) && !panel.contains(node) &&
+      !node.closest("form, dialog, [role=dialog], [hidden], [aria-hidden=true i]") &&
+      !node.querySelector("form, input, dialog, [role=dialog]"));
+    if (media) {
+      if (!(video instanceof HTMLVideoElement) || !(cover instanceof HTMLElement) ||
+          (!video.muted && !video.defaultMuted) || panel.contains(video) || panel.contains(cover) ||
+          cover.contains(video) || cover.childElementCount || cover.getAttribute("aria-hidden") !== "true" ||
+          !samePhase() || !boundRegions()) return;
+      video.muted = true;
+      if (!video.paused) video.pause();
+      if (video.currentTime > 0) video.currentTime = 0;
+    }
+    const root = document.documentElement;
+    const setTheme = entry.rootTheme && !root.hasAttribute("data-theme");
+    if (setTheme) root.setAttribute("data-theme", entry.rootTheme!);
+    const reveal = () => {
+      if (revealed || !running || !media || !(video instanceof HTMLVideoElement) || !(cover instanceof HTMLElement) ||
+          !cover.isConnected || !video.isConnected || !samePhase()) return;
+      const t = video.currentTime;
+      if (t >= 2) revealed = true;
+      const index = Math.min(40, t * 20), i = Math.min(39, Math.floor(index));
+      const opacity = media.points[i]! + (media.points[i+1]! - media.points[i]!) * (index - i);
+      cover.style.opacity = String(opacity);
+      if (!video.paused && !video.ended && t < 2)
+        raf = requestAnimationFrame(reveal);
+    };
+    const play = () => { cancelAnimationFrame(raf); reveal(); };
+    video?.addEventListener("playing", play);
+    const restoreIntro = ownIntro(panel, button);
+    const click = (event: MouseEvent) => {
+      if (!event.isTrusted || event.defaultPrevented || running || !samePhase() ||
+          unique(entry.panel) !== panel || unique(entry.selector) !== button ||
+          !panel.contains(button) || button.form || button.disabled ||
+          button.closest("a, form, [inert], [aria-disabled=true]") ||
+          button.hasAttribute("aria-labelledby") ||
+          normalize(button.innerText) !== normalize(entry.label) ||
+          (button.hasAttribute("aria-label") &&
+            normalize(button.getAttribute("aria-label")!) !== normalize(entry.label))) return;
+      const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (media && (!(video instanceof HTMLVideoElement) || !video.muted || !boundRegions() ||
+          unique(media.video) !== video || unique(media.cover) !== cover)) return;
+      running = true;
+      restoreIntro?.();
+      if (media && video instanceof HTMLVideoElement && cover instanceof HTMLElement) {
+        phase(entry.resultPhase);
+        regions.forEach(node => node?.removeAttribute("inert"));
+        const settle = media.settle;
+        if (reduce) {
+          revealed = true;
+          cover.style.opacity = "0";
+          if (settle) phase(settle.phase);
+        }
+        else {
+          // Match the first observed unpaused frame, including time spent
+          // waiting for data. The later "playing" event uses another clock.
+          if (settle) {
+            const startPhaseClock = () => {
+              if (!running || !video.isConnected || !samePhase() || video.error) return;
+              if (video.paused) {
+                if (performance.now() - event.timeStamp <= 500)
+                  phaseFrame = requestAnimationFrame(startPhaseClock);
+                return;
+              }
+              timer = window.setTimeout(() => {
+                if (running && expected === entry.resultPhase && video.isConnected) phase(settle.phase);
+              }, settle.delayMs);
+            };
+            phaseFrame = requestAnimationFrame(startPhaseClock);
+          }
+          video.play().catch(() => {
+            if (!running) return;
+            cancelAnimationFrame(phaseFrame);
+            clearTimeout(timer);
+            console.warn("Entry video unavailable; showing the poster.");
+            cover.style.opacity = "0";
+          });
+        }
+      }
+      if (entry.hash) history.replaceState(history.state, "", entry.hash);
+      const finish = () => {
+        if (!running || !panel.isConnected || unique(entry.panel) !== panel || !samePhase()) return;
+        panel.style.setProperty("display", "none", "important");
+        if (!media) phase(entry.resultPhase);
+      };
+      if (!entry.durationMs || reduce ||
+          typeof panel.animate !== "function") return finish();
+      const timing = {duration: entry.durationMs, easing: "linear"};
+      if (entry.points.some(([, dy]) => dy !== 0)) {
+        slide = panel.animate(entry.points.map(([, dy]) => ({translate: "0 " + dy + "px"})),
+          {...timing, composite: "add"});
+      }
+      animation = panel.animate(entry.points.map(([opacity]) => ({opacity})), timing);
+      animation.onfinish = finish;
+    };
+    button.addEventListener("click", click);
+    return () => {
+      running = false;
+      cancelAnimationFrame(phaseFrame);
+      clearTimeout(timer);
+      if (setTheme && root.getAttribute("data-theme") === entry.rootTheme) root.removeAttribute("data-theme");
+      restoreIntro?.();
+      cancelAnimationFrame(raf);
+      video?.removeEventListener("playing", play);
+      if (video instanceof HTMLVideoElement) video.pause();
+      animation?.cancel();
+      slide?.cancel();
+      button.removeEventListener("click", click);
+    };
+  }, []);
+  return null;
+}
+'''.replace("__ENTRY_CONFIG__", _entry_config(plan["entryDismissal"])))
+
+
+# ── SmoothScroll.tsx ────────────────────────────────────────────────────
 ss = plan.get("smoothScroll")
 if isinstance(ss, dict) and ss.get("required"):
-    # Only emit known Lenis options whose values are numeric or boolean — string
-    # options (orientation/easing) would need quoting/function bodies we cannot
-    # synthesize safely, and Lenis' defaults are correct for them.
-    _NUMERIC_BOOL_KEYS = (
-        "lerp", "duration", "wheelMultiplier", "touchMultiplier",
-        "smoothWheel", "smoothTouch", "infinite", "syncTouch",
-    )
-    config = (
-        cast(dict[str, Any], ss.get("config"))
-        if isinstance(ss.get("config"), dict)
-        else {}
-    )
+    numeric_keys = ("lerp", "duration", "wheelMultiplier", "touchMultiplier")
+    bool_keys = ("smoothWheel", "smoothTouch", "infinite", "syncTouch")
+    raw_config = ss.get("config")
+    config = raw_config if isinstance(raw_config, dict) else {}
+    easing = ""
+    if "controllerRule" in ss:
+        config, easing = _controller_options(ss["controllerRule"])
     opt_lines = []
-    for k in _NUMERIC_BOOL_KEYS:
-        if k not in config:
-            continue
-        v = config[k]
-        if isinstance(v, bool) or _is_number(v):
+    for k in (*numeric_keys, *bool_keys):
+        v = config.get(k)
+        if (k in bool_keys and isinstance(v, bool)) or (
+            k in numeric_keys and _bounded(v, -1e308, 1e308)
+        ):
             opt_lines.append(f"      {k}: {json.dumps(v)},")
+    if easing:
+        opt_lines.append("      easing: measuredEasing,")
     options_block = "\n".join(opt_lines)
     lenis_ctor = f"new Lenis({{\n{options_block}\n    }})" if options_block else "new Lenis()"
     _emit("SmoothScroll.tsx", f""""use client";
 import {{ useEffect }} from "react";
 import Lenis from "lenis";
-
+{easing}
 /**
  * Deterministically emitted by skills/visual-debug/scripts/emit-scroll-helpers.sh
- * from generation-plan.json -> smoothScroll.config (the site's REAL Lenis
- * options). Lenis adds the `lenis` class to <html> and drives smooth scroll;
+ * from generation-plan.json -> smoothScroll (controllerRule or config).
+ * Lenis adds the `lenis` class to <html> and drives smooth scroll;
  * framer-motion useScroll tracks it because Lenis updates document scrollTop.
  * Do not hand-edit — re-run the emitter to refresh.
  */
 export default function SmoothScroll({{ children }}: {{ children: React.ReactNode }}) {{
   useEffect(() => {{
+    // Stopping an installed engine would also suppress native wheel input.
+    if ((typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches) ||
+        (window as any).__lenis?.raf) return;
     const lenis = {lenis_ctor};
     // Publish the real instance so the transition-fires scrub re-probe can drive
     // the engine's virtual scroll (window.__lenis.scrollTo) and tell a DEAD scrub
@@ -119,12 +410,9 @@ export default function SmoothScroll({{ children }}: {{ children: React.ReactNod
     lenis.on("scroll", notifyScroll);
     // gen-H2 — honor the capture flag: section_capture forces native scrollTo to
     // crop exact ref frames, but a running Lenis raf loop reverts that forced
-    // scroll (actualY -> 0, wrong-frame crops on Lenis sites). While capturing
-    // (or under prefers-reduced-motion) stop the engine and let native scroll
-    // stand; the __lenis handle stays exposed for the scrub re-probe.
-    const capturing = (window as any).__UI_CLONE_CAPTURE__ === true ||
-      (typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    // scroll (actualY -> 0, wrong-frame crops on Lenis sites).
+    // Keep the handle exposed for the scrub re-probe during capture.
+    const capturing = (window as any).__UI_CLONE_CAPTURE__ === true;
     let raf = 0;
     if (capturing) {{
       lenis.stop();
@@ -139,7 +427,7 @@ export default function SmoothScroll({{ children }}: {{ children: React.ReactNod
       cancelAnimationFrame(raf);
       lenis.off("scroll", notifyScroll);
       lenis.destroy();
-      (window as any).__lenis = null;
+      if ((window as any).__lenis === lenis) (window as any).__lenis = null;
     }};
   }}, []);
   return <>{{children}}</>;

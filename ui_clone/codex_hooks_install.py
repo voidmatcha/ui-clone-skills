@@ -2,8 +2,7 @@
 
 The globally enabled Codex plugin is skills-only. Enforcement routes are copied
 from ``hooks/codex-hooks.json`` into the active project's ``.codex/hooks.json``
-only when clone work opts in. Legacy ``merge`` / ``remove`` commands remain for
-safe cleanup of installations made by older ui-clone-skills releases.
+only when clone work opts in.
 
 Pure ``merge_hooks`` / ``remove_ui_clone_hooks`` operate on already-parsed dicts
 so the behaviour is unit-testable; the thin CLI handles read / backup / write.
@@ -353,11 +352,6 @@ def main(argv: list[str] | None = None) -> int:
         description="Manage project-scoped ui-clone gate hooks for Codex.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
-    m = sub.add_parser("merge", help="merge plugin hooks into the active hooks file")
-    m.add_argument("--hooks-file", required=True, help="path to ~/.codex/hooks.json")
-    m.add_argument("--plugin", required=True, help="path to the plugin's codex-hooks.json")
-    r = sub.add_parser("remove", help="strip ui-clone hooks from the active hooks file")
-    r.add_argument("--hooks-file", required=True)
     for command, help_text in (
         ("enable", "configure ui-clone hooks in a project"),
         ("disable", "remove ui-clone hooks from a project"),
@@ -369,50 +363,14 @@ def main(argv: list[str] | None = None) -> int:
             project_parser.add_argument("--json", action="store_true", help="emit JSON")
     args = parser.parse_args(argv)
 
-    if args.cmd in {"enable", "disable", "status"}:
-        root = _resolve_project_root(args.project_root)
-        if root is None:
-            return 2
-        if args.cmd == "enable":
-            return _project_enable(root)
-        if args.cmd == "disable":
-            return _project_disable(root)
-        return _project_status(root, as_json=args.json)
-
-    hooks_path = Path(args.hooks_file)
-    active, exists, rc = _read_hooks(hooks_path)
-    if rc:
-        return rc
-
-    if args.cmd == "remove":
-        if not exists:
-            return 0  # nothing installed
-        assert active is not None
-        try:
-            cleaned = remove_ui_clone_hooks(active)
-        except UnsafeHookRemovalError as exc:
-            print(
-                f"error: cannot safely update {hooks_path}: {exc} — left untouched",
-                file=sys.stderr,
-            )
-            return 2
-        if cleaned == active:
-            return 0
-        return _write_back(hooks_path, cleaned, backup=True)
-
-    # merge
-    try:
-        plugin = json.loads(Path(args.plugin).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        print(f"error: cannot read plugin {args.plugin}: {exc}", file=sys.stderr)
+    root = _resolve_project_root(args.project_root)
+    if root is None:
         return 2
-    base = active if active is not None else {"state": {}, "hooks": {}}
-    try:
-        merged = merge_hooks(base, plugin)
-    except UnsafeHookRemovalError as exc:
-        print(f"error: cannot safely update {hooks_path}: {exc} — left untouched", file=sys.stderr)
-        return 2
-    return _write_back(hooks_path, merged, backup=exists)
+    if args.cmd == "enable":
+        return _project_enable(root)
+    if args.cmd == "disable":
+        return _project_disable(root)
+    return _project_status(root, as_json=args.json)
 
 
 if __name__ == "__main__":  # pragma: no cover

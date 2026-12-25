@@ -1,8 +1,9 @@
 # CSS Preservation — Step 3
 
-The preferred DOM strategy of the default mode in [SKILL.md](../SKILL.md) whenever
-the target ships scope-attributed or authored CSS. It preserves cascade and
-responsive behavior that a measured rebuild would otherwise need to recreate.
+For pages kept as captured markup plus their own stylesheets. It preserves cascade
+and responsive behavior that a measured rebuild would otherwise need to recreate.
+Skip this guide when you can read the page's rules directly and rebuild its sections
+as components.
 
 ## When it applies
 
@@ -87,8 +88,9 @@ user wants a maintainable rebuild or a specific stack.
 4. **Render the markup** — either split it per section from `ROUTING.md` into
    components (class names, scope attributes, and inline styles kept), or
    inject the whole captured markup as one string (the captured-markup fast path).
-   Both are allowed; the second must be reported as **captured markup**, never
-   as a component rebuild. By itself it does not meet the default React +
+   Both are allowed. Start each component file converted from a capture with
+   `// Captured markup` so that QA can label it. The second must be reported as
+   **captured markup**, never as a component rebuild. By itself it does not meet the default React +
    Tailwind deliverable; use it as preservation evidence or report a
    user-requested alternative. Apply the linked and inline styles in their captured
    order, including resets and globals. Remove every original `<script>` and preload

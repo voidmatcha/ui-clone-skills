@@ -156,6 +156,32 @@ def test_missing_browser_is_incomplete(tmp_path: Path, monkeypatch: pytest.Monke
     assert not report["acceptanceEligible"]
 
 
+@pytest.mark.parametrize(
+    "options,mode,cadence",
+    [([], "relative", None), (["--cadence-ms", "2200"], "scheduled", 2200),
+     (["--cadence-ms", "auto"], "auto", 2900)],
+)
+def test_document_schedule_is_fixed_before_launch_and_counts_missing_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str], mode: str,
+    cadence: int | None,
+) -> None:
+    monkeypatch.setenv("PATH", "")
+    out = tmp_path / "case"
+    args = _args(out) + ["--positions", "0,600", "--return", "--timeout-ms", "1900"]
+    assert settle.main(args + options) == 2
+    report = json.loads((out / "report.json").read_bytes())
+    assert report["plan"]["cadenceMs"] == cadence
+    assert report["plan"]["cadenceMode"] == mode
+    assert report["documentTiming"] == {"withinWindow": 0, "total": 3, "unresolved": [0, 1, 2]}
+    assert report["points"][2]["fixedClock"]["scheduledMs"] == (
+        2500 + 2 * cadence if cadence else None
+    )
+    html = (out / "report.html").read_text()
+    assert "0/3 scroll steps" in html
+    assert ("--cadence-ms auto" in html) is (mode == "relative")
+    assert report["acceptanceEligible"] is False
+
+
 @pytest.mark.parametrize("endpoint", [True, False])
 @pytest.mark.parametrize(
     "issue,reason",
@@ -176,3 +202,29 @@ def test_target_sampling_failures_are_distinct_from_viewport_changes(
     state = dict(ms=300, issue=issue, viewport=[320, 220 if issue else 250])
     with pytest.raises(ValueError, match=f"^{reason}$"):
         settle._bracket(dict(before=state, after=state), plan, 0, endpoint)
+
+
+@pytest.mark.parametrize(
+    "start,end,reasons",
+    [(445, 550, []), (444, 557, ["early-start", "late-finish"]), (551, 567, ["late-start"])],
+)
+def test_host_costs_never_change_page_timing(start: int, end: int, reasons: list[str]) -> None:
+    sample = dict(
+        before=dict(ms=start), after=dict(ms=end),
+        hostMs=dict(beforeRead=101, screenshot=217, afterRead=18),
+        timing=dict(status="within-window", acceptanceEligible=True),
+    )
+    timing = settle._capture_timing(sample, 450)
+    assert timing["reportedTimingMismatch"]
+    assert timing["durationMs"] == end - start and timing["reasons"] == reasons
+    assert not timing["acceptanceEligible"] and timing["hostMs"] == sample["hostMs"]
+
+
+@pytest.mark.parametrize("invalid", [None, True, -1, "100", float("inf"), float("nan")])
+def test_invalid_host_duration_is_never_used(invalid: Any) -> None:
+    sample = dict(
+        before=dict(ms=450), after=dict(ms=651),
+        hostMs=dict(beforeRead=0, screenshot=invalid, afterRead=0),
+    )
+    timing = settle._capture_timing(sample, 450)
+    assert "hostMs" not in timing and timing["reasons"] == ["late-finish"]

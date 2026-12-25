@@ -64,7 +64,19 @@ a checker regression passing does not establish that the original clone is done.
 
 ### Agent-readable CLI
 
-Prefer the in-checkout forms — `python -m ui_clone.fast recon`, `python -m ui_clone.fast qa`, or `node bin/ui-clone ...` — while npm publishing is paused (`npx ui-clone-cli` resolves to the published registry copy, which lags this checkout unless npm-linked). The fast CLI contract is documented in `docs/agent-cli.md`.
+Prefer the in-checkout forms: `python -m ui_clone.fast recon`, `python -m ui_clone.fast qa`, or `node bin/ui-clone ...`. `npx ui-clone-cli` runs the published copy, never this checkout. A skills-only install fetches `npx --yes ui-clone-cli@<version>`, so the pins in `skills/**/*.md` follow every version bump (`tests/test_skill_bootstrap.py` checks them). The fast CLI contract is documented in `docs/agent-cli.md`.
+
+### Matchakit copies
+- `skills/visual-debug/scripts/motion-fit/` and `skills/ui-capture/scripts/capture-ready/` hold copies of the
+  [Matchakit](https://github.com/voidmatcha/matchakit) libraries, plus adapters owned here. Fix the library there first, then copy it.
+- `node scripts/verify/skill-modules.mjs --matchakit <checkout>` compares the copies. The copies are 0.0.1. Matchakit
+  0.0.2 moved its JavaScript from `src` to `dist/module`, so update that script before the next sync.
+
+### Releasing
+- The skills call `npx ui-clone-cli@<version>`, so publish `ui-clone-cli` to npm and check it before pushing that version to `main`.
+- Commit freely on a work branch. `main` gets one commit per release and no pull requests: `git switch main`, then
+  `git merge --squash <branch>` and one commit. Never rewrite commits that are already on `origin/main`.
+- The owner publishes with 2FA. Never publish or push without their approval. Build the archive with `npm pack` from a clean commit.
 
 ### Sub-doc conventions
 - Keep default-flow docs limited to recon/routing, the DOM and GPU tracks,
@@ -78,7 +90,6 @@ Prefer the in-checkout forms — `python -m ui_clone.fast recon`, `python -m ui_
 - Six files carry the version and `scripts/ci/pre-push-security.sh` blocks the push unless **all six** match: `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`, `pyproject.toml`, `package.json`, `ui_clone/__init__.py`. Bump them together — the enumeration here is the one agents follow, so a short list guarantees a blocker.
 - Claude caches the plugin per version (`~/.claude/plugins/cache/<marketplace>/<plugin>/<version>`), so a content change shipped without a version bump installs as stale.
 - Until pushed, the version is exactly one release step above origin's (`git fetch origin` and read `origin/main`'s `package.json` first). If it already is, do not bump again: add the change to that version's CHANGELOG section and reinstall with `./install.sh --no-deps`, which replaces a stale same-version cache. `pre-push-guard.sh` blocks a version more than one step ahead.
-- `scripts/hooks/pre-push-guard.sh` enforces this automatically
 
 ### Token management
 - Large eval output → pipe to file, then Read/Grep specific lines
@@ -91,17 +102,11 @@ Prefer the in-checkout forms — `python -m ui_clone.fast recon`, `python -m ui_
 
 ## Claude Code and Codex
 
-- Claude Code reads `CLAUDE.md`, which imports this canonical `AGENTS.md`; Codex reads `AGENTS.md` and can load `.codex-plugin/plugin.json`.
 - Shared skill logic lives in `skills/`. Keep `CLAUDE.md`, `.claude-plugin/*`, `.codex-plugin/*`, `hooks/*.json`, and install guidance as thin host adapters; do not duplicate skill docs or put host-specific behavior in shared skills.
 - Public surface parity: both hosts must expose the same three public skills, with equivalent names, descriptions/responsibilities, and default prompts or prompt guidance: `ui-reverse-engineering`, `ui-capture`, `visual-debug`.
-- Internal-only skills under `skills/` must not appear in the public plugin
-  manifests, prompts, or Codex install projection. Update the review and install
-  allowlists whenever an internal skill is introduced or removed.
-- Version parity: `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, and `.codex-plugin/plugin.json` `version` fields must stay synchronized.
 - Hook parity: `hooks/hooks.json` and `hooks/codex-hooks.json` may differ by host manifest shape, matcher vocabulary, status messages, and timeouts, but every command that calls `shim.sh` must call `hooks/shim.sh` and route to the same `ui_clone.hooks.*` modules unless a host lacks that lifecycle event.
 - Legitimate host-specific differences are limited to manifest schema shape, hook manifest file (`hooks/hooks.json` vs `hooks/codex-hooks.json`), hook status messages/timeouts, install command details such as `install.sh --codex`, and Claude marketplace metadata.
 - Runtime paths must be resolved from environment/plugin roots, not hard-coded local paths. Prefer `PLUGIN_ROOT` / `CODEX_PLUGIN_ROOT` / `CLAUDE_PLUGIN_ROOT` fallbacks in commands and scripts.
-- Shared push hook logic lives in `scripts/hooks/pre-push-guard.sh` and `scripts/hooks/post-push-refresh.sh`.
 
 ## Review checklist
 

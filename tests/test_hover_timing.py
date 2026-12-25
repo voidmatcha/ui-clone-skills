@@ -89,14 +89,29 @@ def test_style_probe_records_only_native_subject_transitions() -> None:
         this.effect={getTiming:()=>({duration:200,delay:30,easing:'linear'}),
         getKeyframes:()=>[{easing:'ease'},{easing:'linear'}]};}};
       const effects=[new CSSTransition()];
+      globalThis.requestAnimationFrame=done=>setTimeout(done);
     """
-    program = ("(()=>{" + fixture + "const first=" + script + ";"
+    program = ("(async()=>{" + fixture + "const first=await " + script + ";"
                "handler({target:{},propertyName:'opacity'});"
                "handler({target:subject,pseudoElement:'::before',propertyName:'opacity'});"
-               "handler({target:subject,propertyName:'opacity'});const second=" + exit_script + ";"
-               "handler({target:subject,propertyName:'opacity'});console.log(" + done_script + ");})()")
+               "handler({target:subject,propertyName:'opacity'});const second=await " + exit_script + ";"
+               "handler({target:subject,propertyName:'opacity'});console.log(await " + done_script + ");})()")
     run = subprocess.run([node], input=program, text=True, capture_output=True, timeout=10)
     assert run.returncode == 0, run.stderr
     timing = json.loads(run.stdout)["_timing"]
     expected = effect(delay=30)
     assert timing == {"enter": [expected], "exit": [expected]}
+
+
+def test_hover_record_waits_for_a_frame_and_keeps_finished_transitions() -> None:
+    script = qm._hover_style_js(".subject", timing_phase="exit")
+    # Without a drawn frame the caller must read again, not accept an empty record.
+    assert script.index("requestAnimationFrame") < script.index("document.querySelector")
+    assert "transitioning=!framed ||" in script
+    # A finished transition is no longer listed by getAnimations().
+    assert "e.animation?[e.animation]:el.getAnimations()" in script
+
+
+def test_a_transition_missing_from_one_page_still_fails() -> None:
+    fired = {"timing": {"enter": [{"property": "fill", "duration": 20}], "exit": []}}
+    assert qm._compare_hover_timing(fired, {"timing": {"enter": [], "exit": []}})["status"] == "fail"

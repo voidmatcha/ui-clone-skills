@@ -74,21 +74,34 @@ def main(argv: list[str] | None = None) -> int:
     code = 2
     try:
         code = recon.main(recon_args)
-        if code == 0 and args.command == 'clone':
-            manifest = json.loads(Path(record['artifacts']['recon']).read_text(encoding='utf-8'))
-            sections = manifest.get('sections', [])
-            if args.section is not None:
-                sections = [row for row in sections if args.section in (
-                    row.get('selector'), row.get('slug'), str(row.get('index')),
-                )]
-                if len(sections) != 1 or not sections[0].get('specPath'):
-                    raise ValueError('--section must match one measured section with a spec. Check recon.json')
-            record.update(
-                skill='ui-reverse-engineering', stage='handoff', implementationBuilt=False,
-                scope='page' if args.section is None else 'section', sections=sections,
-                nextStep='Build from the measured specs in React and Tailwind. Verify rendered states and motion.',
-            )
-            print('Recon ready for ui-reverse-engineering. Implementation and verification remain open.')
+        path = Path(record['artifacts']['recon'])
+        if args.command == 'clone' and (code == 0 or path.is_file()):
+            manifest = json.loads(path.read_text(encoding='utf-8'))
+            survey = manifest.get('entrySurvey')
+            if isinstance(survey, dict):
+                record['entrySurvey'] = survey
+                record['artifacts']['entrySurvey'] = manifest['artifacts']['entrySurvey']
+            review = (not isinstance(survey, dict) or survey.get('reviewRequired') is not False
+                      or bool(manifest.get('gateSuspect')))
+            if review and manifest.get('captureStatus') not in ('error', 'blocked', 'incomplete'):
+                record.update(stage='entry-review', implementationBuilt=False, nextStep=(
+                    'Review first-visit evidence before building. Record the initial state, reviewed input, '
+                    'and observed effect or route change. Keep unreached states unverified.'))
+            if code == 0:
+                sections = manifest.get('sections', [])
+                if args.section is not None:
+                    sections = [row for row in sections if args.section in (
+                        row.get('selector'), row.get('slug'), str(row.get('index')),
+                    )]
+                    if len(sections) != 1 or not sections[0].get('specPath'):
+                        raise ValueError('--section must match one measured section with a spec. Check recon.json')
+                record.update(skill='ui-reverse-engineering', implementationBuilt=False,
+                              scope='page' if args.section is None else 'section', sections=sections)
+                if not review:
+                    record.update(stage='handoff', nextStep=(
+                        'Build from the measured specs in React and Tailwind. Verify rendered states and motion.'))
+            if 'nextStep' in record:
+                print(record['nextStep'])
         if code == 0 and args.command == 'compare':
             code = qa.run_qa(
                 args.url, args.implementation_url, 'page', session + '-qa',

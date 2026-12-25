@@ -428,3 +428,43 @@ const setInterval=(f)=>{tick=f;return 1},clearInterval=()=>{},setTimeout=()=>2,c
     frame = result["frames"][1]
     assert frame["before"]["observedPhase"] == frame["captureState"]["observedPhase"] == {"open": True}
     assert frame["captureState"]["observedState"] == {"travel": .99999991}
+
+@pytest.mark.parametrize("failure", [PermissionError, ProcessLookupError])
+@pytest.mark.parametrize("trigger", ["output", "deadline"])
+def test_action_exit_race_preserves_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[OSError], trigger: str,
+) -> None:
+    _, plan = plan_config(tmp_path)
+    child = MagicMock(pid=121)
+    child.poll.return_value = 0
+    child.wait.side_effect = [subprocess.TimeoutExpired("action", 1), 0] if trigger == "deadline" else [0]
+
+    def spawn(*args: Any, **kwargs: Any) -> MagicMock:
+        if trigger == "output":
+            kwargs["stdout"].write(b"x" * 4096)
+            kwargs["stdout"].flush()
+        return child
+
+    stop = MagicMock(side_effect=failure())
+    monkeypatch.setattr(si.subprocess, "Popen", spawn)
+    monkeypatch.setattr(si.os, "killpg", stop)
+    receipt: dict[str, Any] = {}
+    with pytest.raises(ValueError, match="output exceeds" if trigger == "output" else "exceeded deadline"):
+        si.execute_action(plan, "session", tmp_path / "action", receipt=receipt,
+                          max_state_bytes=1024 if trigger == "output" else None)
+    stop.assert_called_once_with(child.pid, si.signal.SIGKILL)
+    child.wait.assert_called_with(timeout=5)
+    assert "status" not in receipt
+
+
+def test_action_cleanup_denial_for_running_process_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, plan = plan_config(tmp_path)
+    child = MagicMock(pid=123)
+    child.poll.return_value = None
+    child.wait.side_effect = subprocess.TimeoutExpired("action", 1)
+    monkeypatch.setattr(si.subprocess, "Popen", MagicMock(return_value=child))
+    monkeypatch.setattr(si.os, "killpg", MagicMock(side_effect=PermissionError("still alive")))
+    with pytest.raises(PermissionError, match="still alive"):
+        si.execute_action(plan, "session", tmp_path / "action", receipt={})

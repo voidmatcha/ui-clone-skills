@@ -102,6 +102,8 @@ def fast_invocation_args(tokens: list[str]) -> list[str] | None:
         return args
     for index, token in enumerate(tokens):
         name = token.rsplit("/", 1)[-1]
+        if ("/" + token).endswith("/ui-reverse-engineering/scripts/ui-clone.mjs"):
+            name = "ui-clone"
         if name.startswith("ui-clone-cli@"):
             name = "ui-clone-cli"
         if name not in _CLI_NAMES:

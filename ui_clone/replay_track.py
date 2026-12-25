@@ -84,7 +84,7 @@ def validate_track(data: object) -> list[str]:
             previous_observation = None
             continue
 
-        if sample.get("index") != expected_index:
+        if type(sample.get("index")) is not int or sample.get("index") != expected_index:
             errors.append(f"samples[{expected_index}].index must be {expected_index}")
 
         if trigger_kind == _SCROLL_ACTION and isinstance(trigger, dict):
@@ -593,6 +593,7 @@ def _validate_transform(value: object, path: str, errors: list[str]) -> dict[str
     if not isinstance(value, dict):
         errors.append(f"{path} must be an object")
         return None
+    _validate_known_fields(value, {"translateX", "translateY"}, path, errors)
     translate_x = _number(value.get("translateX"))
     translate_y = _number(value.get("translateY"))
     if translate_x is None or translate_y is None:
@@ -838,6 +839,15 @@ def _validate_compare_contract(
     reference_samples = reference.get("samples")
     candidate_samples = candidate.get("samples")
     if not isinstance(reference_samples, list) or not isinstance(candidate_samples, list):
+        return
+    # Validation already reports malformed indices. Do not hash those values
+    # while collecting additional differences between the two recordings.
+    if any(
+        type(sample.get("index")) is not int
+        for samples in (reference_samples, candidate_samples)
+        for sample in samples
+        if isinstance(sample, dict)
+    ):
         return
     candidate_by_index = {
         sample.get("index"): sample

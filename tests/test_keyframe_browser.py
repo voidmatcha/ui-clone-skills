@@ -172,3 +172,18 @@ def test_unreadable_sheet_after_definition_cannot_be_assumed_harmless(
         check = compare_captures(left, right)
         assert not check["pass"] and check["status"] == "unmeasurable"
         assert "pulse" in check["possibleOverrides"]
+
+
+def test_rendered_seekable_step_boundaries() -> None:
+    executable = _browser_path()
+    if not (executable and shutil.which("node") and (ROOT / "node_modules/playwright-core").exists()):
+        pytest.skip("installed Chromium, node and playwright-core are required")
+    result = subprocess.run(
+        ["node", "--test", "tests/curve-seek.browser.mjs"],
+        cwd=ROOT,
+        env={**os.environ, "UI_CLONE_CHROMIUM_PATH": executable},
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

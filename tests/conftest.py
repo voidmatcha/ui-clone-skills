@@ -150,7 +150,6 @@ def ref_dir_with_artifacts(ref_dir: Path) -> Path:
             "lottie": [],
             "totals": {"video": 0, "lottie": 0},
             "sources": {
-                "extractor": "required-media.sh",
                 "htmlSectionsScanned": 0,
                 "runtimeMediaScanned": True,
                 "bundlesScanned": 0,
@@ -158,13 +157,6 @@ def ref_dir_with_artifacts(ref_dir: Path) -> Path:
         },
         "signature-effects-candidates.json": {"candidates": []},
         "sticky-elements.json": [],
-        "runtime-media.json": {
-            "schemaVersion": 1,
-            "url": "https://example.com",
-            "videos": [],
-            "totals": {"video": 0},
-            "sources": {"extractor": "runtime-media.sh", "scrollSamples": 5},
-        },
     }
     for name, payload in generation_plan_inputs.items():
         (ref_dir / name).write_text(json.dumps(payload), encoding="utf-8")

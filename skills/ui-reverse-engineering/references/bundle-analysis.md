@@ -6,6 +6,18 @@ numbers, or Webflow IX2 / Framer / GSAP timelines built at runtime.
 `getComputedStyle` and CSS inspection cannot see a value a script computes and
 assigns at runtime; the bundle is the only place that number lives.
 
+## List the animation calls first
+
+After the download below, print every animation call with its numbers:
+
+```bash
+bash "$UI_CLONE_ROOT/scripts/extract/bundle-extraction.sh" tmp/ref/<c> --list
+```
+
+Each line is one distinct call and its file. Then read only the code around the calls
+you need with `bundle-grep.sh`. Do not page through whole minified chunks. The list can miss calls
+that a wrapper builds at runtime and can include calls inside the library itself.
+
 ## Read the extracted relationships
 
 For a GSAP timeline, follow `chainRoot` to the originating call. The

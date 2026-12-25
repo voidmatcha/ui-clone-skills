@@ -44,6 +44,11 @@ from ui_clone.section_palette import (
 # calibration fixtures.
 MOTION_DELTA_ANIMATES_THRESHOLD_DEFAULT = 1.5
 
+# A pixel that changes by more than this (0-255, full resolution) between two
+# frames counts as movement. It sits above re-encode noise and still sees a thin
+# line that the mean over a thumbnail loses.
+PIXEL_CHANGE_THRESHOLD = 16
+
 # Thumbnail size used for the frame-to-frame delta measurement. Independent
 # of section_palette's PALETTE_THUMBNAIL_DEFAULT (that one drives color
 # quantization quality; this one drives motion-magnitude noise floor) but
@@ -93,6 +98,18 @@ def frame_delta(
     return float(mean)
 
 
+def pixels_change(path_a: str | Path, path_b: str | Path) -> bool:
+    """Whether any single pixel visibly differs between two frames."""
+    from PIL import Image, ImageChops
+
+    with Image.open(path_a) as raw_a, Image.open(path_b) as raw_b:
+        gray_a, gray_b = raw_a.convert("L"), raw_b.convert("L")
+        if gray_a.size != gray_b.size:
+            return True
+        histogram = ImageChops.difference(gray_a, gray_b).histogram()
+    return any(histogram[PIXEL_CHANGE_THRESHOLD + 1:])
+
+
 def palette_to_json(palette: Palette) -> list[dict[str, Any]]:
     """Compact JSON-serializable form: rgb + weight only. Lab is recomputed
     on load (srgb_to_lab is cheap and deterministic), so the sidecar file
@@ -126,7 +143,8 @@ def motion_summary_from_paths(
 ) -> dict[str, Any]:
     """Build a compact motion-character summary from a frame sequence on
     disk (ordered oldest-to-newest). Returns a JSON-serializable dict:
-    ``{frameCount, meanFrameDelta, animates, palettes: [...]}``.
+    ``{frameCount, meanFrameDelta, animates, changes, palettes: [...]}``.
+    ``changes`` is true when any pixel moved, even too little for ``animates``.
     """
     frames = [Path(p) for p in paths if Path(p).is_file()]
     palettes = [
@@ -141,6 +159,7 @@ def motion_summary_from_paths(
         "frameCount": len(frames),
         "meanFrameDelta": mean_delta,
         "animates": mean_delta > animate_threshold,
+        "changes": any(pixels_change(a, b) for a, b in zip(frames, frames[1:], strict=False)),
         "palettes": [palette_to_json(p) for p in palettes],
     }
 
@@ -233,6 +252,11 @@ def motion_verdict(
         status, reason = palette_verdict(ref_palettes, impl_palette, **kwargs)
         if status == "fail":
             return "fail", reason
+    if ref_summary.get("changes") is True and impl_summary.get("changes") is False:
+        return "incomplete", (
+            "UNMEASURABLE: the reference canvas changes by too little to compare and the "
+            "implementation did not change at all, so a frozen canvas cannot be ruled out"
+        )
     return "pass", (
         f"canvas motion character matches: animates={ref_animates}, "
         f"{len(impl_palettes)} impl frame(s) within palette parity of "

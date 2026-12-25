@@ -441,6 +441,83 @@ def test_sample_reveal_states_pair_interleaves_ref_and_impl_per_offset(monkeypat
     ]
 
 
+def _late_reveal_run(monkeypatch: Any, ref_at: float, impl_at: float) -> tuple[tuple[str, str], int]:
+    """Two pages whose one element turns visible the given seconds after the last scroll."""
+    now = [0.0]
+    scrolled = {"ref": 0.0, "impl": 0.0}
+    looks = [0]
+    monkeypatch.setattr(qm.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
+    qa = MagicMock()
+
+    def scroll(session: str, offset: int) -> None:
+        scrolled[session] = now[0] if offset else float("inf")
+
+    def look(session: str, _js: str) -> dict[str, Any]:
+        looks[0] += 1
+        shown = now[0] - scrolled[session] >= {"ref": ref_at, "impl": impl_at}[session]
+        return {"0" if session == "ref" else "7": {"opacity": 1.0 if shown else 0.0, "transform": "none"}}
+
+    qa._scroll_to.side_effect = scroll
+    qa._eval_text.side_effect = look
+    qa._unwrap_eval_json.side_effect = lambda value: value
+    ref, impl = qm._sample_reveal_states_pair("ref", "impl", [0, 900], "", "", qa, [(["0"], ["7"])])
+    assert ref is not None and len(ref["0"]) == len(impl["7"])
+    return qm.reveal_verdict(ref["0"], impl["7"]), looks[0]
+
+
+def test_reveal_caught_between_the_two_pages_is_looked_at_again(monkeypatch: Any) -> None:
+    # Same transition on both pages, ending within a frame of the single look: the page read second or
+    # first could still be hidden, and the clone was failed as "never reveals".
+    assert _late_reveal_run(monkeypatch, 0.35, 0.36)[0][0] == "pass"
+    assert _late_reveal_run(monkeypatch, 0.36, 0.35)[0][0] == "pass"
+
+
+def test_reveal_that_never_comes_still_fails_and_costs_a_bounded_wait(monkeypatch: Any) -> None:
+    (status, reason), looks = _late_reveal_run(monkeypatch, 0.3, float("inf"))
+    assert (status, reason) == ("fail", "impl never reveals the element after scrolling it into view")
+    assert looks == 2 * (2 + qm.REVEAL_LATE_POLLS)
+
+
+def test_waiting_stops_as_soon_as_the_late_page_catches_up(monkeypatch: Any) -> None:
+    verdict, looks = _late_reveal_run(monkeypatch, 0.35, 0.36)
+    assert verdict[0] == "pass"
+    assert looks == 2 * (2 + 1)
+
+
+def test_waiting_has_a_limit_for_the_whole_page_and_skips_a_dead_reference(monkeypatch: Any) -> None:
+    monkeypatch.setattr(qm.time, "sleep", lambda _s: None)
+    count = 8
+    offsets = list(range(count + 1))
+    pairs = [([str(i)], [str(i)]) for i in range(count)]
+
+    def run(ref_dies: bool) -> int:
+        qa = MagicMock()
+        at, looks = [0], [0]
+        qa._scroll_to.side_effect = lambda _session, offset: at.__setitem__(0, offset)
+
+        def look(session: str, _js: str) -> Any:
+            looks[0] += 1
+            if ref_dies and session == "ref" and at[0]:
+                return None
+            # One more element appears per scroll stop, and never on the clone.
+            return {str(i): {"opacity": 1.0 if session == "ref" and i < at[0] else 0.0, "transform": "none"}
+                    for i in range(count)}
+
+        qa._eval_text.side_effect = look
+        qa._unwrap_eval_json.side_effect = lambda value: value
+        ref, _ = qm._sample_reveal_states_pair("ref", "impl", offsets, "", "", qa, pairs)
+        assert (ref is None) is ref_dies
+        return looks[0]
+
+    assert count * qm.REVEAL_LATE_POLLS > qm.REVEAL_LATE_POLLS_TOTAL
+    assert run(False) == 2 * (len(offsets) + qm.REVEAL_LATE_POLLS_TOTAL)
+    assert run(True) == 2 * len(offsets)
+
+
+def test_reveals_that_agree_are_not_looked_at_again(monkeypatch: Any) -> None:
+    assert _late_reveal_run(monkeypatch, 0.3, 0.3) == (("pass", "reveal parity observed"), 4)
+
+
 def _pass_sequence(
     ref_candidates: list[dict[str, Any]],
     impl_candidates: list[dict[str, Any]],
@@ -969,8 +1046,8 @@ def test_unmatched_candidate_does_not_hide_confirmed_matched_failure(monkeypatch
         {"idx": 3, "text": "zinc", "sectionKey": "section_minerals", "opacity": 0},
         {"idx": 4, "text": "underground", "sectionKey": "section_about", "opacity": 1},
     ]
-    ref_states = [{"0": {"opacity": opacity, "transform": "none"}} for opacity in [0, 1, 1]]
-    impl_states = [{"3": {"opacity": 0, "transform": "none"}} for _ in range(3)]
+    ref_states = [{"0": {"opacity": opacity, "transform": "none"}} for opacity in [0, 1, 1] + [1] * qm.REVEAL_LATE_POLLS]
+    impl_states = [{"3": {"opacity": 0, "transform": "none"}} for _ in range(3 + qm.REVEAL_LATE_POLLS)]
     eval1, unwrap1 = _pass_sequence(ref_candidates, impl_candidates, ref_states, impl_states)
     eval2, unwrap2 = _pass_sequence(ref_candidates, impl_candidates, ref_states, impl_states)
     qa._eval_text.side_effect = eval1 + eval2

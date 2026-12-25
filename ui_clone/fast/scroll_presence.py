@@ -8,6 +8,8 @@ from bisect import bisect_left
 from collections import Counter
 from typing import Any
 
+from . import scroll_clock
+
 Record = dict[str, Any]
 _SIDES = ("ref", "impl", "repeat")
 _BOX = {"transparent", "hit", "no-hit"}
@@ -21,26 +23,35 @@ def _finite(value: Any) -> bool:
     return type(value) in (float, int) and math.isfinite(value)
 
 
-def _interval(shot: Record, plan: Record) -> str:
+def _interval(shot: Record, plan: Record) -> tuple[bool, tuple[float, float]]:
     start, end = shot["before"]["ms"], shot["after"]["ms"]
     if not (_finite(start) and _finite(end) and 0 <= start <= end <= plan["timeoutMs"]):
         raise ValueError("invalid capture interval")
-    if start < plan["waitMs"] - 5 or end > plan["waitMs"] + 100:
-        return "outside-window"
-    return "within-window"
+    # Older producers initialized their probe before tracking the targets.
+    # Setup time cannot satisfy the post-scroll wait.
+    bracket = scroll_clock.command_bracket(shot, plan["waitMs"])
+    within = bracket[0] >= max(0, plan["waitMs"] - 5) and end <= plan["waitMs"] + 100
+    return within, bracket
 
 
 def fixed_timing(shots: dict[str, Record], plan: Record) -> Record:
     """Classify the complete screenshot intervals independently of the pixel match."""
     missing, outside = [], []
+    brackets = []
     for side in _SIDES:
         try:
-            if _interval(shots[side], plan) == "outside-window":
+            within, bracket = _interval(shots[side], plan)
+            brackets.append(bracket)
+            if not within:
                 outside.append(side)
         except _ERRORS:
             missing.append(side)
+    phase = scroll_clock.overlap(brackets)
+    status = "unavailable" if missing else "outside-window" if outside else phase["status"]
     return dict(
-        status="unavailable" if missing else "outside-window" if outside else "within-window",
+        status="within-window" if status == "overlap" else status,
+        commonMs=phase["commonMs"],
+        gapMs=phase["gapMs"],
         windowMs=[max(0, plan["waitMs"] - 5), plan["waitMs"] + 100],
         missing=missing,
         outside=outside,
@@ -72,7 +83,7 @@ def _check(shot: Record, plan: Record, y: int, selectors: list[str]) -> None:
         ):
             raise ValueError("invalid or missing selector sample")
     if not (
-        _interval(shot, plan) == "within-window"
+        _interval(shot, plan)[0]
         and before["frames"] <= after["frames"]
         and before["maxGapMs"] <= after["maxGapMs"]
     ):
@@ -128,8 +139,20 @@ def _verdict(values: Record) -> str:
     return "same" if values["ref"] == values["impl"] else "different"
 
 
+def identity_issue(items: dict[str, Record]) -> str:
+    """Explain which identity fields disagree without disclosing text or hashes."""
+    reasons = []
+    for key, field in (("tag", "tag"), ("textHash", "text")):
+        if items["ref"][key] != items["repeat"][key]:
+            reasons.append(f"Reference {field} varied between visits.")
+        elif items["ref"][key] != items["impl"][key]:
+            reasons.append(f"Implementation {field} differs from both references.")
+    return " ".join(reasons)
+
+
 def compare(shots: dict[str, Record], plan: Record, y: int) -> list[Record]:
     """Compare only digest-checked brackets. Never infer absence from missing data."""
+    disjoint = fixed_timing(shots, plan)["status"] == "disjoint"
     selectors = [*plan["selectors"], *plan.get("inspect", [])]
     valid: dict[str, Record] = {}
     for side in _SIDES:
@@ -167,12 +190,14 @@ def compare(shots: dict[str, Record], plan: Record, y: int) -> list[Record]:
             row["reason"] = "Target text exceeded the capture limit."
         elif len(samples) != len(_SIDES):
             row.setdefault("reason", "Missing or unreliable fixed sample.")
+        elif disjoint:
+            row["reason"] = "No shared time across the three fixed screenshot intervals."
         elif any(item["ambiguous"] or item["replaced"] for item in samples.values()):
             row["reason"] = "Multiple matches or a replacement in this visit."
         elif any(s in _UNKNOWN for s in values.values()):
             row["reason"] = "Target not identified in all visits."
-        elif len({(item["tag"], item["textHash"]) for item in samples.values()}) != 1:
-            row["reason"] = "Tag or text differs across visits."
+        elif reason := identity_issue(samples):
+            row["reason"] = reason
         else:
             # Compare these IDs only within each visit, never between documents.
             row.update(

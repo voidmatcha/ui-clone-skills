@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 
+from ui_clone.fast.input_frames import _css_receipt
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -31,7 +33,7 @@ const {recordClock} = await import(pathToFileURL(process.env.MODULE));
 const browser = await chromium.launch({executablePath:process.env.BROWSER});
 const result = {};
 try {
- for (const [variant,side] of [['healthy','a'],['healthy','b'],['delay','c'],['css','a'],['static','a'],['replace','a'],['controlled','a'],['controlled','b'],['mixed','a'],['mixed','b'],['hidden','a'],['never','a'],['paused','a'],['delayedcss','a'],['waapi','a'],['roundtrip','a'],['seek','a']]) {
+ for (const [variant,side] of [['healthy','a'],['healthy','b'],['delay','c'],['css','a'],['static','a'],['replace','a'],['controlled','a'],['controlled','b'],['mixed','a'],['mixed','b'],['hidden','a'],['never','a'],['paused','a'],['delayedcss','a'],['waapi','a'],['roundtrip','a'],['seek','a'],['lostlog','a']]) {
   const context = await browser.newContext({viewport:{width:160,height:160}});
   const page = await context.newPage();
   await page.route('http://clock.test/', route => route.fulfill({contentType:'text/html',body:`<!doctype html>
@@ -49,6 +51,9 @@ const watcher = new IntersectionObserver(function(entries,observer) {
 watcher.observe(document.querySelector('#target'));
 addEventListener('scroll',()=>{
  const el=document.querySelector('#target');if(scrollY<400)return;
+ if('${variant}'==='lostlog'){
+   window.__uiCloneInputClock.cssRecords.map=()=>{throw Error('Simulated final ledger failure')};
+ }
  if('${variant}'==='seek'){document.getAnimations()[0].currentTime=120;return}
  if('${variant}'==='replace'){el.remove();return}
  if(['static','never'].includes('${variant}'))return;
@@ -62,7 +67,7 @@ addEventListener('scroll',()=>{
 });
 </script>`}));
   const options={url:'http://clock.test/',selector:'#target',width:160,height:160,startPx:0,endPx:400,
-   durationMs:96,stepMs:16,readyWaitMs:variant==='roundtrip'?4087:32,controlCss:['roundtrip','seek','controlled','mixed','paused','delayedcss','waapi'].includes(variant)};
+   durationMs:96,stepMs:16,readyWaitMs:variant==='roundtrip'?4087:32,controlCss:['lostlog','roundtrip','seek','controlled','mixed','paused','delayedcss','waapi'].includes(variant)};
   if(variant==='delay'){options.durationMs=128;options.setupMs=1032}
   const out=process.env.OUT+'/'+variant;
   const data=await recordClock(page,options,side,out);
@@ -210,3 +215,19 @@ def test_owned_css_uses_browser_readback_and_rejects_external_seek(capture: dict
     seek = capture["seek-a"]
     assert seek["status"] == "unmeasurable"
     assert "sought" in seek["issues"][0]
+
+
+def test_regrade_real_css_ownership(capture: dict[str, Any]) -> None:
+    for name in ("controlled-a", "mixed-a", "delayedcss-a", "waapi-a", "roundtrip-a"):
+        row = capture[name]
+        assert row["status"] == "observed", row["issues"]
+        assert _css_receipt(row, "a", True) == len(row["cssControl"]["records"]) > 0
+    assert _css_receipt(capture["healthy-a"], "a", False) == 0
+
+
+def test_lost_css_ledger_cannot_report_an_empty_success(capture: dict[str, Any]) -> None:
+    row = capture["lostlog-a"]
+    assert len(row["frames"]) == 9
+    assert row["status"] == "unmeasurable"
+    assert "receipt" in row["issues"][-1]
+    assert row["cssControl"]["issues"] == [row["issues"][-1]]

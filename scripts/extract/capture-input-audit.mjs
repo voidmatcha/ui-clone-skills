@@ -4,6 +4,7 @@ import path from 'node:path';
 import {loadMotionRuntime} from './motion-runtime.mjs';
 import { recordClock } from './input-clock.mjs';
 import { recordWheel } from './input-wheel.mjs';
+import { inspectCapture } from '../../skills/ui-capture/scripts/capture-ready/index.js';
 
 const {chromium,playwrightVersion} = loadMotionRuntime();
 const [out, specPath] = process.argv.slice(2);
@@ -18,8 +19,9 @@ process.on('SIGINT', () => { void browser.close(); });
 
 async function visit(group, side, url, trace) {
   const context = await browser.newContext({viewport:{width,height},deviceScaleFactor:1});
+  let page, row;
   try {
-    const page = await context.newPage();
+    page = await context.newPage();
     const errors = [];
     let blocked = false;
     page.on('pageerror', err => errors.push(err.message));
@@ -28,7 +30,6 @@ async function visit(group, side, url, trace) {
           && r.status() >= 400) blocked = true;
     });
     const opts = {...options, url};
-    let row;
     if (group === 'clock') {
       row = await recordClock(page, opts, side, out);
     } else {
@@ -43,12 +44,18 @@ async function visit(group, side, url, trace) {
       row.issues.push(...errors.slice(0,4));
       if (blocked) row.issues.push('Navigation failed');
     }
-    return {...row, blocked};
+    row.blocked = blocked;
   } catch (error) {
-    return {status:'unmeasurable',issues:[String(error.message).slice(0,600)]};
+    row = {status:'unmeasurable',issues:[String(error.message).slice(0,600)]};
   } finally {
+    // Record only post-failure context. Never retry or replace the original outcome.
+    if (page && row?.status === 'unmeasurable' && !row.blocked) {
+      const diagnostic = await inspectCapture(page, {selector:options.selector}).catch(() => null);
+      if (diagnostic) row.afterFailure = diagnostic;
+    }
     await context.close();
   }
+  return row;
 }
 
 try {

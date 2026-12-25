@@ -367,6 +367,7 @@ def test_run_width_passes_intro_state_and_recapture_wait_to_every_slice(
     (tmp_path / "load-lifecycle-summary.json").write_text(json.dumps(
         {"status": "captured", "overlays": [{"selector": "div.overlay-load", "exitMs": 8203}]}))
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _s: 1280)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda *_a: True)

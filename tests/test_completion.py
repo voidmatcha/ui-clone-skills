@@ -596,9 +596,18 @@ def test_entry_required_on_at_least_one_layout_and_bound_to_selector(tmp_path: P
     assert not check_completion(ref, impl)["accepted"]
     entry = report["widths"]["1440"]["checks"][-1]
     entry.update(activated=True, before={k: {"state": "button"} for k in ("ref", "impl")},
-                 cover={**report["widths"]["1440"]["slices"][0], "selfCalibration": {"pass": True}})
+                 cover={**report["widths"]["1440"]["slices"][0], "selfCalibration": {"pass": True},
+                        "uniformRGB": dict(ref=False, impl=False, repeat=False)})
     _write(ref, report)
     assert check_completion(ref, impl)["accepted"]
+    flags = entry["cover"].pop("uniformRGB")
+    _write(ref, report)
+    assert not check_completion(ref, impl)["accepted"]
+    entry["cover"]["uniformRGB"] = flags
+    flags["repeat"] = True
+    _write(ref, report)
+    assert not check_completion(ref, impl)["accepted"]
+    flags["repeat"] = False
     entry["selector"] = ".other"
     _write(ref, report)
     assert not check_completion(ref, impl)["accepted"]
@@ -698,3 +707,30 @@ def test_experience_binds_targets_and_fresh_run(
     assert code == (0 if defect is None else 1), stored
     assert stored["tier"] == ("PASS" if defect is None else "INCOMPLETE")
     assert stored["wholeCloneCertified"] is False
+
+
+def test_entry_required_only_where_recon_found_a_blocking_control(tmp_path: Path) -> None:
+    ref, impl, report = _evidence(tmp_path)
+    recon = ref / "recon.json"
+    recon.write_text(json.dumps({"entrySurvey": {"reviewRequired": True, "blockingWidths": []}}))
+    assert check_completion(ref, impl)["accepted"]
+    recon.write_text(json.dumps({"entrySurvey": {"blockingWidths": [1440]}}))
+    assert not check_completion(ref, impl)["accepted"]
+    report["scope"].update(entrySelector=".enter", entryTarget="#story")
+    for width in report["widths"].values():
+        width["checks"].append({"name": "entry-button", "pass": True, "selector": ".enter",
+                                "activated": False, "status": "pass",
+                                "before": {k: {"state": "absent"} for k in ("ref", "impl")}})
+    entry = report["widths"]["1440"]["checks"][-1]
+    entry.update(activated=True, before={k: {"state": "button"} for k in ("ref", "impl")},
+                 cover={**report["widths"]["1440"]["slices"][0], "selfCalibration": {"pass": True},
+                        "uniformRGB": dict(ref=False, impl=False, repeat=False)})
+    _write(ref, report)
+    assert not check_completion(ref, impl)["accepted"]
+    entry["target"] = "#story"
+    entry["access"] = {k: ["covered", "reachable", "reachable"] for k in ("ref", "impl")}
+    _write(ref, report)
+    assert check_completion(ref, impl)["accepted"]
+    entry["access"]["impl"][-1] = "covered"
+    _write(ref, report)
+    assert not check_completion(ref, impl)["accepted"]

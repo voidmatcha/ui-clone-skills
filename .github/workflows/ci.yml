@@ -10,6 +10,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
+      - uses: actions/setup-node@v7.0.0
+        with:
+          # Exercise the supported CLI/diagnostic minimum without browser dev dependencies.
+          node-version: "20"
+
       - uses: astral-sh/setup-uv@v10.0.1
         with:
           version: "latest"
@@ -57,7 +62,7 @@ jobs:
 
       - uses: actions/setup-node@v7.0.0
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install node dependencies
         run: npm ci
@@ -73,6 +78,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          version: "latest"
+
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y shellcheck
 
@@ -85,7 +94,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.0.0
         with:
-          node-version: "20"
+          node-version: "22"
       - uses: SocketDev/action@v1
         with:
           mode: firewall-free
@@ -112,6 +121,9 @@ jobs:
         run: |
           uv export --locked --no-emit-project --no-hashes > requirements.txt
           uv sync --locked
+          # Snyk's Python 3.12+ helper imports pip from the scan environment.
+          # uv creates an unseeded venv. Keep pip out of the application lock.
+          uv pip install --python .venv/bin/python 'pip==26.3.1'
       - uses: snyk/actions/setup@11b673cfb4b0dc0d860a1323caa199d54950dcce
       - name: Supplemental Snyk scan
         env:
@@ -125,8 +137,8 @@ jobs:
           source .venv/bin/activate
           log="$RUNNER_TEMP/snyk.log"
           result=0
-          snyk test --file=requirements.txt --severity-threshold=high > "$log" 2>&1 || result=$?
-          if [ "$result" -ne 0 ] && grep -q 'SNYK-0005' "$log"; then
+          snyk test --file=requirements.txt --command=.venv/bin/python --severity-threshold=high > "$log" 2>&1 || result=$?
+          if [ "$result" -eq 2 ] && grep -q 'SNYK-0005' "$log"; then
             echo "::warning::Snyk authentication failed (SNYK-0005). Check SNYK_TOKEN and account access."
             echo "Snyk did not complete. Authentication failed (SNYK-0005)." >> "$GITHUB_STEP_SUMMARY"
           else

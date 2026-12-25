@@ -43,6 +43,8 @@ def _qa_scope_args(qa: dict[str, Any] | None) -> str:
     args = f" --scope {_q(name)}"
     if isinstance(scope.get("entrySelector"), str):
         args += f" --entry-selector {_q(scope['entrySelector'])}"
+    if isinstance(scope.get("entryTarget"), str):
+        args += f" --entry-target {_q(scope['entryTarget'])}"
     if name == "custom":
         widths = scope.get("requiredRenderedWidths")
         if isinstance(widths, list) and widths and all(type(w) is int and w > 0 for w in widths):

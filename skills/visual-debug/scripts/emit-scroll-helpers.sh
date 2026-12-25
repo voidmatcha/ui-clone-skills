@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 # emit-scroll-helpers.sh — deterministic scroll codegen.
 #
-# Reads <ref-dir>/generation-plan.json and emits ready-to-use scaffold helpers
-# into <impl-dir>/src/lib/ so the impl wires smooth scroll with the site's REAL
-# parameters instead of hand-rolled defaults:
+# Reads <ref-dir>/generation-plan.json and emits scaffold helpers in
+# <impl-dir>/src/lib/. The React scaffolds mount the requested drivers.
 #
-#   smoothScroll.required  → src/lib/SmoothScroll.tsx (Lenis raf loop, config
-#                            from smoothScroll.config — Fix 28's threaded options)
+#   smoothScroll.required  → SmoothScroll.tsx (observed controllerRule or config)
+#   entryDismissal         → EntryDismissal.tsx (reviewed local exit on click)
 #
-# Idempotent: re-running overwrites the emitted file. No-op when the plan does
-# not require smooth scroll. Existing hand-written helpers in other locations
+# Idempotent: re-running overwrites the emitted file. Existing helpers elsewhere
 # are left untouched (this only writes the canonical src/lib/ path).
 #
 # Usage: emit-scroll-helpers.sh <ref-dir> <impl-dir>

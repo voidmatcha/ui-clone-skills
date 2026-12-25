@@ -55,7 +55,9 @@ def test_ui_clone_wrapper_works_through_symlink(tmp_path: Path) -> None:
     result = subprocess.run([str(link), "--help"], capture_output=True, text=True)
 
     assert result.returncode == 0
-    assert "npx ui-clone-cli" in result.stdout
+    assert "node bin/ui-clone" in result.stdout
+    assert "npx ui-clone-cli" not in result.stdout
+    assert "ui-clone diagnose" in result.stdout
     assert "ui-clone recon" in result.stdout
 
 

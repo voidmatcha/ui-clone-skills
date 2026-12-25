@@ -1,0 +1,85 @@
+{
+  "name": "motion-fit",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Fit CSS easing to a measured displacement and report ambiguity in pixels.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    },
+    "./compare": {
+      "types": "./compare.d.ts",
+      "import": "./compare.js"
+    },
+    "./assert": {
+      "types": "./assert.d.ts",
+      "import": "./assert.js"
+    },
+    "./timing": {
+      "types": "./timing.d.ts",
+      "import": "./timing.js"
+    },
+    "./probe": {
+      "types": "./probe.d.ts",
+      "import": "./probe.js"
+    }
+  },
+  "types": "./index.d.ts",
+  "bin": {
+    "motion-fit": "cli.mjs"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "linear.js",
+    "steps.js",
+    "clock.js",
+    "live.js",
+    "layer.js",
+    "inertia.js",
+    "scroll-report.js",
+    "wheel.js",
+    "tween.js",
+    "samples.js",
+    "subject.js",
+    "explain.js",
+    "plan.js",
+    "window.js",
+    "track.js",
+    "cli.mjs",
+    "read-plan.mjs",
+    "batch.mjs",
+    "cubic.js",
+    "single.js",
+    "motion.js",
+    "frame-gap.js",
+    "schedule.js",
+    "readback.js",
+    "keyframes.js",
+    "legs.js",
+    "spring.js",
+    "segments.js",
+    "playback.js",
+    "compare.js",
+    "compare.d.ts",
+    "assert.js",
+    "assert.d.ts",
+    "timing.js",
+    "timing.d.ts",
+    "probe.js",
+    "seek.js",
+    "refinement.js",
+    "probe.d.ts"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/voidmatcha/ui-clone-skills.git",
+    "directory": "skills/visual-debug/scripts/motion-fit"
+  }
+}

@@ -57,20 +57,6 @@ def test_cleanup_dry_run_excludes_numeric_sibling(tmp_path: Path) -> None:
     assert "ucs-bench-10-x" not in result.stdout
 
 
-def test_freeze_failed_eval_preserves_session(tmp_path: Path) -> None:
-    calls = tmp_path / "calls"
-    browser = tmp_path / "agent-browser"
-    browser.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\nexit 7\n')
-    browser.chmod(0o755)
-    result = subprocess.run(
-        ["bash", str(ROOT / "scripts/verify/freeze-animations.sh"), "caller-session"],
-        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
-        capture_output=True, text=True, timeout=10,
-    )
-    assert result.returncode == 7
-    assert "close" not in calls.read_text()
-
-
 @pytest.mark.parametrize(
     ("ending", "status", "marked"),
     [("exit 9", 9, True), ("kill -TERM $$", 143, True),
@@ -134,11 +120,11 @@ def test_timeout_wrapper_sigterm_kills_child_group(tmp_path: Path) -> None:
     child.write_text(
         "import os, signal, sys, time\n"
         "from pathlib import Path\n"
-        "Path(sys.argv[1]).write_text(str(os.getpid()))\n"
         "def stop(sig, frame):\n"
         "    Path(sys.argv[2]).write_text('terminated')\n"
         "    raise SystemExit(0)\n"
         "signal.signal(signal.SIGTERM, stop)\n"
+        "Path(sys.argv[1]).write_text(str(os.getpid()))\n"
         "while True: time.sleep(0.1)\n"
     )
     wrapper = subprocess.Popen(
@@ -149,8 +135,8 @@ def test_timeout_wrapper_sigterm_kills_child_group(tmp_path: Path) -> None:
     child_pid = None
     try:
         for _ in range(100):
-            if pid_file.exists():
-                child_pid = int(pid_file.read_text())
+            if pid_file.exists() and (pid := pid_file.read_text()):
+                child_pid = int(pid)
                 break
             time.sleep(0.02)
         assert child_pid is not None
@@ -167,3 +153,45 @@ def test_timeout_wrapper_sigterm_kills_child_group(tmp_path: Path) -> None:
         if wrapper.poll() is None:
             wrapper.kill()
             wrapper.communicate(timeout=5)
+
+
+def test_timeout_wrapper_defers_sigterm_until_spawn_returns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fast child can announce readiness before Popen returns in the parent."""
+    spec = importlib.util.spec_from_file_location("timeout_spawn", ROOT / "scripts/lib/run_with_timeout.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    events: list[str] = []
+
+    def previous(signum: int, frame: object) -> None:
+        events.append("previous")
+
+    def dispatch() -> None:
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        handler(signal.SIGTERM, None)
+
+    class Child:
+        def __init__(self, cmd: list[str], *, start_new_session: bool) -> None:
+            assert start_new_session
+            dispatch()
+            events.append("spawned")
+
+        def wait(self, timeout: float) -> int:
+            events.append("waited")
+            return 0
+
+    def stop(child: Child, sig: signal.Signals) -> None:
+        assert isinstance(child, Child) and sig == signal.SIGTERM
+        dispatch()
+        events.append("stopped")
+
+    saved = signal.signal(signal.SIGTERM, previous)
+    try:
+        monkeypatch.setattr(module.subprocess, "Popen", Child)
+        monkeypatch.setattr(module, "_stop_group", stop)
+        assert module.main(["runner", "30", "child"]) == 143
+        assert events == ["spawned", "stopped"]
+        assert signal.getsignal(signal.SIGTERM) is previous
+    finally:
+        signal.signal(signal.SIGTERM, saved)

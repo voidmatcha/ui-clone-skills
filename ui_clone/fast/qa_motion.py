@@ -33,6 +33,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import css_color
 from .keyframes import EXTRACT_JS as _KEYFRAMES_EXTRACT_JS
 from .keyframes import (
     NUMERIC_TOLERANCE as NUMERIC_TOLERANCE,
@@ -56,6 +57,8 @@ from .keyframes import (
 # --------------------------------------------------------------------------
 
 MAX_REVEAL_CANDIDATES = 60
+# The limit doubles on each attempt, so this stops at 1,920. A long page with split text holds over 480.
+REVEAL_INVENTORY_ATTEMPTS = 6
 MAX_SCROLL_STEPS = 12
 MAX_TRANSITION_TARGETS = 15
 MAX_TEXT_CANDIDATES = 800
@@ -645,12 +648,12 @@ def _same_capture_state(left: dict[str, Any], right: dict[str, Any]) -> bool:
 
 def _candidate_inventory(
     session: str, qa: Any, script: Callable[[int], str], cleanup: str, initial_limit: int,
-    *, observer: dict[str, Any] | None = None, receipt: dict[str, Any] | None = None,
+    *, observer: dict[str, Any] | None = None, receipt: dict[str, Any] | None = None, attempts: int = 4,
 ) -> tuple[list[dict[str, Any]] | None, int, bool]:
     """Retry a saturated inventory, never treating a bounded prefix as complete."""
     limit = initial_limit
     candidates = None
-    for attempt in range(4):
+    for attempt in range(attempts):
         if attempt:
             qa._eval_text(session, cleanup)
         code = script(limit)
@@ -675,7 +678,7 @@ def _candidate_inventory(
             if observer is not None and receipt is not None:
                 receipt.update(candidateCount=len(candidates), inventoryComplete=True)
             return candidates, limit, True
-        if attempt < 3:
+        if attempt < attempts - 1:
             limit *= 2
     return candidates, limit, False
 
@@ -1119,6 +1122,31 @@ def _accumulate_sample(
         samples.setdefault(idx, []).append(data.get(idx, {"opacity": None, "transform": None}))
 
 
+# One look REVEAL_SETTLE_S after a scroll cannot support "never reveals": a 0.9 s transition with a
+# stagger is still hidden then. When only one side has revealed, look again before moving on.
+REVEAL_LATE_POLL_S = 0.25
+REVEAL_LATE_POLLS = 8
+REVEAL_LATE_POLLS_TOTAL = 40
+
+
+def _one_sided_reveals(
+    pairs: list[tuple[list[str], list[str]]],
+    ref_samples: dict[str, list[dict[str, Any]]],
+    impl_samples: dict[str, list[dict[str, Any]]],
+) -> set[int]:
+    """Positions of the pairs where one side has revealed so far and the other has not, whichever side it is."""
+    lagging: set[int] = set()
+    for position, (ref_ids, impl_ids) in enumerate(pairs):
+        ref_seq = aggregate_group_samples([ref_samples[i] for i in ref_ids if ref_samples.get(i)])
+        impl_seq = aggregate_group_samples([impl_samples[i] for i in impl_ids if impl_samples.get(i)])
+        if not ref_seq or not impl_seq:
+            continue
+        if any(_reveal_failure_category(reveal_verdict(first, second)[1]) == "never-reveals"
+               for first, second in ((ref_seq, impl_seq), (impl_seq, ref_seq))):
+            lagging.add(position)
+    return lagging
+
+
 def _sample_reveal_states_pair(
     ref_session: str,
     impl_session: str,
@@ -1126,6 +1154,7 @@ def _sample_reveal_states_pair(
     ref_js: str,
     impl_js: str,
     qa: Any,
+    pairs: list[tuple[list[str], list[str]]] | None = None,
 ) -> tuple[dict[str, list[dict[str, Any]]] | None, dict[str, list[dict[str, Any]]]]:
     """Scroll ref and impl to each offset TOGETHER (interleaved: scroll both,
     wait once, sample both), rather than fully sweeping one side through
@@ -1143,19 +1172,40 @@ def _sample_reveal_states_pair(
     every retry, including the post-reload confirm pass — not a random race,
     so only equalizing elapsed time between the two sides (not more retries)
     fixes it.
+
+    ``pairs`` lists the matched ref/impl indices. Where just one side of a pair
+    has revealed, both sides are sampled again, equally often, for at most
+    REVEAL_LATE_POLLS looks. Each pair gets that wait once. A side that stays
+    hidden is still judged "never reveals"; this check does not judge delay.
     """
     ref_samples: dict[str, list[dict[str, Any]]] = {}
     impl_samples: dict[str, list[dict[str, Any]]] = {}
     ref_sample_failed = False
-    for offset in offsets:
-        qa._scroll_to(ref_session, offset)
-        qa._scroll_to(impl_session, offset)
-        time.sleep(REVEAL_SETTLE_S)
+    waited: set[int] = set()
+    polls_left = REVEAL_LATE_POLLS_TOTAL
+
+    def sample_both() -> None:
+        nonlocal ref_sample_failed
         ref_data = qa._unwrap_eval_json(qa._eval_text(ref_session, ref_js))
         impl_data = qa._unwrap_eval_json(qa._eval_text(impl_session, impl_js))
         ref_sample_failed |= not isinstance(ref_data, dict)
         _accumulate_sample(ref_samples, ref_data if isinstance(ref_data, dict) else {})
         _accumulate_sample(impl_samples, impl_data if isinstance(impl_data, dict) else {})
+
+    for offset in offsets:
+        qa._scroll_to(ref_session, offset)
+        qa._scroll_to(impl_session, offset)
+        time.sleep(REVEAL_SETTLE_S)
+        sample_both()
+        lagging = _one_sided_reveals(pairs or [], ref_samples, impl_samples) - waited
+        for _ in range(min(REVEAL_LATE_POLLS, polls_left)):
+            if not lagging or ref_sample_failed:
+                break
+            polls_left -= 1
+            time.sleep(REVEAL_LATE_POLL_S)
+            sample_both()
+            lagging &= _one_sided_reveals(pairs or [], ref_samples, impl_samples)
+        waited |= lagging
     return (None if ref_sample_failed else ref_samples), impl_samples
 
 
@@ -1181,7 +1231,7 @@ def _reveal_trigger_pass(
     qa._scroll_to(ref_session, 0)
     ref_candidates, ref_limit, ref_complete = _candidate_inventory(
         ref_session, qa, lambda limit: _reveal_candidates_js(io_selectors, limit),
-        _REVEAL_CLEANUP_JS, MAX_REVEAL_CANDIDATES,
+        _REVEAL_CLEANUP_JS, MAX_REVEAL_CANDIDATES, attempts=REVEAL_INVENTORY_ATTEMPTS,
         **({"observer": state_observers["ref"], "receipt": geometry_evidence["ref"]} if state_observers else {}),
     )
     if not isinstance(ref_candidates, list):
@@ -1314,7 +1364,10 @@ def _reveal_trigger_pass(
         offsets = []  # Real input has its own retained events; native offsets are not a substitute.
     else:
         ref_samples, impl_samples = _sample_reveal_states_pair(
-            ref_session, impl_session, offsets, _REVEAL_SAMPLE_JS, impl_sample_js, qa
+            ref_session, impl_session, offsets, _REVEAL_SAMPLE_JS, impl_sample_js, qa,
+            [([str(ref_idx)], [str(impl_idx)]) for ref_idx, impl_idx in matches.items()]
+            + [([str(m["idx"]) for m in group["ref"]], [str(m["idx"]) for m in group["impl"]])
+               for group in resolved_groups],
         )
     diagnostics.update({
         "requestedScrollOffsets": offsets, "refSamples": ref_samples, "implSamples": impl_samples,
@@ -1669,12 +1722,34 @@ def _run_reveal_trigger(
 # --------------------------------------------------------------------------
 
 
+def _declared_values(sample: dict[str, Any]) -> dict[str, Any]:
+    values = sample.get("_transitionValues")
+    return values if isinstance(values, dict) else {}
+
+
+def _hover_fields(before: dict[str, Any], after: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys((*HOVER_STYLE_FIELDS, *_declared_values(before), *_declared_values(after))))
+
+
+def _incomplete_endpoints(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    # A property added by :hover may have no pre-hover measurement.
+    first, last = _declared_values(before), _declared_values(after)
+    return any(first.get(key, before.get(key)) is None or last.get(key, after.get(key)) is None
+               for key in first.keys() | last.keys())
+
+
 def hover_style_changed(
-    before: dict[str, Any], after: dict[str, Any], fields: tuple[str, ...] = HOVER_STYLE_FIELDS
+    before: dict[str, Any], after: dict[str, Any], fields: tuple[str, ...] | None = None
 ) -> bool:
+    before_declared, after_declared = _declared_values(before), _declared_values(after)
+    comparing_endpoints = fields is not None
+    if fields is None:
+        fields = _hover_fields(before, after)
     for field in fields:
-        b, a = before.get(field), after.get(field)
+        b, a = before_declared.get(field, before.get(field)), after_declared.get(field, after.get(field))
         if b is None or a is None:
+            if comparing_endpoints and (field in before_declared or field in after_declared):
+                return True
             continue
         if field == "opacity":
             try:
@@ -1685,7 +1760,7 @@ def hover_style_changed(
         elif field == "transform":
             if _normalize_transform(str(b)) != _normalize_transform(str(a)):
                 return True
-        elif str(b) != str(a):
+        elif str(b) != str(a) and not css_color.same_color(str(b), str(a)):
             return True
     return False
 
@@ -1964,7 +2039,11 @@ def _hover_style_js(
     fields = ", ".join(f"{f}: cs.{f}" for f in HOVER_STYLE_FIELDS)
     input_sel = json.dumps(input_selector or selector)
     return (
-        f"(() => {{ const el = document.querySelector({sel}); if (!el) return null;"
+        # A finished transition can be visible before its transitionrun event is
+        # delivered. Read only after a frame, or ask the caller to read again.
+        "(async () => { const framed=await new Promise(done=>{"
+        "requestAnimationFrame(()=>setTimeout(()=>done(true)));setTimeout(()=>done(false),250);});"
+        f" const el = document.querySelector({sel}); if (!el) return null;"
         f" const input = document.querySelector({input_sel}); if (!input) return null;"
         f" const phase={json.dumps(phase)}; if(phase && !el.closest(phase)) return null;"
         " const cs = getComputedStyle(el), r=input.getBoundingClientRect(), sr=el.getBoundingClientRect();"
@@ -1973,20 +2052,27 @@ def _hover_style_js(
         " const hits=valid.filter(p=>{const h=document.elementFromPoint(p.x,p.y);return h===el||el.contains(h);});"
         f" const [u,v]={json.dumps(anchor or [0.5, 0.5])};"
         " const x=Math.floor(r.x+r.width*u),y=Math.floor(r.y+r.height*v),hit=document.elementFromPoint(x,y);"
-        " const transitioning=[el,input].some(node=>node.getAnimations().some(a=>"
+        " const transitioning=!framed || [el,input].some(node=>node.getAnimations().some(a=>"
         " a instanceof CSSTransition && (a.pending || a.playState==='running')));"
         " let observer=window.__uiCloneHoverTiming;"
         " if(!observer || observer.el!==el){"
         "  if(observer)document.removeEventListener('transitionrun',observer.handler,true);"
         "  observer={el,stage:'baseline',enter:[],exit:[]};"
         "  observer.handler=e=>{if(e.target!==el || e.pseudoElement || !['enter','exit'].includes(observer.stage))return;"
-        "   for(const a of el.getAnimations())if(a instanceof CSSTransition && a.transitionProperty===e.propertyName){"
+        "   for(const a of e.animation?[e.animation]:el.getAnimations())if(a instanceof CSSTransition && a.transitionProperty===e.propertyName){"
         "    const t=a.effect.getTiming();observer[observer.stage].push({property:a.transitionProperty,"
         "     duration:t.duration,delay:t.delay,easing:t.easing,keyframeEasing:a.effect.getKeyframes().map(k=>k.easing)});"
         "   }};window.__uiCloneHoverTiming=observer;document.addEventListener('transitionrun',observer.handler,true);"
         " }"
         f" if(!transitioning)observer.stage={json.dumps(timing_phase)};"
-        f" return JSON.stringify({{ {fields}, _timing:{{enter:observer.enter,exit:observer.exit}}, _subject:{{pointerEvents:cs.pointerEvents,hover:el.matches(':hover'),"
+        " const declared=typeof cs.transitionProperty==='string'?cs.transitionProperty.split(',').map(p=>p.trim()):[];"
+        # Bound the extra reads for transition:all. The initial CSS duration is zero.
+        " if(declared.includes('all') && cs.transitionDuration.split(',').some(d=>parseFloat(d)>0))"
+        "  declared.push('height','width','max-height','max-width','font-size','line-height','letter-spacing',"
+        "   'fill','stroke','stroke-width','border-radius','clip-path','translate','scale','rotate');"
+        " const transitionValues=Object.fromEntries(declared.filter(p=>p && p!=='all' && p!=='none')"
+        "  .map(p=>[p,cs.getPropertyValue(p)]));"
+        f" return JSON.stringify({{ {fields}, _transitionValues:transitionValues, _timing:{{enter:observer.enter,exit:observer.exit}}, _subject:{{pointerEvents:cs.pointerEvents,hover:el.matches(':hover'),"
         "sampleCount:valid.length,hitCount:hits.length}, _probe:{scrollY,hover:input.matches(':hover'),"
         "hit:input===hit||input.contains(hit),point:[x,y],transitioning,rect:[r.x,r.y,r.width,r.height]}}); })()"
     )
@@ -2309,6 +2395,9 @@ def _observe_transition(entry: dict[str, Any], ref_session: str, impl_session: s
     if isinstance(ref_receipt, dict) and ref_receipt.get("status") == "not-applicable":
         entry.update(outcome="unmeasurable" if ref_options else "skip", reason=ref_receipt["reason"])
         return
+    if _incomplete_endpoints(ref_before, ref_after):
+        entry.update(outcome="unmeasurable", reason="missing reference transition endpoint")
+        return
     if not ref_fired and not ref_options and not (isinstance(ref_receipt, dict) and ref_receipt.get("passive")):
         entry.update(outcome="skip", reason="no measurable ref-side hover delta")
         return
@@ -2323,6 +2412,9 @@ def _observe_transition(entry: dict[str, Any], ref_session: str, impl_session: s
     impl_receipt = impl_before.get("_hover", {})
     if impl_receipt.get("status") == "unmeasurable":
         entry.update(outcome="unmeasurable", reason=impl_receipt["reason"])
+        return
+    if _incomplete_endpoints(impl_before, impl_after):
+        entry.update(outcome="unmeasurable", reason="missing implementation transition endpoint")
         return
     if phased:
         keys = ("identity", "inputIdentity", "anchor", "scrollY", "passive")
@@ -2350,7 +2442,8 @@ def _observe_transition(entry: dict[str, Any], ref_session: str, impl_session: s
         else:
             entry.update(outcome="skip", reason="both targets unchanged under the paired input")
         return
-    changed_fields = tuple(f for f in HOVER_STYLE_FIELDS if hover_style_changed(ref_before, ref_after, (f,)))
+    changed_fields = tuple(f for f in _hover_fields(ref_before, ref_after)
+                          if hover_style_changed(ref_before, ref_after, (f,)))
     matching = not (hover_style_changed(ref_before, impl_before, changed_fields)
                     or hover_style_changed(ref_after, impl_after, changed_fields))
     timing = _compare_hover_timing(ref_receipt, impl_receipt)

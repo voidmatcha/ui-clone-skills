@@ -16,8 +16,9 @@ class ScriptedBrowser:
     """Answers agent-browser calls for one session; records every call."""
 
     def __init__(self, *, found: bool = True, pointer: bool = True, fetches: list[dict[str, Any]] | None = None,
-                 settled: list[dict[str, Any]] | None = None, mouse_ok: bool = True) -> None:
+                 settled: list[dict[str, Any]] | None = None, mouse_ok: bool = True, recheck: bool = True) -> None:
         self.calls: list[tuple[str, ...]] = []
+        self.recheck = recheck
         self.found, self.pointer, self.mouse_ok = found, pointer, mouse_ok
         self.fetches = fetches if fetches is not None else []
         self.settled = settled if settled is not None else []
@@ -30,6 +31,8 @@ class ScriptedBrowser:
             js = args[1]
             if "__uiCloneClickProbe = " in js:
                 out = json.dumps(json.dumps({"found": self.found, "x": 10, "y": 20, "pointerHit": self.pointer}))
+            elif "const el = window.__uiCloneClickEl;" in js:
+                out = json.dumps(json.dumps({"pointerHit": self.recheck}))
             elif "performance.getEntriesByType('resource').length" in js:
                 out = json.dumps(str(next(self.counts, 1)))
             elif "fetchesTruncated" in js:
@@ -77,12 +80,31 @@ def test_pointer_coordinates_are_whole_pixels_because_agent_browser_rejects_frac
     assert move[2:] == ("move", "410", "450")  # round-half-even is fine; the point is no "449.5"
 
 
-def test_probe_falls_back_to_a_synthetic_click_when_the_point_does_not_hit_the_target(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_probe_rejects_a_blocked_click_without_synthetic_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     browser = ScriptedBrowser(pointer=False)
     monkeypatch.setattr(click_probe, "_ab", browser)
     out = click_probe.probe_side("s", "https://x/", "#btn", width=1440, height=900, intro_settle_ms=0)
-    assert out["dispatch"] == "synthetic-click"
+    assert out["clicked"] is False and "occluded" in out["error"]
+    assert "dispatch" not in out
+    assert not any(".click()" in call[-1] for call in browser.calls)
     assert not [call for call in browser.calls if call[1] == "mouse"]
+
+
+def test_probe_stops_if_pointer_move_reveals_an_intercepting_overlay(monkeypatch: pytest.MonkeyPatch) -> None:
+    browser = ScriptedBrowser(recheck=False)
+    monkeypatch.setattr(click_probe, "_ab", browser)
+    out = click_probe.probe_side("s", "https://x/", "#btn", width=1440, height=900, intro_settle_ms=0)
+    assert out["clicked"] is False and "after pointer move" in out["error"]
+    assert out["pointerRecheck"] == {"pointerHit": False}
+    assert [call[2:] for call in browser.calls if call[1] == "mouse"] == [("move", "10", "20")]
+    assert browser.calls[-1][1] == "close"
+
+
+def test_pointer_recheck_uses_original_connected_element_and_actual_rounded_point() -> None:
+    assert "const el = window.__uiCloneClickEl;" in click_probe._RECHECK_JS
+    assert "el.isConnected" in click_probe._RECHECK_JS
+    assert "document.elementFromPoint(x, y)" in click_probe._RECHECK_JS
+    assert "querySelector" not in click_probe._RECHECK_JS
 
 
 def test_probe_reports_a_missing_target_and_still_closes_the_session(monkeypatch: pytest.MonkeyPatch) -> None:

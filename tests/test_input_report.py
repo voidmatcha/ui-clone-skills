@@ -144,3 +144,16 @@ def test_wheel_and_callback_order_preserve_declared_scope() -> None:
     )
     assert "0 / 0 exact frames" in document
     assert payload(document)["rows"] == []
+
+
+def test_css_control_scope_distinguishes_requests_from_verified_ownership() -> None:
+    options = {"controlCss": True}
+    pending = render_input_report(dict(options=options))
+    assert "CSS control requested" in pending
+    assert "verified counts" not in pending
+    html = render_input_report(
+        dict(options=options, clock=dict(controlledAnimations=dict(a=1, b=2, c=0)))
+    )
+    assert "CSS control requested" in html
+    assert "verified counts A/B/C 1/2/0" in html
+    assert "CSS control off" in render_input_report(dict(options={"controlCss": False}))

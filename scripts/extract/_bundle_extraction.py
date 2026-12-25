@@ -133,8 +133,10 @@ def _extract_lenis(all_text: str, file_offsets: list[tuple[str, int]]) -> list[d
         if opts_raw is None:
             continue
         opts: dict = {}
-        for key in ("lerp", "duration", "smoothWheel", "smoothTouch", "touchMultiplier", "direction", "easing"):
-            km = re.search(rf"{key}\s*:\s*([^,}}\n]+)", opts_raw)
+        for key in ("lerp", "duration", "smoothWheel", "smoothTouch", "touchMultiplier",
+                    "wheelMultiplier", "direction", "orientation", "gestureOrientation",
+                    "wrapper", "syncTouch", "infinite", "easing"):
+            km = re.search(rf"\b{key}\s*:\s*([^,}}\n]+)", opts_raw)
             if km:
                 opts[key] = km.group(1).strip()
         extracts.append({
@@ -1048,8 +1050,41 @@ def parse_bundles(ref_dir: Path) -> dict:
     }
 
 
+def _call_text(entry: dict, limit: int = 240) -> str:
+    """Return one call without the code that follows it."""
+    raw = " ".join(str(entry.get("raw") or json.dumps(entry, ensure_ascii=False)).split())
+    depth = 0
+    for index, char in enumerate(raw):
+        depth += (char in "([{") - (char in ")]}")
+        if depth == 0 and char == ")":
+            raw = raw[: index + 1]
+            break
+    return raw if len(raw) <= limit else raw[: limit - 1] + "…"
+
+
+def list_calls(plan: dict) -> list[str]:
+    """One line per distinct call. Copies that differ only in minified names are merged."""
+    lines: list[str] = []
+    for library, found in sorted(plan["extractions"].items()):
+        if not isinstance(found, list):
+            lines.append(f"{library}: see bundle-extraction.json")
+            continue
+        groups: dict[str, tuple[str, set[str]]] = {}
+        for entry in found:
+            text = _call_text(entry)
+            key = re.sub(r"(?<![\w$\"'#.-])[A-Za-z_$]\w?(?=[.,()\[\]{}=?:;+*/ -])(?!:)", "_", text)
+            groups.setdefault(key, (text, set()))[1].add(str(entry.get("source", "?")).removeprefix("bundles/"))
+        lines.append(f"{library}: {len(found)} calls, {len(groups)} distinct")
+        for text, sources in groups.values():
+            first, *rest = sorted(sources)
+            lines.append(f"  {first}{f' +{len(rest)} more' if rest else ''}  {text}")
+    return lines
+
+
 def main(argv: list[str]) -> int:
-    """CLI entry point. argv = [ref_dir, out_path]."""
+    """CLI entry point. argv = [ref_dir, out_path, --list?]."""
+    listing = "--list" in argv
+    argv = [arg for arg in argv if arg != "--list"]
     if len(argv) < 2:
         print("Usage: _bundle_extraction.py <ref-dir> <out-path>", file=sys.stderr)
         return 2
@@ -1073,6 +1108,8 @@ def main(argv: list[str]) -> int:
         print(f"  {lib}: {count} extractions")
     if not extractions:
         print("  no library construction sites detected")
+    if listing:
+        print("\n".join(list_calls(plan)))
     for u in plan.get("unresolved") or []:
         print(
             f"  ⚠ unresolved: {u['library']} ({u['source']}) — "

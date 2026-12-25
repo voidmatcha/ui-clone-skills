@@ -1,0 +1,149 @@
+#!/usr/bin/env node
+/**
+ * Photograph pages at chosen scroll offsets with their clock and films held, so
+ * that two visits differ only when the pages do. Reads one JSON plan on stdin:
+ * { visits: [{ name, url }], offsets: [{ y, steps }], position, out, width,
+ *   height, intro: [ms], hovers: [selector], hoverMs: [ms], introMs, settleMs,
+ *   moving, frameMs, click, sameRandom }. Used by `python -m ui_clone.fast held`.
+ */
+import { mkdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { installPageClock } from '../../skills/visual-debug/scripts/page-clock.mjs';
+
+const plan = JSON.parse(readFileSync(0, 'utf8'));
+const { chromium } = createRequire(import.meta.url)('playwright-core');
+const executablePath = process.env.UI_CLONE_CHROMIUM_PATH;
+mkdirSync(plan.out, { recursive: true });
+const start = Date.now();
+
+/** Runs in the page: draw frames of the same length for ms on the held clock. */
+const run = async ([ms, frameMs]) => {
+  const clock = window.__pageClock, until = clock.now() + ms;
+  while (clock.now() < until) await clock.to(Math.min(until, clock.now() + frameMs));
+};
+
+/** Runs in the page: wait in real time for images in view, then stop each film in view at one time. */
+const holdMedia = async () => {
+  const pauseReal = (ms) => new Promise((done) => window.__realTimeout(done, ms)); // the page's own timers are held
+  const inView = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight; };
+  for (let i = 0; i < 80 && [...document.images].some((e) => inView(e) && !e.complete); i++) await pauseReal(100);
+  window.__holdFilms = true;
+  const films = [...document.querySelectorAll('video')].filter(inView);
+  const wanted = films.map((film) => (Number.isFinite(film.duration) ? Math.min(2, film.duration / 2) : null));
+  films.forEach((film, i) => { film.pause(); if (wanted[i] !== null) film.currentTime = wanted[i]; });
+  const there = (film, i) => wanted[i] !== null && !film.seeking && film.readyState >= 2 && Math.abs(film.currentTime - wanted[i]) < 0.05;
+  for (let i = 0; i < 50 && !films.every(there); i++) await pauseReal(100);
+  await pauseReal(300);
+  return { imagesReady: [...document.images].every((e) => !inView(e) || e.complete),
+    films: films.map((film, i) => ({ wanted: wanted[i], at: film.currentTime, held: there(film, i), playable: !film.error && film.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE, canSeek: film.seekable.length > 0 && film.seekable.end(film.seekable.length - 1) > 0 })) };
+};
+
+/** Runs in the page: play what the page wanted to play while its films were stopped. */
+const releaseMedia = () => {
+  window.__holdFilms = false;
+  for (const film of window.__resumeFilms) film.play().catch(() => {});
+  window.__resumeFilms.clear();
+};
+
+const browser = await chromium.launch(executablePath ? { executablePath } : { channel: process.env.UI_CLONE_BROWSER_CHANNEL ?? 'chrome' });
+try {
+  const visit = async ({ name, url }) => {
+    const context = await browser.newContext({ viewport: { width: plan.width, height: plan.height } });
+    try {
+      const page = await context.newPage();
+      await page.addInitScript(([start, sameRandom]) => {
+        Date.now = () => start; // the held clock counts every visit from the same date and time
+        window.__realTimeout = window.setTimeout.bind(window);
+        // A page often starts a paused film again at once. While a picture is taken it has to wait.
+        const play = HTMLMediaElement.prototype.play, pause = HTMLMediaElement.prototype.pause;
+        window.__holdFilms = false;
+        window.__resumeFilms = new Set();
+        HTMLMediaElement.prototype.play = function () {
+          if (!window.__holdFilms) return play.call(this);
+          window.__resumeFilms.add(this);
+          return Promise.resolve();
+        };
+        HTMLMediaElement.prototype.pause = function () {
+          if (!window.__holdFilms) return pause.call(this);
+          window.__resumeFilms.delete(this);
+          return pause.call(this);
+        };
+        const random = Math.random, streams = new Map();
+        // Every line of code that asks gets the same numbers from its own start, so
+        // two pages agree even when they ask in another order.
+        const same = () => {
+          const depth = Error.stackTraceLimit;
+          Error.stackTraceLimit = 3;
+          const line = new Error().stack.split('\n')[3] ?? '';
+          Error.stackTraceLimit = depth;
+          const state = ((streams.get(line) ?? 0) + 0x6d2b79f5) | 0;
+          streams.set(line, state);
+          let t = Math.imul(state ^ (state >>> 15), 1 | state);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+        window.__randomCalls = 0;
+        const next = () => { window.__randomCalls++; return random(); };
+        const nextSame = () => { window.__randomCalls++; return same(); };
+        Math.random = sameRandom ? nextSame : next;
+      }, [start, plan.sameRandom === true]);
+      await page.addInitScript(installPageClock);
+      const response = await page.goto(url, { waitUntil: 'load', timeout: 60000 });
+      if (response && response.status() >= 400) throw Error(`${url} answered with HTTP ${response.status()}.`);
+      // A font that arrives after the clock has moved changes line breaks, and so every height below it.
+      await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {}); // a streaming film never goes idle
+      const fontsReady = await page.evaluate(() => Promise.race([document.fonts.ready.then(() => document.fonts.status === 'loaded'),
+        new Promise((done) => window.__realTimeout(() => done(false), 15000))]));
+      await page.waitForTimeout(1000); // scripts that start once the fonts are there
+      const shots = [];
+      const shoot = async (id, extra = {}) => {
+        const media = await page.evaluate(holdMedia), file = join(plan.out, `${name}-${shots.length}.png`);
+        await page.screenshot({ path: file });
+        shots.push({ id, file, reached: await page.evaluate(plan.position), fontsReady,
+          randomCalls: await page.evaluate(() => window.__randomCalls), ...media, ...extra });
+        await page.evaluate(releaseMedia);
+      };
+      let introAt = 0, scrolls = 0;
+      for (const ms of plan.intro) {
+        await page.evaluate(run, [ms - introAt, plan.frameMs]);
+        introAt = ms;
+        await shoot(`intro ${ms} ms`);
+      }
+      await page.evaluate(run, [Math.max(0, plan.introMs - introAt), plan.frameMs]);
+      if (plan.click) {
+        await page.locator(plan.click).first().dispatchEvent('click');
+        await page.evaluate(run, [1500, plan.frameMs]);
+      }
+      for (const { y, steps } of plan.offsets) {
+        // Scroll inside a frame of the held clock. Before it, a page's timer would let the
+        // browser draw the new position early, and an observer would report one frame too soon.
+        for (const step of steps) {
+          const first = plan.moving ? 200 : 320;
+          await page.evaluate(`(async () => { requestAnimationFrame(() => { ${step}; }); await (${run})([${first}, ${Number(plan.frameMs)}]); })()`);
+          if (!plan.moving) continue;
+          await shoot(`${first} ms after scroll ${++scrolls}`); // a reveal is over once the page has settled
+          await page.evaluate(run, [320 - first, plan.frameMs]);
+        }
+        await page.evaluate(run, [plan.settleMs, plan.frameMs]);
+        await shoot(String(y));
+      }
+      for (const selector of plan.hovers) {
+        const target = page.locator(selector).first(), found = await target.count() > 0;
+        await page.mouse.move(0, 0);
+        if (found) await target.evaluate((e) => e.scrollIntoView({ block: 'center', behavior: 'instant' }));
+        await page.evaluate(run, [plan.settleMs, plan.frameMs]);
+        const box = found ? await target.boundingBox() : null;
+        if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        let at = 0;
+        for (const ms of plan.hoverMs) {
+          await page.evaluate(run, [ms - at, plan.frameMs]);
+          at = ms;
+          await shoot(`hover ${selector} ${ms} ms`, { hoverFound: box !== null });
+        }
+      }
+      return { name, url, shots };
+    } finally { await context.close(); }
+  };
+  process.stdout.write(JSON.stringify(await Promise.all(plan.visits.map(visit))));
+} finally { await browser.close(); }

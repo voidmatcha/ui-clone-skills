@@ -31,7 +31,7 @@ When handling overlays, dependent controls, consent or pointer effects apply
 and interrupted transitions. A successful command does not prove state.
 Save observed header/hover/other obligations as `runtime-state-spec.json` with
 viewport, native action/reset, selector, computed properties/attributes and capture
-path for [bounded replay](final-qa.md#source-observed-runtime-states).
+path for [bounded replay](motion-recordings.md#source-observed-runtime-states).
 
 ## Build and assets
 

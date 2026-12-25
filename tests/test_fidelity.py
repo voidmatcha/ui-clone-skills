@@ -242,3 +242,36 @@ def test_failed_calibration_cannot_count_as_an_exact_match(layer: str) -> None:
     assert checks["sliceChecks"]["unknown"] == checks["rgbIdentity"]["unknown"] == 1
     if layer == "rendered":
         assert settled["referenceSsim"]["mean"] == .86
+
+
+@pytest.mark.parametrize("where", ["outer", "rendered"])
+def test_unmeasurable_perfect_pixels_are_not_comparable(where: str) -> None:
+    blocked = {**pair(), "pass": False, "rendered": {**pair(), "pass": True}}
+    (blocked if where == "outer" else blocked["rendered"])["status"] = "unmeasurable"
+    r = report([blocked, {**pair(4, .65), "pass": False}])
+    summary = fidelity.summarize(r)
+    settled = summary["settled"]["widths"]["1440"]
+    assert settled["ssim"] == {"mean": .65, "worst": .65, "samples": 1, "missing": 1}
+    assert settled["rgb"]["exact"] == 0
+    checks = summary["criteria"]["screen"]["widths"]["1440"]
+    assert checks["sliceChecks"]["measured"] == checks["rgbIdentity"]["measured"] == 1
+    assert checks["sliceChecks"]["fail"] == 1 and checks["sliceChecks"]["unknown"] == 1
+    assert blocked["rendered"]["ssim"] == 1
+
+
+def test_identical_cover_does_not_score_the_unreached_body() -> None:
+    cover = {**pair(), "pass": True, "selfCalibration": {"pass": True}}
+    entry = {"name": "entry-button", "status": "unmeasurable", "selector": "#go",
+             "activated": False, "pass": False, "cover": cover,
+             "before": {k: {"state": "button"} for k in ("ref", "impl")}}
+    r = report([{**pair(), "pass": True}], [entry])
+    summary = fidelity.summarize(r)
+    row = summary["settled"]["widths"]["1440"]
+    assert row["ssim"]["mean"] is None and row["ssim"]["missing"] == 1
+    assert row["entry"]["coverSsim"] == 1 and row["entry"]["state"] == "unresolved"
+    assert summary["criteria"]["screen"]["widths"]["1440"]["rgbIdentity"]["measured"] == 0
+    assert "cover SSIM 1" in "\n".join(fidelity.markdown(summary))
+    entry.update(activated=True, status="fail", cover={**cover, "pass": False, "ssim": .42})
+    row = fidelity.summarize(r)["settled"]["widths"]["1440"]
+    assert row["entry"] == {"state": "entered", "coverSsim": .42}
+    assert row["ssim"]["mean"] == 1

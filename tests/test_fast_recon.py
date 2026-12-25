@@ -363,6 +363,9 @@ class FakeBrowser:
         self.screenshots.append(path)
 
     def eval_json(self, script: str) -> Any:
+        if "const findings = []" in script:
+            return {"schemaVersion": 1, "width": self.viewport[0], "atMs": 15000, "findings": [],
+                    "scanLimited": False, "locked": False, "blank": False}
         if "selectors.map((selector, index)" in script:
             return [{"index": 0, "selector": ".hero", "elementCount": 10}]
         if "locomotive.scroll.instance.scroll.y" in script:

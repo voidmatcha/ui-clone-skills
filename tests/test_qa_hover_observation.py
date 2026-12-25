@@ -28,7 +28,7 @@ class Browser:
         return subprocess.CompletedProcess(args, int(args[3] == self.failed_action), "", "action failed")
 
     def _eval_text(self, session: str, script: str) -> str:
-        if script.startswith("(async"):
+        if script.startswith("(async") and "const cs =" not in script:
             self.calls.append("prepare")
             return json.dumps({"status": "ready", "index": 1, "identity": {"tag": "SPAN", "name": "Second"},
                                "scrollY": 900, "selector": "[data-ui-clone-hover-probe]"})
@@ -169,7 +169,7 @@ def passive_sample(*, hovered: bool = False, color: str = "black", **subject_cha
 
 class PassiveBrowser(Browser):
     def _eval_text(self, session: str, script: str) -> str:
-        if script.startswith("(async"):
+        if script.startswith("(async") and "const cs =" not in script:
             self.calls.append("prepare")
             return json.dumps({"status": "ready", "passive": True, "index": 0,
                                "identity": {"tag": "IMG", "owner": "IMG", "name": ""},

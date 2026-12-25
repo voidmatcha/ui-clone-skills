@@ -1,5 +1,21 @@
 # Install — Claude Code & Codex
 
+<a id="requirements"></a>
+
+## Requirements
+
+macOS 14+ or Ubuntu 22.04+, including WSL2. Native Windows is unsupported.
+
+| Tool | Purpose |
+| --- | --- |
+| Node 22+, npm and Chrome | Installer, CLI and browser-based element recording. The CLI alone runs on Node 20+ |
+| `uv` and Python 3.11+ | Recon, QA and metrics |
+| `agent-browser` | Page capture and interactions |
+| ImageMagick and `dssim` | Pixel and structural comparisons |
+| `ffmpeg` | Video capture and frame extraction |
+
+## Install with one command
+
 The default install registers **both** Claude Code and Codex marketplaces in one pass. Each registration is skipped silently if that host's CLI (`claude` / `codex`) is not on PATH, so the same one-liner works on a Claude-only box, a Codex-only box, or a box with both.
 
 ```bash
@@ -32,7 +48,7 @@ The installer is idempotent: it bootstraps shared dependencies, registers the lo
 
 ## Use the CLI from a checkout
 
-For the [element motion demo](../docs/motion.md), install Node 20+, npm, uv and
+For the [element motion demo](../docs/motion.md), install Node 22+, npm, uv and
 Chrome. From a fresh checkout run the following commands.
 
 ```bash
@@ -45,6 +61,11 @@ The lockfile pins Playwright Core 1.66.0 and the development dependency
 agent-browser 0.45.0. The Node wrapper prefers the checkout's local browser
 binary. Direct Python commands use the caller's PATH. Run them with
 `PATH="$PWD/node_modules/.bin:$PATH"` to use the same agent-browser.
+
+Node 22+ is required for the full development install and for installing the
+current agent-browser. The user-facing CLI and saved-data diagnostics still
+support Node 20+. `./install.sh --no-deps` retains that Node 20 path when the
+required browser tools are already available.
 
 ## Motion runtime in installed plugins
 
@@ -77,8 +98,7 @@ to an absolute browser executable path, or `UI_CLONE_BROWSER_CHANNEL` to a
 supported installed browser channel, when selecting another installation.
 Preparing the library does not download a browser or its operating-system
 libraries. Run an actual motion capture to check browser launch readiness;
-`motion --help` and the runtime `--check` do not launch one. No MCP or WebMCP
-server is required.
+`motion --help` and the runtime `--check` do not launch one.
 
 Start a fresh Claude Code or Codex session after refreshing a plugin cache.
 The local `ui-clone` link resolves to the checkout, so a working checkout
@@ -306,27 +326,96 @@ version honors the setting.
 npx skills add voidmatcha/ui-clone-skills
 ```
 
-This command copies the selected skill directories and their bundled files.
-It does not run `install.sh` or install the shared `ui_clone` package, Node
-motion runtime, browser or system tools. The receiving host may also omit
-bundled hook manifests and the optional completion guard.
+Select the three public skills for automatic dispatch. To test an unreleased
+checkout, run the following from the target project with a reviewed local path.
 
-| Task | What must already be available |
+```bash
+skills add /absolute/path/to/ui-clone-skills --agent codex claude-code \
+  --skill ui-capture ui-reverse-engineering visual-debug
+```
+
+This copies the selected skills with their own files. It does not provision
+hooks. When a skill needs the shared engine and finds no plugin or checkout, it
+runs `npx --yes ui-clone-cli@<version>` for its own release. npm keeps that copy
+in its cache. The engine prepares its Python environment with `uv` on first use.
+
+npm cannot supply the system programs. List the missing ones with an install
+command for each:
+
+```bash
+npx --yes ui-clone-cli@0.9.2 doctor
+```
+
+A missing program stops only the measurements that use it. The report lists
+those as not measured. Without network access these saved-evidence tools still run:
+
+| Installed skill | Available offline |
 | --- | --- |
-| Capture explicitly named states | A working browser with the requested capture and input capabilities |
-| Diagnose supplied measurements | The supplied evidence and any tools needed to inspect it |
-| Rebuild a site, run recon, record motion with the CLI or perform final QA | A complete checkout or plugin installation with its runtime dependencies |
+| visual-debug | Fit an observed position track with `node scripts/motion-fit/cli.mjs --motion track.json` |
+| ui-capture | Check one capture window with `node scripts/capture-ready/cli.mjs window.json`. Capture named states using an available browser. |
+| ui-reverse-engineering | Locate helpers with `node scripts/ui-clone.mjs doctor`. Route saved inputs to matching installed helpers. |
 
-Choose a skill for the task you need. Selecting all three supplies the capture,
-rebuild and diagnosis instructions, while the execution engine still requires
-the complete installation. Use `./install.sh` from a reviewed checkout for
-that setup. The [runtime checks](#motion-runtime-in-installed-plugins) explain
-library preparation and how to confirm browser readiness.
+Resolve each script relative to the folder containing its SKILL.md. For a
+project installation use the actual skill directory in your host, for example
+`.agents/skills` for Codex or `.claude/skills` for Claude Code.
+
+```bash
+helper=".agents/skills/ui-reverse-engineering/scripts/ui-clone.mjs"
+node "$helper" doctor
+printf '%s\n' '{"requestedMs":450,"beforeMs":460,"afterMs":480,"earlyMs":5,"lateMs":100}' |
+  node "$helper" diagnose -
+printf '%s\n' '[{"ms":0,"px":0},{"ms":50,"px":5},{"ms":100,"px":10},{"ms":150,"px":15},{"ms":200,"px":20}]' |
+  node "$helper" diagnose -
+```
+
+The first example reports a window within bounds. The second suggests a line
+and reports insufficient validation. Neither certifies a clone.
+`doctor` checks each adjacent CLI module and manifest against the release
+fingerprint. A missing sibling can use a matching full installation. A present
+but mismatched module must be replaced from the same release. `missingTools`
+lists absent system programs.
+
+The helper accepts `inspect`,
+`motion`, `compare`, `clone`, `recon` and `qa` with the same arguments as
+the checkout CLI. It checks `UI_CLONE_ROOT`,
+`PLUGIN_ROOT`, `CODEX_PLUGIN_ROOT` and `CLAUDE_PLUGIN_ROOT` in order and
+uses the first configured root or the local installer's root marker. It rejects
+a different version. With no root it calls `npx` as above.
+Use `./install.sh` from a reviewed checkout for the full setup. The
+[runtime checks](#motion-runtime-in-installed-plugins) explain library
+preparation and how to confirm browser readiness.
 
 If a complete checkout is already prepared, set `UI_CLONE_ROOT` to its absolute
 path when running from another project. A copied skill directory alone is not
 a valid runtime root. Keep the checkout or plugin version aligned with the
 skill instructions, then start a fresh host session after an update.
+
+### Maintain the bundled diagnostics
+
+Standalone installs include the shared code. Users need neither a Matchakit
+checkout nor an npm install for these diagnostics. Matchakit owns the JavaScript
+and declarations for `@matchakit/motion-fit` and `@matchakit/capture-ready`.
+This checkout owns the skill entry points, CLI and batch adapters, browser
+orchestration and final QA. A motion fit alone cannot certify a clone.
+
+Run `node scripts/verify/skill-modules.mjs` for an offline check. It checks
+both the shared files in `scripts/verify/matchakit-lock.json` and the
+executable fingerprints used by the skill dispatcher. A local adapter change
+needs review before `node scripts/verify/skill-modules.mjs --write`.
+That command cannot approve edits to the shared files.
+
+To update the shared files, test the two packages in a reviewed Matchakit
+workspace first. Run the following from this checkout. The first command
+lists differences and exits nonzero if an update is needed. The second copies
+the reviewed files and refreshes both locks. Both packages must match their
+respective local versions. Local edits or upstream file removals stop the sync.
+
+```sh
+node scripts/verify/skill-modules.mjs --matchakit /path/to/matchakit
+node scripts/verify/skill-modules.mjs --matchakit /path/to/matchakit --write
+node scripts/verify/skill-modules.mjs --matchakit /path/to/matchakit
+bash scripts/verify/curve-fit-package.sh
+```
 
 ## Install system deps manually
 

@@ -218,3 +218,123 @@ def test_paint_and_text_require_evidence_inside_the_subject(tmp_path: Path, fiel
     result = compare_frames(tmp_path, arms, options)
     assert result["status"] == "unmeasurable"
     assert result["active"]["measured"] == 0
+
+
+def _controlled_recording(tmp_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    arms, options = fixture(tmp_path)
+    options["controlCss"] = True
+    for side, arm in arms.items():
+        # The candidate renders via JavaScript. Only the references need CSS control.
+        records = (
+            []
+            if side == "c"
+            else [
+                dict(
+                    id=1,
+                    startMs=-4087,
+                    rate=1,
+                    held=False,
+                    initialCurrentTime=0,
+                    lastRequestedTime=4087,
+                    lastReadBackTime=4086.9999999999995,
+                    timing={"duration": 4087},
+                ),
+                dict(
+                    id=2,
+                    startMs=16,
+                    rate=1,
+                    held=True,
+                    initialCurrentTime=0,
+                    lastRequestedTime=0,
+                    lastReadBackTime=0,
+                    timing={"duration": 700},
+                ),
+            ]
+        )
+        arm["cssControl"] = dict(enabled=True, records=records, issues=[])
+        for frame in arm["frames"]:
+            # The second animation is created after the shutter at the same clock tick.
+            n = 0 if not records else 1 + int(frame["ms"] > 16)
+            frame["controlledAnimations"] = frame["after"]["controlledAnimations"] = n
+    return arms, options
+
+
+def test_css_control_independent_ownership_and_native_roundoff(tmp_path: Path) -> None:
+    arms, options = _controlled_recording(tmp_path)
+    result = compare_frames(tmp_path, arms, options)
+    assert result["status"] == "observed", result["issues"]
+    assert result["controlledAnimations"] == {"a": 2, "b": 2, "c": 0}
+    assert result["acceptanceEligible"] is False
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "missing",
+        "disabled",
+        "unexpected",
+        "plan",
+        "issues",
+        "truncated",
+        "duplicate",
+        "nonfinite",
+        "zero-rate",
+        "held",
+        "readback",
+        "future",
+        "too-late",
+        "shutter",
+        "decreasing",
+        "missing-count",
+        "boolean-count",
+        "orphan",
+    ],
+)
+def test_css_control_inconsistent_evidence_retains_schedule(tmp_path: Path, defect: str) -> None:
+    arms, options = _controlled_recording(tmp_path)
+    arm = arms["b"]
+    receipt = arm["cssControl"]
+    records = receipt["records"]
+    frames = arm["frames"]
+    if defect == "missing":
+        del arm["cssControl"]
+    elif defect == "disabled":
+        receipt["enabled"] = False
+    elif defect == "unexpected":
+        options["controlCss"] = False
+    elif defect == "plan":
+        arm["options"] = {"controlCss": False}
+    elif defect == "issues":
+        receipt["issues"] = ["animation sought"]
+    elif defect == "truncated":
+        records.pop()
+    elif defect == "duplicate":
+        records[1]["id"] = 1
+    elif defect == "nonfinite":
+        records[0]["startMs"] = float("nan")
+    elif defect == "zero-rate":
+        records[0]["rate"] = 0
+    elif defect == "held":
+        records[1]["held"] = 1
+    elif defect == "readback":
+        records[0]["lastReadBackTime"] -= 1
+    elif defect == "future":
+        records[1]["startMs"] = 48
+    elif defect == "too-late":
+        records[1]["startMs"] = 0
+    elif defect == "shutter":
+        frames[1]["after"]["controlledAnimations"] = 2
+    elif defect == "decreasing":
+        frames[2]["controlledAnimations"] = frames[2]["after"]["controlledAnimations"] = 0
+    elif defect == "missing-count":
+        del frames[0]["controlledAnimations"]
+    elif defect == "boolean-count":
+        frames[0]["after"]["controlledAnimations"] = True
+    else:
+        records.append({**records[1], "id": 3, "startMs": frames[-1]["ms"]})
+    result = compare_frames(tmp_path, arms, options)
+    assert result["status"] == "unmeasurable"
+    assert len(result["rows"]) == result["requested"] == len(frames)
+    assert result["measured"] == result["exact"] == 0
+    assert any("CSS" in problem for problem in result["issues"])
+    assert "controlledAnimations" not in result

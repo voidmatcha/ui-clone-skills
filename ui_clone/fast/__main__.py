@@ -1,4 +1,4 @@
-"""`python -m ui_clone.fast <inspect|motion|compare|clone|recon|gpu|qa|slice|repair-plan|repair-cycle|candidate-qa|completion|routes|stamp> ...` entry point."""
+"""`python -m ui_clone.fast <inspect|motion|compare|clone|recon|gpu|qa|held|slice|repair-plan|repair-cycle|candidate-qa|completion|routes|stamp> ...` entry point."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ USAGE = """usage:
   python -m ui_clone.fast recon <url> <component> <session> [options]
   python -m ui_clone.fast gpu <impl-url> <component> <session> [options]
   python -m ui_clone.fast qa <ref-url> <impl-url> <component> <session> [options]
+  python -m ui_clone.fast held <ref-url> <impl-url> (--from <fast-qa.json> | --offsets <y,...>) --out <dir>   (why a slice failed)
   python -m ui_clone.fast slice <ref-url> <impl-url> <component> <session> --width <px> --offset <y> --impl-root <dir>
   python -m ui_clone.fast repair-cycle <protocol> <baseline> <candidate>... --protocol-sha256 <hash> --out <file>
   python -m ui_clone.fast candidate-qa <protocol> <baseline> <candidate>... --protocol-sha256 <hash> --component <name> --session <name> --out <file>
@@ -44,6 +45,10 @@ def main(argv: list[str] | None = None) -> int:
         from ui_clone.fast import qa
 
         return qa.main(rest)
+    if command == "held":
+        from ui_clone.fast import held
+
+        return held.main(rest)
     if command == "slice":
         from ui_clone.fast import slice
 

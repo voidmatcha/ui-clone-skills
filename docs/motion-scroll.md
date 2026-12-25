@@ -78,9 +78,14 @@ side of the screenshot. Image counts include offscreen content.
 
 Check `points[].fixedTiming` before comparing fixed pixels. All three
 intervals must start no earlier than 5 ms before the requested wait and
-end no later than 100 ms after it, within the visit timeout. A late
-screenshot retains its raw pixels. Its timing stays unresolved even if
-the pixels match exactly. A valid interval still allows animation drift.
+end no later than 100 ms after it, within the visit timeout. The browser
+waits on the command clock and takes the first reading in the same task.
+The host bounds that wait and reports transport overhead separately.
+The three intervals must also share at least one instant (`commonMs`).
+For example, at a 450 ms wait, 450–470 ms and 510–530 ms fit the window
+individually but have a 40 ms gap. A `disjoint` or late comparison keeps
+its raw pixels and stays unresolved even with zero changed pixels.
+Overlap still leaves the exact compositor time unknown.
 
 A second PNG records the first quiet endpoint observed after the fixed
 capture. By default, each
@@ -186,13 +191,33 @@ in the report when narrowing a selector for a separate measurement.
 A fixed wait after each scroll does not fix the age of the page. A slow
 screenshot or a long settle can push the next input back. Check
 `points[].fixedClock` alongside `fixedTiming`. The first compares all three
-visits on the document clock. The second checks each local capture window.
+visits on the document clock. The second checks the scroll-relative
+intervals. A scheduled run also requires a shared document interval.
+`fixedClock.entryPhase` reports the intervals since the trusted click
+on the reviewed button, if used. Check that clock for animations triggered
+by entry. When those intervals are disjoint or missing, the entry phase
+remains unverified even if scroll timing agrees. Use `documentPhase`
+for motion driven by the age of the page. Never switch origins after
+seeing the images to obtain a closer match.
 
-For autonomous motion, try a separate sweep with `--ready-ms 3600
+For autonomous motion, use `--cadence-ms auto` on a separate sweep. This
+reserves the endpoint timeout plus 1,000 ms between inputs on all three
+visits. With the default timeout the interval is 4,200 ms. The plan records
+the resolved interval before launch. Check `documentTiming.withinWindow`
+against `documentTiming.total`. The zero-based `unresolved` list includes
+missing steps. These counts cover clock alignment only.
+
+To match a specified input rate, use a number such as `--ready-ms 3600
 --wait-ms 520 --timeout-ms 1900 --cadence-ms 2500`. This schedules scrolls
 3,600, 6,100 and 8,600 ms after DOMContentLoaded, regardless of how quickly
-the last endpoint settled. Allow time for page load, any entry action and
-the initial approach before the first slot. Leave room for the endpoint
+the last endpoint settled. Scheduled visits can observe assets still loading.
+Inspect `fixedAssets` and allow time for any reviewed entry action and the
+initial approach before the first slot. A scheduled visit with either step
+still waits for page load. A reviewed button can appear during the remaining
+time before the first slot. It must stay absent after entry at each scheduled
+input. A sweep without cadence retains its
+post-load wait and can sample a different document age on each visit.
+Leave room for the endpoint
 and capture overhead between slots. A missed slot stays incomplete.
 The tool preserves each late frame and the next original deadline.
 

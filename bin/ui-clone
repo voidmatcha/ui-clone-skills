@@ -14,6 +14,13 @@ function printHelp() {
   console.log(`ui-clone — agent-readable ui-clone-skills CLI
 
 Usage:
+  ui-clone doctor
+  ui-clone root  (print the folder this copy runs from)
+  ui-clone check-motion --url <url> [--click <css>] [--selector <css>] [options]
+  ui-clone diagnose [evidence.json|-]
+  ui-clone capture-timing [window.json|-]
+  ui-clone fit-motion --scroll-layers [trial.json|-]
+  ui-clone fit-motion [--explain] [--plan-reads] [--max-gap-ms N | --keyframes times.json | --source-keyframes times.json | --source-clock clock.json] [--axis x|y] [--max-error-px N] [--holdout samples.json [--schedule times.json | --max-gap-ms N]] [track.json|-]
   ui-clone inspect <url> [--out <dir>]
   ui-clone motion <url> --selector <css> [--against <url>] [--out <dir>]
     --driver repeat-audit --against <url> --repeat-plan <json> [--repeat-stream]
@@ -32,20 +39,23 @@ Usage:
   ui-clone routes <ref-url> <impl-url> <component> <session> [options]
   ui-clone completion <component> [--ref-root <dir>] [--require-experience <spec-sha256>]
   ui-clone stamp [--root <dir>]
-  ui-clone fast <inspect|motion|compare|clone|recon|gpu|qa|slice|repair-plan|repair-cycle|candidate-qa|routes|completion|stamp> ...
+  ui-clone fast <inspect|motion|compare|clone|recon|gpu|qa|held|slice|repair-plan|repair-cycle|candidate-qa|routes|completion|stamp> ...
   ui-clone hooks enable|disable|status [--project-root <path>] [--json]
   ui-clone teardown <ref-dir> [--out <path>]
 
-Package:
-  npx ui-clone-cli --help
-  npx ui-clone-cli recon <url> <component> <session>
+Without installing (what a skills-only copy uses):
+  npx --yes ui-clone-cli@0.9.2 doctor
+
+Checkout:
+  node bin/ui-clone --help
+  node bin/ui-clone recon <url> <component> <session>
 
 Installed/local binary:
   ui-clone --help
   ui-clone qa <ref-url> <impl-url> <component> <session> --impl-root impl
 
 Examples:
-  npx ui-clone-cli recon https://example.com hero sess
+  ui-clone recon https://example.com hero sess
   ui-clone qa https://example.com http://127.0.0.1:4173 hero sess --impl-root impl
 
 Dispatch:
@@ -132,6 +142,22 @@ if (argv.length === 0 || isHelp(argv[0])) {
 }
 
 const [first, ...rest] = argv;
+if (first === "root" && rest.length === 0) {
+  console.log(root);
+  process.exit(0);
+}
+if (first === "check-motion") {
+  const cli = join(root, "skills", "visual-debug", "scripts", "check-motion.mjs");
+  const result = run(process.execPath, [cli, ...rest], process.env);
+  if (result.error) console.error(result.error.message);
+  process.exit(result.status ?? 1);
+}
+if (["fit-motion", "capture-timing", "diagnose", "doctor"].includes(first)) {
+  const cli = join(root, "skills", "ui-reverse-engineering", "scripts", "ui-clone.mjs");
+  const result = run(process.execPath, [cli, ...argv], { ...process.env, UI_CLONE_ROOT: root });
+  if (result.error) console.error(result.error.message);
+  process.exit(result.status ?? 1);
+}
 if (modules.has(first)) {
   runPythonModule(modules.get(first), rest);
 }

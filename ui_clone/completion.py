@@ -18,6 +18,7 @@ from ui_clone.fast.checker_limits import (
     TIER_PASS,
     acceptance_scope_eligible,
     completion_tier,
+    entry_problem,
     passing_check_agrees,
     passing_slice_agrees,
     with_motion,
@@ -53,6 +54,8 @@ def _measurement_problem(report: dict[str, Any]) -> str | None:
     GPU/section inventories and desktop-band checks are valid; missing width
     measurements and summary-only health labels are not.
     """
+    from ui_clone.fast.qa import heights_match
+
     widths = report.get("widths")
     scope = report["scope"]  # Scope was validated first.
     executed = scope["executedWidths"]
@@ -92,6 +95,8 @@ def _measurement_problem(report: dict[str, Any]) -> str | None:
                     for field in ("docHeightRef", "docHeightImpl")
                 )):
             return f"width {key}: height or scroll measurements are missing or unmeasurable"
+        if not heights_match(width["docHeightRef"], width["docHeightImpl"]):
+            return f"width {key}: passing height label disagrees with recorded document heights"
         # Explicit scopes identify full rendered rows independently of pixel width.
         # Historical reports retain their original main-width interpretation.
         if explicit_scope:
@@ -181,7 +186,8 @@ def _completion_problem(
     recorded_impl_root: bool,
 ) -> str | None:
     component = ref_dir.name
-    blocked = blocked_recon_problem(load_json_safe(ref_dir / "recon.json"))
+    recon = load_json_safe(ref_dir / "recon.json")
+    blocked = blocked_recon_problem(recon)
     if blocked:
         return f"'{component}': {blocked}"
     qa_path = ref_dir / "fast-qa.json"
@@ -198,6 +204,9 @@ def _completion_problem(
             f"Re-run: python -m ui_clone.fast qa <ref-url> <impl-url> {component} <session> "
             f"--ref-root {ref_dir.parent} --impl-root impl"
         )
+    entry_issue = entry_problem(report, recon)
+    if entry_issue:
+        return f"'{component}': {entry_issue}. Re-run fast qa."
     # The tier is re-derived from the stored rows and the motion results as they are now.
     try:
         derived = derive(report, ref_dir, implementation_root)

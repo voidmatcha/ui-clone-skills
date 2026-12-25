@@ -166,6 +166,7 @@ def test_invalid_offsets_fail_before_browser(
         pytest.fail("invalid diagnostics opened a browser")
 
     monkeypatch.setattr(qa, "_open_at_width", forbidden)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     with pytest.raises(ValueError):
         qa.run_width(
             "ref", "impl", 1440, ref_url="https://reference.test", impl_url="http://implementation.test",
@@ -206,6 +207,7 @@ def test_sparse_capture_reuses_canonical_capture_in_visit_order(
     captured: list[int] = []
     opened: list[str] = []
     monkeypatch.setattr(qa, "_open_at_width", lambda session, *a: opened.append(session))
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
     monkeypatch.setattr(qa, "_doc_height", lambda session: 12000)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: True)
@@ -240,3 +242,25 @@ def test_sparse_capture_reuses_canonical_capture_in_visit_order(
     assert opened == ["ref", "impl"]
     assert result["slices"][0]["actualOffsets"] == {"ref": 4500, "impl": 4500}
     assert result["pass"] is True
+
+
+def test_both_pages_are_prepared_at_once_unless_autoplay_needs_the_reference(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    monkeypatch.delenv(qa.autoplay.ENV, raising=False)
+    meet = threading.Barrier(2, timeout=5)
+    assert len(qa._both(meet.wait, meet.wait)) == 2  # each waits until the other has started
+    order: list[str] = []
+    monkeypatch.setenv(qa.autoplay.ENV, "plan.json")
+    qa._both(lambda: order.append("ref"), lambda: order.append("impl"))
+    assert order == ["ref", "impl"]
+
+
+def test_a_stopped_run_keeps_its_measured_rows_without_a_verdict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    qa._keep_progress(tmp_path, 1440, [0, 900, 1800], [{"offset": 0, "pass": True, "ssim": 0.99}])
+    kept = json.loads((tmp_path / "progress.json").read_text(encoding="utf-8"))
+    assert (kept["status"], kept["notMeasured"], len(kept["slices"])) == ("incomplete", [900, 1800], 1)
+    assert "pass" not in kept
+    assert "screen 1/3 at 0 pass ssim 0.990" in capsys.readouterr().err

@@ -350,7 +350,7 @@ def observed_image(url: str, item: object, dest: Path) -> dict | None:
 
 def read_referrer_url() -> str:
     """Best-effort source page URL used for hotlink-protected image hosts."""
-    for filename in ("head.json", "extracted.json", "canvas-webgl-detection.json"):
+    for filename in ("head.json", "extracted.json"):
         path = ref_dir / filename
         if not path.exists():
             continue

@@ -17,16 +17,110 @@ build use `recon`, implement the measured sections, then run `qa` and `completio
 
 ## Run from a checkout
 
-Use the in-checkout Python module while npm publishing is paused:
+Inside this checkout use the Python module:
 
 ```bash
 python -m ui_clone.fast --help
 ```
 
 The wrapper exposes the same subcommands (`inspect`, `motion`, `compare`, `clone`, `recon`, `gpu`, `qa`,
-`slice`, `repair-plan`, `repair-cycle`, `candidate-qa`, `routes`, `completion`, `stamp`) as `node bin/ui-clone <subcommand> ...`. Do not use an unlinked
-registry copy (`npx ui-clone-cli`) to validate checkout changes. Completion
+`slice`, `repair-plan`, `repair-cycle`, `candidate-qa`, `routes`, `completion`, `stamp`) as `node bin/ui-clone <subcommand> ...`. `npx ui-clone-cli`
+runs the published copy, so never use it to validate checkout changes. Completion
 hooks recognize the module, `node bin/ui-clone`, and `npx ui-clone-cli` forms.
+
+### Saved evidence and standalone skills
+
+Run `node bin/ui-clone doctor` to check the local module fingerprints and
+locate the engine. This is a file check only. Verify dependencies separately.
+For [a skills.sh copy](../README_detail/install.md#skillmd-only-copy-no-hooks),
+use the installed `ui-reverse-engineering/scripts/ui-clone.mjs` in place of
+`bin/ui-clone`. The diagnostics below use Node 20+ without a browser or Python.
+
+- `diagnose evidence.json` selects a motion track or a capture window from the
+  JSON shape. Use `-` for stdin. Unknown or mixed inputs fail without opening
+  any URL. Use explicit commands for options such as an axis or holdout.
+- `capture-timing window.json` accepts exactly `requestedMs`, `beforeMs`,
+  `afterMs`, `earlyMs` and `lateMs`. Record the first three on the same
+  monotonic clock and declare both tolerances before sampling. Exit 0
+  indicates a timely window, 2 means outside or inconclusive and 1 means
+  input or tooling error. Preserve the original diagnostic and all failures.
+
+### Measure one animation
+
+`check-motion` opens a page, triggers one element and prints the easing that
+fits its recorded path. It runs without Python and needs Chrome:
+
+```bash
+node bin/ui-clone check-motion --url URL --click '#open' \
+  --selector '.card' --property x --watch-ms 1200 --out tmp/card
+```
+
+Add `--copy URL` to check a rebuild against that path. See
+[measuring an element of a page](../skills/visual-debug/scripts/motion-fit/README.md#measure-an-element-of-a-page)
+for triggers, properties and what each verdict means.
+
+### Fit motion
+
+The Node wrapper also offers `node bin/ui-clone fit-motion track.json`.
+It reads [observed positions or a video report](compare-website-animations.md),
+returns diagnostic JSON and runs without Python. Add `--holdout between.json`
+to check measured positions reserved between fit timestamps. Exit 0 means
+a playback suggestion exists and any requested holdout is within budget.
+One reserved row per interval is enough for that, however wide the interval
+is. Beside `--holdout`, `--max-gap-ms N` turns a match into `partial`, exit
+3, where no row was recorded for longer than `N`. The [steps for a running
+animation](../skills/visual-debug/scripts/motion-fit/guide/checking.md#check-a-recording-of-a-running-animation)
+say how to split the rows.
+For two controlled wheel recordings or a reference and an independent
+projection, run `node bin/ui-clone fit-motion --scroll-layers trial.json`.
+The [trial format](../skills/visual-debug/scripts/motion-fit/guide/input.md#compare-a-controlled-wheel-trial)
+requires the pre-input box, every planned role and an exact time grid.
+Use `joint` for combined geometry and document scroll results. Supply
+`{ plan, captures }` for two to eight original visits to check repeatability
+before tuning a forecast. Keep missing visits as `null`.
+Report unmeasured roles separately from geometry failures. This command
+does not measure image similarity or establish clone acceptance.
+
+Use `fit-motion --explain track.json` to include a diagnostic breakdown.
+The statuses `no-fit`, `contradicted`, `unverified` and `supported-observations`
+distinguish missing models, conflicts, gaps and evidence at observed times.
+An exit code of zero can still carry `unverified`, or `contradicted` when
+`validation.status` is `unstable`. The flag preserves the original model,
+exit code and holdout checks. It applies to a single fit.
+Add `--max-gap-ms N` before any check read and without `--holdout` to get
+`checkPlan.schedule`, the times to read for that width. Set `N` to half of
+the shortest bump or swing that matters. The [step-by-step check](../skills/visual-debug/scripts/motion-fit/guide/checking.md#check-a-paused-animation-down-to-a-chosen-movement)
+shows the input rows, the steps and which field gives the verdict, and
+[how the reads are planned](../skills/visual-debug/scripts/motion-fit/guide/checking.md#how-the-check-reads-are-planned)
+explains every status. Read `holdout.status` and the exit code, where
+`over-budget` means that the selected model is wrong between the training
+times. With a declared gap or `--explain`, `readCoverage` beside it is `unmeasured`
+until the reads meet that gap, and `readCoverage.widestUnobservedMs` is the longest movement
+that can be missed. It never changes the verdict or the exit code.
+
+For discrete selection changes, record the last old
+state and the first new state on two reference visits and the implementation.
+Keep missing intervals inconclusive. If installed, the `visual-debug` skill
+includes `compare-state-events.mjs` and a guide to state switches.
+On a repeatable, seekable scalar track, use `fit-motion --plan-reads`
+with `--source-keyframes times.json` to list missing measurements. Include
+`--holdout` when reserving existing check times. Keep the original recording
+and verdict. See [planning follow-up measurements](../skills/visual-debug/scripts/motion-fit/guide/clocks.md#plan-fresh-position-readings).
+Use `--keyframes frames.json` to supply an increasing array of measured
+training times in milliseconds, for example `[0,425,1000]`.
+When the original runtime supplies timing independently of position,
+use `--source-keyframes times.json` instead. These times may fall between
+observations. Report `sourceTiming.validation` alongside `validation`.
+Inspect [missing positions and step ambiguity](../skills/visual-debug/scripts/motion-fit/guide/clocks.md#when-the-time-is-known-but-the-position-is-missing)
+before reusing a suggestion.
+For a single forward animation with an isolated progress probe, pass
+`--source-clock clock.json` alone. See [recording a separate clock](../skills/visual-debug/scripts/motion-fit/guide/clocks.md#inspect-the-clock-at-an-exact-jump).
+Count errors even at uncertain jumps.
+With `--holdout`, pass `--schedule times.json` to enforce the original
+`fit` and `holdout` timestamp arrays, including every sample in each gap.
+Exit 3 indicates partial holdout coverage or a missed position, 2 indicates
+insufficient fit evidence and 1 indicates invalid input. Inspect the separate
+`validation` result before reusing a suggestion.
 
 Compare up to three independently measured proposals with a [frozen repair plan](motion.md#run-a-bounded-repair-cycle). The command preserves failed attempts and leaves source files untouched.
 
@@ -61,6 +155,19 @@ python -m ui_clone.fast recon <url> <component> <session> \
   [--ref-root tmp/ref] [--widths 1440,768,390] [--timeout-ms 30000] \
   [--intent clone|capture|decode]
 ```
+
+For a first-visit check alone, pass `--entry-only` with a fresh component
+directory and session. Specify one width (default 1440). This writes
+`entry-visit.json` and `entry-survey.json` without a sweep or build handoff.
+Ordinary recon also surveys before variant reloads, checking near open,
+intro settle and 9 and 15 seconds of navigation time when still ahead.
+It samples each resized layout again before scrolling. Late changes, embedded
+content and custom controls can escape sampling. `no-signal` never certifies
+readiness. A limited or failed scan requires manual inspection. A page too
+large to scan whole does not make recon partial, but a failed survey does. Read the
+[interaction procedure](../skills/ui-reverse-engineering/references/interaction-lifecycle.md#before-target-input)
+for target-specific checks and the `prepare_target` helper. An entry review in
+the clone handoff precedes building. It cannot turn partial recon into success.
 
 Recon resets its owned browser session, records bounded pre-settle overlay
 markup and lifecycle in `load-lifecycle.json`, waits out intro overlays, and writes
@@ -112,8 +219,8 @@ heading, missing prefix or clipped label can fail even if the pixel score is
 high. Inspect `checks/<width>/runtime-text-sequence.json` under the QA attempt.
 For a focused diagnostic, run
 `python -m ui_clone.fast.qa_text --width 390 REF_URL IMPL_URL OUT_DIR`.
-For an entry screen, use the full QA command with the original
-`--entry-selector` so the fresh visits can verify and replay that step.
+For an entry screen, use full QA with the original `--entry-selector` and
+`--entry-target` so fresh visits can verify and replay the step.
 The diagnostic writes its own evidence. Rerun QA after a repair. A fresh
 visit cannot reproduce session-only state or guarantee exhaustive coverage
 of every transient label.
@@ -374,6 +481,37 @@ fingerprints do not prove that a running server loaded those sources. Existing
 samples remain evidence of their recorded build and settings after later edits;
 rerun final QA and applicable motion checks to establish current completion.
 
+### Why a slice failed
+
+```bash
+python -m ui_clone.fast held <ref-url> <impl-url> --from <fast-qa.json> --out <new-dir>
+python -m ui_clone.fast held <ref-url> <impl-url> --offsets 0,4500 --moving --out <new-dir>
+python -m ui_clone.fast held <ref-url> <impl-url> --intro 200,1200 --hover 'text=Shop' --out <new-dir>
+```
+
+QA photographs two live pages. A film, a moving strip or a slow frame can put them at
+different moments, so a right clone can score low. This command visits each page twice
+with the page clock held, equal frames and each film in view at the same time.
+
+| Cause | Meaning | Next step |
+|---|---|---|
+| `conditions` | The pages match within the QA limits under equal conditions | Do not change the clone for this score. When the row adds that pixels still differ, look inside the box: a word moved by 300 px can stay within the limits |
+| `clone` | Each page repeats itself, but the two differ | Repair what `box` shows |
+| `not-held` | A page differs from itself, or a film, font, image or offset was not equal | The cause is open. Read the listed problem |
+
+`--intro` compares the pages at times after they load, and `--hover` 100, 300 and 1000 ms after the
+pointer enters a control. `--moving` adds a comparison 200 ms after every scroll on the way to the
+offsets: without it, a reveal with a wrong delay or speed has ended before the picture is taken. None of them records video, so a busy computer does not matter. Moments
+between these times are not compared.
+
+A preview server without byte ranges, such as `python -m http.server`, cannot move a film.
+A page that draws random numbers differs from itself. Do not mask such an area: the mask also
+hides wrong text under it. Run again with `--same-random`, which gives each line of code on both
+pages the same numbers, and compare the look of the random drawing itself by eye. `--click` presses one selector on both
+pages first, such as a consent button. The exit code is 0 for `conditions`, 3 for `clone`,
+2 for `not-held`, and 1 when the pages could not be read. The command explains a slice. It
+changes no QA score, verdict or completion.
+
 ## Final QA
 
 ```bash
@@ -384,12 +522,26 @@ python -m ui_clone.fast qa <ref-url> <impl-url> <component> <session> \
   [--slice-threshold 0.03] [--ssim-threshold 0.90]
 ```
 
-For a cover that requires a click, add `--entry-selector '.enter button'`
-to QA or candidate QA. Use a reviewed local button. QA compares both covers
-before native activation, checks that the URL stays fixed and waits for the
-button to disappear. A layout may omit it on both sides. At least one width
-must activate it. Missing or asymmetric evidence blocks acceptance. Cover
-images establish a settled state only. Check the exit with a click recording.
+For a blocking cover add `--entry-selector '.enter button' --entry-target '#story'`
+to QA or candidate QA. Choose a reviewed button and a unique content landmark
+on both pages. The survey records `blockingWidths` for a large central entry
+overlay (including a positioned layer in a locked app shell), a consent
+panel with a reachable choice covering the center, or a central modal.
+A banner away from the center can require review without blocking body measurements.
+On flagged layouts QA requires both selectors. The landmark must start
+inaccessible and receive two consecutive center hits after the native click,
+with the same URL and document on each side. An unobstructed layout may
+omit the button on both sides. At least one width must activate it.
+
+Read `fidelity.settled.widths[width].entry` separately from the body SSIM.
+A cover SSIM of 1 says nothing about the body. Check `cover.uniformRGB` for
+all three captures. A solid original or repeat cannot verify a visible button.
+A solid clone against a visible, stable original fails the cover check.
+The raw score remains available in both cases. Missing entry evidence leaves
+body SSIM unmeasured and blocks acceptance. Unmeasurable rows retain their
+raw diagnostics and count toward missing coverage. Measurable mismatches
+stay in the mean and worst score. An entry mismatch still fails even when
+the body is reachable. Record the exit separately to verify its motion.
 
 Repeat the reviewed selector when checking scroll positions on new visits.
 Keep the original QA URLs and choose a width with a recorded entry check.
@@ -612,6 +764,16 @@ node bin/ui-clone motion https://reference.test/ --against https://candidate.tes
   --selector '#card' --driver input-audit --end-px 720 --duration-ms 1200 \
   --out tmp/ref/demo/motion-audits/card
 ```
+
+When repeat visits diverge during a CSS transition, keep the original
+audit and run the same command with `--control-css` in a separate output
+directory. The fixed-clock arm drives supported document animations.
+The native wheel arm keeps its own clock. Inspect
+`clock.controlledAnimations` for the cumulative counts on reference A,
+reference B and the candidate. Zero is valid when a page uses JavaScript
+only. A missing or inconsistent control record leaves the clock comparison
+unmeasurable. A match under clock control cannot replace native playback.
+Keep the original plan and raw evidence for both experiments.
 
 QA and completion display `motionReview` separately. The denominator is the
 declared list. An absent or invalid plan leaves coverage unknown. The reviewer

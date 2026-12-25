@@ -111,6 +111,25 @@ def test_late_screenshots_keep_raw_pixels_and_separate_pending_fonts() -> None:
     assert "All three screenshots fit" not in html
 
 
+def test_late_start_and_long_screenshot_are_distinct() -> None:
+    report = _report()
+    point = report["points"][0]
+    point["fixedTiming"] = dict(status="outside-window", windowMs=[445, 550], outside=["impl", "ref"])
+    for side, reason, duration in (("impl", "late-start", 14), ("ref", "late-finish", 312)):
+        point["visits"][side]["captureTiming"] = dict(
+            status="outside-window", reasons=[reason], durationMs=duration,
+        )
+    point["visits"]["ref"]["captureTiming"]["hostMs"] = dict(
+        beforeRead=7.25, screenshot=245.75, afterRead=62,
+    )
+    html = render(report)
+    assert "Host durations including transport" in html
+    assert "Original · before read 7.25 ms · screenshot 245.75 ms · after read 62.00 ms" in html
+    assert "Clone capture started after the deadline (interval 14.00 ms)" in html
+    assert "Original capture ended after the deadline (interval 312.00 ms)" in html
+    assert "Timing unresolved" in html
+
+
 def test_document_clock_keeps_missed_slots_distinct_from_scroll_waits() -> None:
     report = _report()
     point = report["points"][0]
@@ -128,6 +147,21 @@ def test_document_clock_keeps_missed_slots_distinct_from_scroll_waits() -> None:
     assert "Combined screenshot span unknown" in html
     assert "Missed &lt;slot&gt;" in html
     assert "scroll-relative window" in html and "Document timing unresolved" in html
+
+
+def test_disjoint_screenshots_do_not_imply_phase_agreement() -> None:
+    report = _report()
+    point = report["points"][0]
+    point["fixedTiming"] = dict(status="disjoint", windowMs=[445, 550], gapMs=40, commonMs=None)
+    point["fixedClock"] = dict(
+        status="within-window",
+        documentPhase=dict(status="overlap", commonMs=[1450, 1460]),
+        entryPhase=dict(status="disjoint", gapMs=180),
+    )
+    html = render(report)
+    assert "Timing unresolved" in html and "Minimum gap 40.00 ms" in html
+    assert "Entry click clock: disjoint by 180.00 ms" in html
+    assert "Document clock: shared interval 1,450.00–1,460.00 ms" in html
 
 
 def test_missing_capture_never_has_an_image_or_an_invented_zero() -> None:

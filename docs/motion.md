@@ -22,6 +22,7 @@ establish whole-clone completion. See the [final QA requirements](../skills/ui-r
 | One CSS property or element differs | [Element measurements](motion-element.md) |
 | Hero, loader, reveal or return differs | [First entry and return](motion-entry.md) |
 | A transition changes during continuous input | [Input sequence](motion-input.md) |
+| It is unclear whether one exact path exists | The visual-debug guide `references/choose-measurement.md` |
 | Repeated visits produce different behavior | [Repeat experiment](motion-repeat.md) |
 | Clocks or recording windows disagree | [Timing evidence](motion-timing.md) |
 | Cards differ after a scroll or reversal | [Scroll diagnostics](motion-scroll.md) |

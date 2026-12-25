@@ -1,170 +1,117 @@
 <h1 align="center">UI Clone Skills</h1>
 
 <p align="center">
-  <strong>Rebuild a live website in React + Tailwind and compare how it moves.</strong>
+  <strong>Give your coding agent a URL. Get the page back in React + Tailwind, with its animations.</strong>
 </p>
 
 <p align="center">
-  <a href="#skills"><img alt="Agent Skills" src="https://img.shields.io/badge/Agent_Skills-3-1FC07C?style=flat-square&amp;labelColor=black"></a>
-  <a href="https://claude.com/product/claude-code"><img alt="Claude Code" src="https://img.shields.io/badge/Claude_Code-compatible-D97757?style=flat-square&amp;labelColor=black&amp;logo=anthropic&amp;logoColor=white"></a>
-  <a href="https://github.com/openai/codex"><img alt="Codex" src="https://img.shields.io/badge/Codex-compatible-412991?style=flat-square&amp;labelColor=black&amp;logo=openai&amp;logoColor=white"></a>
-  <a href="#what-it-recovers"><img alt="Input" src="https://img.shields.io/badge/input-live_URL-2EAD33?style=flat-square&amp;labelColor=black"></a>
-  <a href="https://github.com/voidmatcha/ui-clone-skills/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/voidmatcha/ui-clone-skills/ci.yml?branch=main&amp;label=CI&amp;style=flat-square"></a>
-  <a href="./LICENSE.txt"><img alt="License" src="https://img.shields.io/github/license/voidmatcha/ui-clone-skills?style=flat-square"></a>
+  <a href="https://claude.com/product/claude-code"><img alt="Claude Code" src="https://img.shields.io/badge/Claude_Code-compatible-17191c?style=flat-square&amp;labelColor=17191c&amp;logo=anthropic&amp;logoColor=white"></a>
+  <a href="https://github.com/openai/codex"><img alt="Codex" src="https://img.shields.io/badge/Codex-compatible-17191c?style=flat-square&amp;labelColor=17191c&amp;logo=openai&amp;logoColor=white"></a>
+  <a href="https://www.npmjs.com/package/ui-clone-cli"><img alt="npm" src="https://img.shields.io/npm/v/ui-clone-cli?style=flat-square&amp;labelColor=17191c&amp;color=17191c"></a>
+  <a href="https://github.com/voidmatcha/ui-clone-skills/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/voidmatcha/ui-clone-skills/ci.yml?branch=main&amp;label=CI&amp;style=flat-square&amp;labelColor=17191c"></a>
+  <a href="./LICENSE.txt"><img alt="License" src="https://img.shields.io/github/license/voidmatcha/ui-clone-skills?style=flat-square&amp;labelColor=17191c&amp;color=17191c"></a>
 </p>
 
 <p align="center">
   <strong>🇺🇸 English</strong> | <a href="README.ko.md">🇰🇷 한국어</a> | <a href="README.ja.md">🇯🇵 日本語</a> | <a href="README.zh-cn.md">🇨🇳 简体中文</a>
 </p>
 
-**UI Clone Skills** (`ui-clone-skills`) gives Claude Code and Codex three Agent Skills for website cloning and visual regression testing. Start with a live URL. Capture the rendered page, rebuild it in React + Tailwind, or compare an existing implementation with the original.
+![A kite shop page and its rebuild playing side by side: the original is scanned, the rebuild appears, then four panels assemble into a kite as both pages scroll](.github/assets/kitefield.webp)
 
-[Install](#install) · [Try the CLI](#try-it) · [Compare scroll animations](docs/motion.md) · [Measured results](#measured-results) · [FAQ](README_detail/faq.md)
-
-<a id="skills"></a>
-
-| What do you want to do? | Start with | What you get |
-| --- | --- | --- |
-| Clone or analyze a live website | [`ui-reverse-engineering`](skills/ui-reverse-engineering/SKILL.md) | A React clone with QA results or the requested CSS, assets and animation timing |
-| Record a hero animation, hover or scroll reveal | [`ui-capture`](skills/ui-capture/SKILL.md) | Reference screenshots, video and interaction evidence for the requested states |
-| Find out why a clone looks or moves differently | [`visual-debug`](skills/visual-debug/SKILL.md) | Differences in pixels, layout, computed styles and motion, with steps to verify a fix |
-
-<a id="why-it-is-different"></a>
-
-## Why can two animations look different with the same duration?
-
-In a [local test](docs/motion-pilot.md), two labels each move vertically by **80 px in 500 ms**. Halfway through, the reference has moved **25.23 px** and the candidate **40 px**. The **14.77 px** gap comes from different easing curves. Comparing only the first and last frames misses it.
-
-[![Vertical displacement at 250 ms is 25.23 px for the reference and 40 px for the candidate. Both reach 80 px at 500 ms.](docs/motion-example.svg)](docs/motion-demo.html)
-
-[Download the interactive report](docs/motion-demo.html) and open it locally to inspect the 21 samples. [Reproduce the experiment](docs/motion-checks.md#reproduce-the-local-checks) with the bundled fixtures. This example measures one CSS transition.
-
-<a id="measured-results"></a>
-
-## What has been verified?
-
-The [14 December 2026 local pilot](docs/motion-pilot.md) records the inputs, browser versions, failures and reproduction steps for these controls.
-
-| Measurement | Healthy controls | Seeded changes detected |
-| --- | --- | --- |
-| One CSS scroll action | 3/3 matched | 4/4, easing, duration, distance and stopped motion |
-| Native interactions | 3/3 passed | 3/3, hover exit, scroll threshold and frozen playback |
-
-These synthetic controls test the measurement helpers. Whole-site clone accuracy and gains over earlier releases require separate, paired studies. Inspect the [recorded counts and input hashes](docs/motion-pilot.json) before reusing a result.
+**UI Clone Skills** (`ui-clone-skills`) lets Claude Code and Codex clone a website from its URL: layout, fonts, images, and the scroll, hover and intro animations. Then it measures the rebuild against the original and tells you what still differs.
 
 <a id="install"></a>
 
-## Install for Claude Code or Codex
+## Quick start
 
-Run the installer for the host CLIs on your `PATH`, then start a fresh session. No MCP server or WebMCP integration is required.
+**1. Install.** You need Node 22+ on macOS, Linux or WSL2.
 
 ```bash
-tmp=$(mktemp) && curl -LsSf -o "$tmp" https://raw.githubusercontent.com/voidmatcha/ui-clone-skills/main/install.sh && bash "$tmp" && rm -f "$tmp"
+npx skills add voidmatcha/ui-clone-skills
 ```
 
-For a local checkout, run `./install.sh` from the repository root. Use `--claude-only` or `--codex-only` to target one host.
-
-The [skills.sh installation](README_detail/install.md#skillmd-only-copy-no-hooks) copies the selected skills. Named-state capture and diagnosis of supplied measurements can use an available browser or the saved evidence. Full-site rebuilding, recon and CLI motion measurements also need the complete runtime from a checkout or plugin installation. See [runtime setup and checks](README_detail/install.md#motion-runtime-in-installed-plugins).
-
-**Example prompt** · Replace the URL with a page you have permission to reproduce.
+**2. Open a new Claude Code or Codex session and ask.**
 
 ```text
-Use ui-reverse-engineering to rebuild https://example.com in React + Tailwind.
-Write the implementation to ./out/. Compare the first paint, hero animation,
-scroll reveals and hover states at 1440 px. Report unmeasured interactions.
+Use ui-reverse-engineering to clone https://example.com
 ```
+
+[Installation options and troubleshooting](README_detail/install.md)
+
+The first rebuild fetches the measuring tool with `npx` and tells you if you need anything else, such as `uv` or `ffmpeg`. To set up everything at once, use the [full installer](README_detail/install.md).
+
+### What you get back
+
+A project you can run and edit, plus a report of what was measured. These lines are from the report for our demo page above; `...` marks lines left out. It also lists anything it did not check.
+
+```text
+- Width 1440, settled screenshots — RGB exact 6/6; measured 6, missing 0; SSIM mean 1.0, worst 1.0 (6 measured, 0 missing).
+  - Compared RGB pixels — 0 changed out of 7776000, match fraction 1.0.
+...
+- Width 1440, reveal-trigger — pass; samples 5 pass, 0 fail, 0 unknown, 0 stale, 0 skipped; 5/5 measured.
+```
+
+<a id="what-it-recovers"></a>
+
+## Why not just paste a screenshot?
+
+A screenshot has no hover, scroll or timing. This starts from the running page.
+
+- **It rebuilds the movement too.** The agent inspects CSS, GSAP, Framer Motion, Webflow and Lenis animations on the live site.
+- **You get code you can edit.** A React + Tailwind project in your folder, without the original site's scripts.
+- **It does not just say "done".** You see what matched, what differs and what could not be measured.
+- **It compares the same moment.** Intros, scroll and videos can be held at one time on both pages, so you can tell a wrong rebuild from a badly timed screenshot.
+- **It measures instead of watching.** Pixels and motion are compared on your computer, so routine checks do not send screenshots or video frames to the model.
+- **It works in the agent you already use.** There is no separate web app to open.
+
+## It catches what screenshot tests miss
+
+![Two bars start and finish together. Halfway, they are 15 px apart.](docs/motion-gap.svg)
+
+Same start, same end, so a screenshot test passes. **Ask for a motion check, and UI Clone Skills finds the gap in between.** [Compare website animations](docs/compare-website-animations.md)
+
+<a id="skills"></a>
+
+## Three skills
+
+| Ask for | Skill | You get |
+| --- | --- | --- |
+| "Rebuild this site" or "get me its CSS and timing" | [`ui-reverse-engineering`](skills/ui-reverse-engineering/SKILL.md) | A React project with a QA report, or just the values you asked for |
+| "Record this hover and the scroll" | [`ui-capture`](skills/ui-capture/SKILL.md) | Screenshots and video of each state |
+| "Why does my version look off?" | [`visual-debug`](skills/visual-debug/SKILL.md) | What differs in pixels, layout, styles and motion |
 
 <a id="try-it"></a>
 
-## Try the CLI from a checkout
+## Take just one animation
 
-With Node 20+, npm, uv and Chrome installed, run `npm ci --ignore-scripts` in the repository. Use the checkout while npm publishing is paused. The [full toolchain](#requirements) is needed for page capture and QA.
+You do not have to clone a whole site. This reads one element and prints the easing to paste into your CSS. It works from any folder:
 
-| Task | Command | First file to open |
-| --- | --- | --- |
-| Inspect a live website | `node bin/ui-clone inspect "$REFERENCE"` | `result.json` links to the page inventory |
-| Compare an element in motion | `node bin/ui-clone motion "$REFERENCE" --selector '.site-header' --against "$CANDIDATE"` | `motion.html` shows the curves, `motion.json` holds the observations |
-| Compare two rendered pages | `node bin/ui-clone compare "$REFERENCE" "$CANDIDATE"` | `result.json` links to the visual checks |
-| Prepare a page for the coding agent | `node bin/ui-clone clone "$REFERENCE"` | `result.json` describes the page handoff |
+```console
+$ npx ui-clone-cli check-motion --url https://example.com \
+    --click '#open' --selector '.card' --property x --watch-ms 1200 --out tmp/card
 
-Set `REFERENCE` and `CANDIDATE` to the two page URLs and choose a selector present on both. For a reproducible first run without your own website, use the local [motion benchmark](scripts/verify/motion-benchmark.py).
-
-```bash
-uv run python scripts/verify/motion-benchmark.py --out tmp/motion-controls
+"durationMs": 600,
+"css": "cubic-bezier(0.20000002, 0.79999792, 0.19999833, 1.00000021)"
 ```
 
-Open `tmp/motion-controls/benchmark.html`. Use a new output directory for each run. The benchmark includes intentional easing, duration and distance changes, plus a stationary target.
+This output is from a test page written with `cubic-bezier(.2, .8, .2, 1)`. [More options](skills/visual-debug/scripts/motion-fit/README.md)
 
-**Does the CLI generate the entire website?** The `clone` command prepares evidence for the coding agent. Use the [agent workflow](#install) to write the implementation. A URL-only `compare` run provides a diagnostic report. [Read the CLI contract](docs/agent-cli.md) for source-bound verification.
+The curve fitting is also a small library you can use in your own tests: [Matchakit](https://github.com/voidmatcha/matchakit).
 
-<a id="what-it-recovers"></a>
-<a id="how-the-pipeline-works"></a>
+## Questions
 
-## What can the agent recover from a live URL?
+**Does it work with GSAP, Framer Motion, Webflow or Lenis?** Yes. It reads their timing and easing from the running page and its scripts, and lists any value it could not read. [More](README_detail/faq.md#does-it-work-with-webflow--framer--gsap-built-sites)
 
-- **Layout and assets.** Inspect the rendered DOM, CSS, typography, breakpoints, sticky elements, images, fonts and media references.
-- **Animation.** Look for CSS keyframes, Web Animations, GSAP and ScrollTrigger timelines, Framer Motion springs, Webflow IX2 triggers and Lenis scrolling. Record which parameters are measured and which remain unknown.
-- **Interactive surfaces.** Trace menus, preloaders and scroll-linked sections. Video, Lottie, Rive, canvas and WebGL can require separate playback or rendering checks.
+**Can I use the result in Next.js?** Yes. Ask for Next.js, or move the React components into your project. [More](README_detail/faq.md#does-it-support-nextjs-and-tailwind-v4)
 
-The agent uses `python -m ui_clone.fast recon` to choose a DOM or GPU approach for each section. It can reuse measured CSS and sanitized markup with rebuilt behavior. Document that choice separately from a component rebuild. A static mirror or the original JavaScript runtime cannot establish an independent implementation.
-
-<a id="verification-that-can-fail"></a>
-
-## Does SSIM 1 mean the clone is identical?
-
-**No.** A structural similarity score (SSIM) describes one image comparison under its recorded settings. Check absolute error (AE) for changed pixels, then inspect timing and response to input separately.
-
-| Question | Evidence to compare |
-| --- | --- |
-| Did the hero appear at the right time? | First paint, font readiness, loader exit and intermediate frames on repeated visits |
-| Does smooth scrolling feel the same? | Wheel delivery, the element that actually scrolls, position over time and response after reversing |
-| Does a menu behave the same way? | Open the menu on both pages, confirm the pointer reaches the control, then compare hover entry and exit |
-
-Run `python -m ui_clone.fast qa` against the implementation source and inspect `fast-qa.json`. Desktop scope checks 1440 px by default. Use `--scope responsive` for additional widths. Run the applicable motion and interaction checks and use `python -m ui_clone.fast completion` for the final verdict. Missing evidence can leave the result `INCOMPLETE` even when every settled screenshot passes.
-
-[Diagnose an animation mismatch](docs/compare-website-animations.md) · [Guard against regressions](docs/motion-repair.md#guard-a-repair-against-regressions) · [Final QA](skills/ui-reverse-engineering/references/final-qa.md)
+**Do I need another API key?** No. It runs in your Claude Code or Codex, and the measuring runs on your computer. [More](README_detail/faq.md#does-it-need-openai-api-or-anything-besides-claude--codex)
 
 <a id="when-to-use-it"></a>
 <a id="how-it-compares-with-open-source-alternatives"></a>
 
-## Which website cloning tool should I use?
+## Good to know
 
-Choose by the input you have and the output you need.
+- **The report shows what is left.** Still screens usually come out close. Looping video, marquees, canvas and some hover or click effects can still differ. [What the final check covers](skills/ui-reverse-engineering/references/final-qa.md)
+- **Only copy what you may copy.** You are responsible for rights to code, images and fonts. [Responsible use](README_detail/responsible-use.md)
 
-| Starting point | Project to explore |
-| --- | --- |
-| Live URL and an implementation to rebuild or verify | [UI Clone Skills](#install) |
-| Screenshot, mockup or screen recording | [Screenshot to Code](https://github.com/abi/screenshot-to-code) |
-| A Next.js cloning template | [AI Website Cloner Template](https://github.com/JCodesMore/ai-website-cloner-template) |
-| Reusable design tokens | [designlang](https://github.com/Manavarya09/design-extract) |
-| A chat interface for generating a React app | [Open Lovable](https://github.com/firecrawl/open-lovable) |
-| An offline copy of website files | [GoClone](https://github.com/goclone-dev/goclone) |
-
-<a id="requirements"></a>
-
-## Requirements
-
-The supported development environments are macOS 14+ and Ubuntu 22.04+ (including WSL2). Native Windows is unsupported.
-
-| Tool | Purpose |
-| --- | --- |
-| Node 20+, npm and Chrome | CLI and browser-based element recording |
-| `uv` and Python 3.11+ | Recon, QA and metrics |
-| `agent-browser` | Page capture and interactions |
-| ImageMagick and `dssim` | Pixel and structural comparisons |
-| `ffmpeg` | Video capture and frame extraction |
-
-<a id="scope"></a>
-
-## Documentation
-
-- [Evaluate the three skills with Tessl](docs/skill-evaluations.md) · [Local tasks and scoring criteria](evals/)
-- [Installation and troubleshooting](README_detail/install.md) · [FAQ and framework support](README_detail/faq.md)
-- [CLI commands and output files](docs/agent-cli.md) · [Motion measurements](docs/motion.md) · [Local results and limits](docs/motion-pilot.md)
-- [Security model](README_detail/security.md) · [Responsible use](README_detail/responsible-use.md) · [Changelog](CHANGELOG.md)
-
-Only use pages and assets you are authorized to reproduce. Access restrictions, unavailable fonts, randomized scenes and protected media can limit what you can verify. Review the code, evidence and rights before deployment.
-
-## License
-
-[Apache-2.0](LICENSE.txt)
+[FAQ](README_detail/faq.md) · [CLI](docs/agent-cli.md) · [Motion guide](docs/motion.md) · [Security](README_detail/security.md) · [Changelog](CHANGELOG.md) · [Apache-2.0](LICENSE.txt)

@@ -229,7 +229,16 @@ def execute_action(
                     except subprocess.TimeoutExpired:
                         continue
         except (subprocess.TimeoutExpired, ValueError) as error:
-            os.killpg(process.pid, signal.SIGKILL)
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                # The group exited after the budget check.
+                pass
+            except PermissionError:
+                # macOS can report EPERM for an exiting group. Preserve the
+                # original failure only if the child has actually exited.
+                if process.poll() is None:
+                    raise
             process.wait(timeout=5)
             if isinstance(error, subprocess.TimeoutExpired):
                 raise ValueError("scroll-input action exceeded deadline") from None

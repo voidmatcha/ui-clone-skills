@@ -11,6 +11,10 @@ Keep three results separate when checking whether a rebuilt scroll sequence matc
    missing interval or a stationary window cannot establish subject motion.
    For virtual galleries inspect the active item, canvas and transition.
 2. Compare scroll-linked poses at the same measured position and direction.
+   If boxes agree but most pixels differ, check the root theme class,
+   computed background and `prefers-color-scheme` on all three visits.
+   Captured markup can retain a theme from a different session. Keep the
+   original comparison and label any matched-theme rerun separately.
    For springs or inertia, also replay the preceding input history. Endpoint
    equality cannot establish the transient response.
    For WebGL, [follow one draw group through the wheel input](field-guide.md#rendering).
@@ -39,6 +43,15 @@ Use original-resolution RGB pixels and unrounded SSIM. Exact matches require
 zero changed pixels. Keep occluding controls in the crop. Check that a one-pixel
 offset of a textured target fails the comparison. Never choose the better
 reference, discard unstable rows or substitute these diagnostics for motion QA.
+
+For a missed fixed window, read each visit's `captureTiming` alongside
+`fixedTiming`. A late start points to scheduling. An on-time start with
+a late finish means the screenshot crossed the deadline. Retain the raw
+image, both timestamps and the original tolerance when testing a faster
+recorder. Use the three `captureTiming.hostMs` durations to separate
+browser reads from the screenshot request. Each includes transport and
+can extend outside the page interval. Never subtract host time to rescue
+a late capture. A timely capture still needs a repeatable reference.
 
 ## Separate browser delivery from wheel response
 

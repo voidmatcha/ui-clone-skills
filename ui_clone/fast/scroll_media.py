@@ -132,8 +132,8 @@ def compare(shots: dict[str, Record], plan: Record, y: int) -> list[Record]:
             row["reason"] = "Missing, unready, seeking, or unstable fixed video bracket."
             continue
         items = {side: shot["before"]["selectorStates"][index] for side, shot in valid.items()}
-        if len({(item["tag"], item["textHash"]) for item in items.values()}) != 1:
-            row["reason"] = "Tag or text differs across visits."
+        if reason := presence.identity_issue(items):
+            row["reason"] = reason
             continue
         observations = row["observations"]
         observations["playback"] = _observation(

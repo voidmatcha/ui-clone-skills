@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -72,7 +74,7 @@ def test_invalid_explicit_root_reports_failure_without_falling_back(
 ) -> None:
     result, _, log = _run(tmp_path, guide, 0, valid=False)
     assert result.returncode in (1, 2)
-    assert "ui_clone-package" in result.stderr or "root is unavailable" in result.stderr
+    assert "ui_clone-package" in result.stderr or "engine is unavailable" in result.stderr
     assert not log.exists()
 
 
@@ -81,3 +83,42 @@ def test_capture_bootstrap_preserves_driver_failure(tmp_path: Path) -> None:
     assert result.returncode == 7
     assert log.exists()
     assert "selected=" not in result.stdout
+
+
+@pytest.mark.parametrize("guide", GUIDES)
+@pytest.mark.parametrize("published", [True, False])
+def test_skills_only_copy_fetches_the_engine_with_npx(
+    tmp_path: Path, guide: str, published: bool
+) -> None:
+    engine, tools = tmp_path / "npx cache", tmp_path / "bin"
+    marker = engine / "ui_clone/fast/recon.py"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    tools.mkdir()
+    for name in ("agent-browser", "ffmpeg", "dssim", "magick", "node", "uv", "npx"):
+        body = "exit 0\n"
+        if name == "npx":
+            body = f'printf "%s\\n" "$*" >> "{tmp_path}/npx-args"\n'
+            body += f'printf "%s\\n" "{engine}"\n' if published else "exit 1\n"
+        (tools / name).write_text("#!/bin/sh\n" + body)
+        (tools / name).chmod(0o755)
+    script = (ROOT / guide).read_text().split("```bash\n", 1)[1].split("```", 1)[0]
+    result = subprocess.run(
+        ["/bin/bash", "-c", script + '\nprintf "selected=%s\\n" "$UI_CLONE_ROOT"\n'],
+        cwd=tmp_path, env={"HOME": str(tmp_path / "home"), "PATH": f"{tools}:/usr/bin:/bin"},
+        capture_output=True, text=True, timeout=10,
+    )
+    version = json.loads((ROOT / "package.json").read_text())["version"]
+    assert (tmp_path / "npx-args").read_text() == f"--yes ui-clone-cli@{version} root\n"
+    assert (result.returncode == 0) is published, result.stderr
+    assert (f"selected={engine}" in result.stdout) is published
+
+
+def test_npx_pins_match_this_release() -> None:
+    version = json.loads((ROOT / "package.json").read_text())["version"]
+    files = [ROOT / "bin/ui-clone", *ROOT.glob("README*.md"), *ROOT.glob("README_detail/*.md"),
+             *ROOT.glob("docs/*.md"), *ROOT.glob("skills/**/*.md")]
+    pins = {(str(p.relative_to(ROOT)), v) for p in files
+            for v in re.findall(r"ui-clone-cli@(\d[\w.-]*)", p.read_text())}
+    assert {"skills/ui-capture/SKILL.md", GUIDES[0]} <= {name for name, _ in pins}
+    assert {v for _, v in pins} == {version}, pins

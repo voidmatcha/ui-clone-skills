@@ -8,8 +8,7 @@ Deterministic, offline: no browser, no LLM. Reads the JSON/text artifacts a
 clone run has already written under ``<ref-dir>`` (``extracted.json``,
 ``transition-spec.json``, ``animation-runtime-dump.json``,
 ``recon.json``, ``tokens-1440.json``, ``motion.json``,
-``motion-summary.json``, ``preload-probe.json``, and ``fast-qa.json``. Legacy
-extraction artifacts are consumed when present but are not required.
+``motion-summary.json``, and ``fast-qa.json``)
 and renders ``TEARDOWN.md`` (default path; override with ``--out``): a
 narrative explanation of every detected motion effect with its runtime
 parameters, so `decode` produces a reviewable deliverable instead of only
@@ -228,7 +227,6 @@ def build_motion_inventory(
     transition_spec: Any,
     runtime_dump: Any,
     bundle_extraction: Any,
-    preload_probe: Any = None,
     runtime_source: str = "animation-runtime-dump.json",
 ) -> list[MotionRow]:
     rows: list[MotionRow] = []
@@ -307,59 +305,6 @@ def build_motion_inventory(
                     )
                 )
 
-    # preload-probe.json rows: measured (not inferred) pre-navigation
-    # runtime evidence — IntersectionObserver options/targets registered
-    # before any page-mount side effect, and root-level scroll/resize/
-    # pointer listeners. No static/bundle counterpart is matched here, so
-    # every row is OBSERVED per classify_effect(has_spec=False, ...).
-    if isinstance(preload_probe, dict) and preload_probe.get("captureStatus") == "ok":
-        observers = preload_probe.get("intersectionObservers")
-        if isinstance(observers, list):
-            for idx, entry in enumerate(observers):
-                if not isinstance(entry, dict):
-                    continue
-                targets = entry.get("targets") or []
-                first = entry.get("firstIntersections") or []
-                rows.append(
-                    MotionRow(
-                        effect="IntersectionObserver (pre-navigation probe)",
-                        trigger=f"rootMargin={entry.get('rootMargin', '0px')} threshold={entry.get('threshold', 0)}",
-                        target=", ".join(str(t) for t in targets[:3]) or "unknown",
-                        params=f"{len(targets)} observed target(s); {len(first)} first-intersection(s) recorded",
-                        tag=classify_effect(has_spec=False, has_runtime=True),
-                        source=f"preload-probe.json#intersectionObservers[{idx}]",
-                    )
-                )
-        listeners = preload_probe.get("listeners")
-        if isinstance(listeners, list) and listeners:
-            by_type: dict[str, int] = {}
-            for row in listeners:
-                if isinstance(row, dict):
-                    by_type[str(row.get("type", "unknown"))] = by_type.get(str(row.get("type", "unknown")), 0) + 1
-            for listener_type in sorted(by_type):
-                rows.append(
-                    MotionRow(
-                        effect=f"{listener_type} listener registration(s) (pre-navigation probe)",
-                        trigger="addEventListener",
-                        target="(see preload-probe.json)",
-                        params=f"{by_type[listener_type]} registration(s)",
-                        tag=classify_effect(has_spec=False, has_runtime=True),
-                        source="preload-probe.json#listeners",
-                    )
-                )
-        raf_buckets = preload_probe.get("rafCallsPerSecond")
-        if isinstance(raf_buckets, list) and raf_buckets:
-            total_calls = sum(b.get("count", 0) for b in raf_buckets if isinstance(b, dict))
-            rows.append(
-                MotionRow(
-                    effect="requestAnimationFrame activity (pre-navigation probe)",
-                    trigger="rAF loop",
-                    target="(see preload-probe.json)",
-                    params=f"{total_calls} call(s) across {len(raf_buckets)} sampled second(s)",
-                    tag=classify_effect(has_spec=False, has_runtime=True),
-                    source="preload-probe.json#rafCallsPerSecond",
-                )
-            )
     return rows
 
 
@@ -725,7 +670,6 @@ def generate_report(ref_dir: Path) -> str:
     clonability = load_json(ref_dir, "clonability-report.json")
     generation_plan = load_json(ref_dir, "generation-plan.json")
     pipeline_state = load_json(ref_dir, "pipeline-state.json")
-    preload_probe = load_json(ref_dir, "preload-probe.json")
 
     if isinstance(recon, dict):
         artifacts = {
@@ -747,7 +691,6 @@ def generate_report(ref_dir: Path) -> str:
             "clonability-report.json": clonability,
             "generation-plan.json": generation_plan,
             "pipeline-state.json": pipeline_state,
-            "preload-probe.json": preload_probe,
         }
 
     use_current_motion = isinstance(recon, dict) and motion is not None
@@ -757,7 +700,6 @@ def generate_report(ref_dir: Path) -> str:
         transition_spec,
         active_runtime,
         bundle_extraction,
-        preload_probe,
         runtime_source=runtime_source,
     )
 

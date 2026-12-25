@@ -17,6 +17,8 @@ import re
 from pathlib import Path
 from typing import Any, TypeGuard
 
+from ui_clone.fast import entry_survey
+
 TIER_PASS = "PASS"
 TIER_LIMITS = "PASS_WITH_CHECKER_LIMITS"
 TIER_INCOMPLETE = "INCOMPLETE"
@@ -191,6 +193,8 @@ def passing_check_agrees(row: dict[str, Any]) -> bool:
     if row.get("pass") is not True:
         return False
     if row.get("name") == "entry-button":
+        if ("target" in row or "access" in row) and not entry_survey.access_proven(row):
+            return False
         before = row.get("before")
         clicked = row.get("activated")
         if (row.get("status") != "pass" or type(clicked) is not bool or not isinstance(before, dict)
@@ -202,13 +206,33 @@ def passing_check_agrees(row: dict[str, Any]) -> bool:
         if not clicked:
             return "cover" not in row
         cover = row.get("cover")
+        uniform = cover.get("uniformRGB") if isinstance(cover, dict) else None
         return (isinstance(cover, dict) and isinstance(cover.get("selfCalibration"), dict)
+                and isinstance(uniform, dict) and set(uniform) == {"ref", "impl", "repeat"}
+                and all(value is False for value in uniform.values())
                 and passing_slice_agrees(cover, require_metrics=True))
     if row.get("name") != "keyframes-diff":
         return True
     count = row.get("bindingDiffCount", 0)
     return (row.get("status", "match") in ("pass", "match") and type(count) is int and count == 0
             and all(row.get(k, []) == [] for k in ("missing", "different", "bindingDiffs", "unresolved", "unresolvedImpl", "possibleOverrides")))
+
+
+def entry_problem(report: dict[str, Any], recon: dict[str, Any] | None = None) -> str | None:
+    """An identical cover never establishes access to the requested body."""
+    widths, scope = report.get("widths"), report.get("scope")
+    if not isinstance(widths, dict):
+        return None
+    for key, width in widths.items():
+        if not isinstance(width, dict):
+            continue
+        blocked = entry_survey.required(recon, width.get("width")) or width.get("entryRequired") is True
+        declared = scope if isinstance(scope, dict) else {}
+        if blocked and isinstance(scope, dict) and not (declared.get("entryTarget") and declared.get("entrySelector")):
+            return f"width {key}: blocking entry requires --entry-selector and --entry-target"
+        if entry_survey.entry_state(width, declared, blocking=blocked) == "unresolved":
+            return f"width {key}: post-entry access was not established on both pages"
+    return None
 
 
 def _contradictory_pass(report: dict[str, Any]) -> str | None:
@@ -323,7 +347,7 @@ def completion_tier(report: dict[str, Any]) -> dict[str, Any]:
     """
     limits: list[dict[str, Any]] = []
     incomplete: list[str] = []
-    contradiction = _contradictory_pass(report)
+    contradiction = entry_problem(report) or _contradictory_pass(report)
     if contradiction:
         incomplete.append(contradiction)
     if report.get("pass") is True and not incomplete and not _stored_pass_disagrees(report):

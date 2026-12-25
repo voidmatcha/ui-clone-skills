@@ -18,7 +18,7 @@ class Session:
         return subprocess.CompletedProcess(args, 0, "", "")
 
     def _eval_text(self, session: str, script: str) -> str:
-        if script.startswith("(async"):
+        if script.startswith("(async") and "const cs =" not in script:
             return json.dumps(
                 {"status": "ready", "index": 0, "selector": ".control", "scrollY": 820}
             )

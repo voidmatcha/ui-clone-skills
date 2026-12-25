@@ -7,6 +7,7 @@ import http.server
 import json
 import os
 import threading
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -44,6 +45,99 @@ def _args(out: Path, url: str) -> list[str]:
     ]
 
 
+_TIMING_ISSUES = (
+    "fixed capture outside the time window: ",
+    "Requested document timing unresolved.",
+    "Fixed screenshots have no shared scroll-relative time.",
+)
+
+
+def _host_stall(out: Path) -> str | None:
+    """Return the measured lateness when it is the only reason a run is incomplete."""
+    doc = json.loads((out / "report.json").read_bytes())
+    issues = [issue for point in doc["points"] for issue in point["issues"]]
+    if not issues or not all(issue.startswith(_TIMING_ISSUES) for issue in issues):
+        return None
+    late = []
+    for point in doc["points"]:
+        clock = point["fixedClock"]
+        scheduled = clock["scheduledMs"]
+        # Every screenshot was on time after its own scroll, so only the moment
+        # when the computer delivered a scroll keeps the visits apart.
+        if (
+            scheduled is not None
+            and clock["documentPhase"]["status"] == "disjoint"
+            and point["fixedTiming"]["status"] == "within-window"
+        ):
+            late.append(f"scrolls {clock['actionSpreadMs']:.1f} ms apart")
+        for side, visit in point["visits"].items():
+            reasons = visit.get("captureTiming", {}).get("reasons", [])
+            if any(not reason.startswith("late-") for reason in reasons):
+                return None
+            late += [f"{side} {reason}" for reason in reasons]
+            action = clock["visits"][side].get("dclActionMs")
+            if scheduled is not None and action is not None and action > scheduled + 50:
+                late.append(f"{side} late scroll")
+    return ", ".join(late) or None
+
+
+def _observe(args: list[str]) -> int:
+    """Visit again when the computer stalled. The time window itself never widens.
+
+    The tool must call a late screenshot incomplete, so a busy computer cannot
+    pass these tests in one attempt. Any other gap fails at once, and a capture
+    that is always late still fails.
+    """
+    out = Path(args[args.index("--out") + 1])
+    for attempt in range(3):
+        code = settle.main(args)
+        stall = _host_stall(out) if code == 2 else None
+        if stall is None or attempt == 2:
+            return code
+        warnings.warn(f"Computer stalled during a timed capture: {stall}", stacklevel=2)
+        out.rename(out.with_name(f"{out.name}-stalled-{attempt}"))
+    raise AssertionError("unreachable")
+
+
+@pytest.mark.parametrize(
+    ("issues", "reasons", "calls", "expected"),
+    [
+        ([["fixed capture outside the time window: ref"], []], ["late-finish"], 2, 0),
+        ([["fixed capture outside the time window: ref"]] * 3, ["late-finish"], 3, 2),
+        ([["fixed capture outside the time window: ref"]], ["early-start"], 1, 2),
+        ([["incomplete observation"]], ["late-finish"], 1, 2),
+        ([["fixed capture outside the time window: ref"]], [], 1, 2),
+    ],
+)
+@pytest.mark.filterwarnings("ignore:Computer stalled")
+def test_only_a_measured_stall_earns_another_visit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    issues: list[list[str]],
+    reasons: list[str],
+    calls: int,
+    expected: int,
+) -> None:
+    out = tmp_path / "run"
+    seen: list[list[str]] = []
+
+    def main(_: list[str]) -> int:
+        found = issues[len(seen)]
+        seen.append(found)
+        out.mkdir()
+        point = {
+            "issues": found,
+            "visits": {"ref": {"captureTiming": {"reasons": reasons}}},
+            "fixedClock": {"scheduledMs": None, "visits": {"ref": {}}},
+        }
+        (out / "report.json").write_text(json.dumps({"points": [point]}))
+        return 2 if found else 0
+
+    monkeypatch.setattr(settle, "main", main)
+    assert _observe(["--out", str(out)]) == expected
+    assert len(seen) == calls
+
+
 @pytest.fixture
 def page_url(tmp_path: Path) -> Iterator[str]:
     site = tmp_path / "site"
@@ -66,6 +160,16 @@ body {height:1800px;margin:0}
 <script>
 (() => {
   const mode = location.search.slice(1);
+  if (mode.startsWith("entry-")) {
+    const button = document.querySelector("button");
+    if (mode === "entry-return") {
+      button.addEventListener("click", () => setTimeout(() => document.body.prepend(button), 300));
+    } else {
+      button.remove();
+      addEventListener("load", () => setTimeout(() => document.body.prepend(button),
+        mode === "entry-late" ? 2500 : 300));
+    }
+  }
   if (mode.startsWith("nested")) {
     document.querySelector("button").remove();
     document.documentElement.style.cssText = "height:220px;overflow:hidden";
@@ -188,7 +292,27 @@ body {height:1800px;margin:0}
   },{once:true});
 })();
 </script>""")
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(site))
+    (site / "pending.html").write_text("""<!doctype html>
+<style>body{margin:0}#holder{width:320px;height:220px;overflow:auto}
+#card{position:absolute;top:650px;width:200px;height:60px;background:navy}</style>
+<img src="/held.png" style="position:fixed;left:280px;width:10px;height:10px">
+<script>
+document.addEventListener("DOMContentLoaded", () => setTimeout(() => {
+  document.body.insertAdjacentHTML("beforeend",
+    '<div id="holder"><div style="height:1800px;position:relative"><div id="card"></div></div></div>');
+}, 100));
+</script>""")
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/held.png":
+                threading.Event().wait(1.8)
+                self.send_response(204)
+                self.end_headers()
+                return
+            super().do_GET()
+
+    handler = functools.partial(Handler, directory=str(site))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -206,7 +330,7 @@ def test_inline_boundaries_survive_capture_without_storing_label_text(
     out = tmp_path / "runs"
     args = _args(out, page_url + "split")
     args[1] = page_url + "joined"
-    assert settle.main(args + ["--selector", "#card span"]) == 0
+    assert _observe(args + ["--selector", "#card span"]) == 0
     report = json.loads((out / "report.json").read_bytes())
     point = report["points"][0]
     rows = {row["selector"]: row for row in point["endpoint"]["elements"]}
@@ -218,6 +342,67 @@ def test_inline_boundaries_survive_capture_without_storing_label_text(
     assert "different node lengths" in (out / "report.html").read_text()
     for path in out.rglob("*.json"):
         assert "Widget" not in path.read_text()
+
+
+@_BROWSER
+def test_document_schedule_can_observe_a_late_root_before_page_load(
+    tmp_path: Path, page_url: str
+) -> None:
+    out = tmp_path / "pending"
+    args = _args(out, page_url.removesuffix("?") + "pending.html")
+    args[args.index("--ready-ms") + 1] = "600"
+    args[args.index("--wait-ms") + 1] = "200"
+    assert _observe(args + ["--scroll-root", "#holder", "--cadence-ms", "auto"]) == 0
+    doc = json.loads((out / "report.json").read_bytes())
+    assert doc["documentTiming"] == {"withinWindow": 1, "total": 1, "unresolved": []}
+    assert doc["points"][0]["fixedClock"]["scheduledMs"] == 600
+    for side in ("ref", "impl", "repeat"):
+        shot = json.loads((out / side / "0/fixed.json").read_bytes())
+        assert shot["before"]["assets"]["pendingImages"] == 1
+        assert shot["before"]["scrollY"] == 600
+        assert shot["before"]["dclStartMs"] == shot["before"]["dclActionMs"]
+    assert not doc["acceptanceEligible"]
+
+
+@_BROWSER
+@pytest.mark.parametrize("mode", ["natural", "entry-hydrated"])
+def test_document_schedule_includes_the_reviewed_entry_in_the_first_slot(
+    tmp_path: Path, page_url: str, mode: str
+) -> None:
+    out = tmp_path / "entry"
+    args = _args(out, page_url + mode)
+    args[args.index("--ready-ms") + 1] = "1200"
+    args[args.index("--wait-ms") + 1] = "200"
+    assert _observe(args + ["--entry-selector", "button", "--cadence-ms", "3500"]) == 0
+    doc = json.loads((out / "report.json").read_bytes())
+    assert doc["plan"]["entryState"] == "button"
+    assert doc["documentTiming"]["withinWindow"] == 1
+    assert doc["points"][0]["fixedClock"]["scheduledMs"] == 1200
+    clock = doc["points"][0]["fixedClock"]
+    assert set(clock["entryPhase"]["bracketsMs"]) == {"ref", "impl", "repeat"}
+    for side, bracket in clock["entryPhase"]["bracketsMs"].items():
+        fixed = json.loads((out / side / "0/fixed.json").read_bytes())
+        click = fixed["before"]["dclEntryMs"]
+        assert 0 <= click == fixed["after"]["dclEntryMs"] < fixed["before"]["dclStartMs"]
+        assert bracket == pytest.approx([ms - click for ms in clock["visits"][side]["bracketMs"]])
+    assert not doc["acceptanceEligible"]
+
+
+@_BROWSER
+@pytest.mark.parametrize("mode", ["entry-late", "entry-return"])
+def test_document_schedule_rejects_a_late_or_returning_entry(
+    tmp_path: Path, page_url: str, mode: str
+) -> None:
+    out = tmp_path / "entry"
+    args = _args(out, page_url + mode)
+    args[args.index("--ready-ms") + 1] = "1200"
+    assert settle.main(args + ["--entry-selector", "button", "--cadence-ms", "auto"]) == 2
+    doc = json.loads((out / "report.json").read_bytes())
+    assert doc["documentTiming"]["unresolved"] == [0]
+    for side in ("ref", "impl", "repeat"):
+        error = json.loads((out / f"{side}-error.json").read_bytes())
+        assert "entry" in error["reason"]
+        assert not (out / side / "0/observation.json").exists()
 
 
 @_BROWSER
@@ -251,7 +436,7 @@ def test_scroll_back_exposes_a_pinned_card_despite_matching_first_and_last_stops
     args = _args(out, page_url + "natural")
     args[1] = page_url + "pinned"
     args[args.index("--positions") + 1] = "600,640"
-    assert settle.main(args + ["--entry-selector", "button", "--return"]) == 0
+    assert _observe(args + ["--entry-selector", "button", "--return"]) == 0
     report = json.loads((out / "report.json").read_bytes())
     rows = report["points"]
     assert report["plan"]["positions"] == [600, 640, 600]
@@ -275,7 +460,7 @@ def test_real_return_distinguishes_reset_from_replaced_target(
     args = _args(out, page_url + "retain")
     args[1] = page_url + mode
     args[args.index("--positions") + 1] = "600,640,600"
-    assert settle.main(args + ["--entry-selector", "button", "--inspect", "#art"]) == 0
+    assert _observe(args + ["--entry-selector", "button", "--inspect", "#art"]) == 0
     history = json.loads((out / "report.json").read_bytes())["history"]
     assert history["returnPairs"] == [[0, 2]]
     returns = [e for e in history["events"] if e["kind"] == "return-state"]
@@ -298,7 +483,7 @@ def test_real_return_distinguishes_reset_from_replaced_target(
 def test_delay_and_motion_are_observed_before_endpoint(tmp_path: Path, page_url: str) -> None:
     out = tmp_path / "case"
     assert (
-        settle.main(
+        _observe(
             _args(out, page_url + "show") + ["--entry-selector", "button", "--inspect", "#art"]
         )
         == 0
@@ -312,6 +497,13 @@ def test_delay_and_motion_are_observed_before_endpoint(tmp_path: Path, page_url:
     for side in ("ref", "impl", "repeat"):
         visit = row["visits"][side]
         assert not visit["fixedStable"] and visit["endpointStable"]
+        timing = visit["captureTiming"]
+        assert timing["status"] == "within-window" and timing["acceptanceEligible"] is False
+        assert timing["durationMs"] == visit["fixedMs"][1] - visit["fixedMs"][0]
+        assert not timing.get("reportedTimingMismatch")
+        assert set(timing["hostMs"]) == {"beforeRead", "screenshot", "afterRead"}
+        assert all(ms >= 0 for ms in timing["hostMs"].values())
+        assert timing["hostMs"]["screenshot"] > 0
         assert visit["endpointMs"][0] > visit["fixedMs"][1]
         animation = visit["animations"][0]
         assert visit["targets"][0]["animationIds"] == [animation["id"]]
@@ -372,7 +564,7 @@ def test_identical_final_pixels_do_not_hide_an_absent_or_changed_reveal(
     args = _args(out, page_url + "show")
     args[1] = page_url + mode
     args[args.index("--wait-ms") + 1] = "780"
-    assert settle.main(args + ["--entry-selector", "button"]) == 0
+    assert _observe(args + ["--entry-selector", "button"]) == 0
     point = json.loads((out / "report.json").read_bytes())["points"][0]
     assert point["fixed"]["pairs"]["ref:impl"]["exact"]
     assert point["endpoint"]["pairs"]["ref:impl"]["exact"]
@@ -403,7 +595,7 @@ def test_equal_declarations_can_start_in_distinct_sampling_windows(
     args = _args(out, page_url + "show")
     args[1] = page_url + "late"
     args[args.index("--wait-ms") + 1] = "1150"
-    assert settle.main(args + ["--entry-selector", "button"]) == 0
+    assert _observe(args + ["--entry-selector", "button"]) == 0
     point = json.loads((out / "report.json").read_bytes())["points"][0]
     assert point["fixed"]["pairs"]["ref:impl"]["exact"]
     assert point["endpoint"]["pairs"]["ref:impl"]["exact"]
@@ -421,7 +613,7 @@ def test_deferred_dom_insert_is_visible_before_an_identical_endpoint(
     args = _args(out, page_url + "natural")
     args[1] = page_url + "insert"
     args[args.index("--wait-ms") + 1] = "450"
-    assert settle.main(args + ["--entry-selector", "button", "--inspect", "#art"]) == 0
+    assert _observe(args + ["--entry-selector", "button", "--inspect", "#art"]) == 0
     point = json.loads((out / "report.json").read_bytes())["points"][0]
     assert point["status"] == "observed" and not point["acceptanceEligible"]
     assert point["fixed"]["pairs"]["ref:impl"]["exact"]
@@ -441,7 +633,7 @@ def test_late_script_insert_after_identical_early_callbacks(tmp_path: Path, page
     args[1] = page_url + "longWait"
     # Retain identical endpoints after both monotonic insertion deadlines.
     args[args.index("--wait-ms") + 1] = "1750"
-    assert settle.main(args + ["--entry-selector", "button", "--inspect", "#art"]) == 0
+    assert _observe(args + ["--entry-selector", "button", "--inspect", "#art"]) == 0
     point = json.loads((out / "report.json").read_bytes())["points"][0]
     assert point["fixed"]["pairs"]["ref:impl"]["exact"]
     assert point["endpoint"]["pairs"]["ref:impl"]["exact"]
@@ -458,7 +650,7 @@ def test_equal_pixels_can_hide_a_temporary_loss_of_opacity(tmp_path: Path, page_
     args = _args(out, page_url + "natural")
     args[1] = page_url + "blink"
     args[args.index("--wait-ms") + 1] = "700"
-    assert settle.main(args + ["--entry-selector", "button", "--inspect", "#art"]) == 0
+    assert _observe(args + ["--entry-selector", "button", "--inspect", "#art"]) == 0
     point = json.loads((out / "report.json").read_bytes())["points"][0]
     assert all(point[p]["pairs"]["ref:impl"]["exact"] for p in ("fixed", "endpoint"))
     assert all(row["status"] == "same" for row in point["selectorStates"])
@@ -568,7 +760,7 @@ def test_explicit_nested_scroll_root_reaches_approach_and_return_positions(
     out = tmp_path / "nested"
     args = _args(out, page_url + "nested")
     args[args.index("--positions") + 1] = "600,640"
-    assert settle.main(args + ["--scroll-root", "#holder", "--from-y", "500", "--return"]) == 0
+    assert _observe(args + ["--scroll-root", "#holder", "--from-y", "500", "--return"]) == 0
     report = json.loads((out / "report.json").read_bytes())
     assert report["plan"]["positions"] == [600, 640, 600]
     assert report["plan"]["fromY"] == 500

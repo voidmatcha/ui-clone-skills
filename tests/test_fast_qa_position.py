@@ -32,6 +32,7 @@ def test_normal_slices_require_measured_position_equivalence(
 ) -> None:
     monkeypatch.delenv(qa.autoplay.ENV, raising=False)
     monkeypatch.setattr(qa, "_open_at_width", lambda *a: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda *a: 390)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a: True)
     monkeypatch.setattr(qa, "_doc_height", lambda *a: 2500.0)

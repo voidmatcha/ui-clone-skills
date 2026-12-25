@@ -91,6 +91,42 @@ def _visit(sample: Any, wait: int | float, scheduled: int | float | None) -> dic
     return visit
 
 
+def command_bracket(sample: dict[str, Any], wait: int | float) -> tuple[float, float]:
+    """Recover time after input, retaining legacy records without a document clock."""
+    states = (sample["before"], sample["after"])
+    if all(s.get(k) is None for s in states for k in ("dclStartMs", "dclActionMs")):
+        return states[0]["ms"], states[1]["ms"]
+    bracket = _visit(sample, wait, None)["commandBracketMs"]
+    if bracket is None:
+        raise ValueError("invalid command clock")
+    return bracket[0], bracket[1]
+
+
+def overlap(brackets: list[tuple[float, float]]) -> dict[str, Any]:
+    """Intersect all visits. A shared instant is necessary, never proof of equal frames."""
+    if len(brackets) != len(_SIDES):
+        return dict(status="unavailable", commonMs=None, gapMs=None)
+    start = max(b[0] for b in brackets)
+    end = min(b[1] for b in brackets)
+    if start > end:
+        return dict(status="disjoint", commonMs=None, gapMs=start - end)
+    return dict(status="overlap", commonMs=[start, end], gapMs=0)
+
+
+def _entry_phase(samples: dict[str, Any], visits: dict[str, Any]) -> dict[str, Any]:
+    brackets = {}
+    for side, visit in visits.items():
+        if visit["bracketMs"] is None:
+            continue
+        shot = samples[side]
+        start, end = (shot[key].get("dclEntryMs") for key in ("before", "after"))
+        if (_finite(start) and _finite(end) and start == end
+                and 0 <= start <= visit["dclStartMs"]):
+            a, b = visit["bracketMs"]
+            brackets[side] = (a - start, b - start)
+    return {**overlap(list(brackets.values())), "bracketsMs": brackets}
+
+
 def compare(samples: dict[str, dict[str, Any]], plan: dict[str, Any], index: int) -> dict[str, Any]:
     """Compare unchanged raw brackets; never retime observations or grant acceptance.
 
@@ -112,8 +148,15 @@ def compare(samples: dict[str, dict[str, Any]], plan: dict[str, Any], index: int
             issues.append(f"DCL scroll action spread {spread} ms exceeds 50 ms")
         if span > 100:
             issues.append(f"Outer DCL screenshot bracket span {span} ms exceeds 100 ms")
+    phase = overlap([
+        (v["bracketMs"][0], v["bracketMs"][1]) for v in visits.values() if v["bracketMs"] is not None
+    ])
+    if scheduled is not None and phase["status"] == "disjoint":
+        issues.append("Scheduled screenshots have no shared document-relative time.")
     return {
         "status": "unresolved" if issues else "within-window",
+        "documentPhase": phase,
+        "entryPhase": _entry_phase(samples, visits) if plan.get("entryState") == "button" else None,
         "diagnosticOnly": True,
         "acceptanceEligible": False,
         "scheduledMs": scheduled,

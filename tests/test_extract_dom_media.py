@@ -758,7 +758,7 @@ global.getComputedStyle = (_el) => ({display:'block', position:'static',
     assert image['styles']['object-fit'] == 'contain'
     assert image['authoredMediaPriorities'] == {'object-fit': 'important'}
 
-    # Exercise the actual capture -> reconciled structure -> forensic generator
+    # Exercise the actual capture -> structure -> forensic generator
     # path, rather than only supplying the new metadata directly to a renderer.
     ref = tmp_path / 'ref'
     ref.mkdir()
@@ -769,13 +769,6 @@ global.getComputedStyle = (_el) => ({display:'block', position:'static',
     (ref / 'generation-plan.json').write_text(json.dumps({'forensicPreservation': {'strategy': 'ref-derived-jsx-with-local-css'}}))
     (ref / 'css').mkdir()
     (ref / 'css' / 'main.css').write_text('img{object-fit:cover}')
-    merge = subprocess.run(['python3', str(REPO / 'scripts/extract/_reconcile_spec_targets.py'),
-                            'merge', str(ref), str(ref / 'revealed.json')],
-                           capture_output=True, text=True, timeout=15)
-    assert merge.returncode == 0, merge.stderr
-    merged_image = _find(json.loads((ref / 'structure.merged.json').read_text()), 'img')
-    assert merged_image is not None
-    assert merged_image['authoredMediaStyles'] == image['authoredMediaStyles']
     impl = tmp_path / 'impl'
     generated = subprocess.run(['bash', str(REPO / 'skills/visual-debug/scripts/scaffold-to-jsx.sh'), str(ref), str(impl)],
                                capture_output=True, text=True, timeout=30)

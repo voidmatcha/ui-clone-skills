@@ -419,7 +419,7 @@ _resolve_base_for() {
 # genuine block still `exit 2`s immediately, same as before.
 _run_release_checks_for() {
   local _version_bump_base="$1" _release_push_src="$2" _branch_label="$3"
-  local _version_bump_base_sha _release_push_src_sha
+  local _version_bump_base_sha _release_push_src_sha _own_history
   _version_bump_base_sha=$(git rev-parse "$_version_bump_base" 2>/dev/null) || _version_bump_base_sha=""
   _release_push_src_sha=$(git rev-parse "$_release_push_src" 2>/dev/null) || _release_push_src_sha=""
 
@@ -427,6 +427,17 @@ _run_release_checks_for() {
     echo "⚠️  Cannot resolve the local ref actually being pushed ($_release_push_src) — skipping release-discipline checks for $_branch_label" >&2
     return 0
   fi
+
+  # The hook also sees pushes of other repositories (`cd <dir> && git push`).
+  # Release rules apply only where these files exist now or ever did, so
+  # deleting them from this repository does not switch the checks off.
+  if ! _own_history=$(git rev-list -1 "$_release_push_src_sha" ${_version_bump_base_sha:+"$_version_bump_base_sha"} -- \
+       ui_clone/__init__.py .claude-plugin/plugin.json .claude-plugin/marketplace.json .codex-plugin/plugin.json); then
+    echo "pre-push-guard: cannot read the pushed history, so the release checks cannot run." >&2
+    echo "decision: block" >&2
+    exit 2
+  fi
+  [ -n "$_own_history" ] || return 0
 
   # Read the 6 versioned files from the COMMIT actually being pushed
   # ($_release_push_src_sha), never the working tree — the working tree

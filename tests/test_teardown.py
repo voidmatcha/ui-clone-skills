@@ -137,45 +137,6 @@ def test_build_motion_inventory_bundle_only_row() -> None:
     assert "bundle-extraction.json" in rows[0].source
 
 
-def test_build_motion_inventory_preload_probe_rows_are_observed() -> None:
-    preload_probe = {
-        "captureStatus": "ok",
-        "intersectionObservers": [
-            {
-                "root": None,
-                "rootMargin": "0px 0px -20% 0px",
-                "threshold": 0.25,
-                "targets": [".reveal-1", ".reveal-2"],
-                "firstIntersections": [{"selector": ".reveal-1", "ts": 42}],
-            }
-        ],
-        "listeners": [
-            {"type": "scroll", "passive": True, "capture": False, "targetKind": "window"},
-            {"type": "scroll", "passive": True, "capture": False, "targetKind": "window"},
-            {"type": "resize", "passive": False, "capture": False, "targetKind": "window"},
-        ],
-        "rafCallsPerSecond": [{"second": 0, "count": 5, "origins": []}, {"second": 1, "count": 3, "origins": []}],
-    }
-    rows = teardown.build_motion_inventory(None, None, None, preload_probe)
-    assert all(row.tag == teardown.OBSERVED for row in rows)
-    sources = [row.source for row in rows]
-    assert "preload-probe.json#intersectionObservers[0]" in sources
-    io_row = next(r for r in rows if "intersectionObservers" in r.source)
-    assert "2 observed target(s)" in io_row.params
-    assert "1 first-intersection(s)" in io_row.params
-    listener_rows = {r.effect: r.params for r in rows if r.source == "preload-probe.json#listeners"}
-    assert listener_rows["scroll listener registration(s) (pre-navigation probe)"] == "2 registration(s)"
-    assert listener_rows["resize listener registration(s) (pre-navigation probe)"] == "1 registration(s)"
-    raf_row = next(r for r in rows if r.source == "preload-probe.json#rafCallsPerSecond")
-    assert "8 call(s) across 2 sampled second(s)" in raf_row.params
-
-
-def test_build_motion_inventory_preload_probe_ignored_when_capture_errored() -> None:
-    preload_probe = {"captureStatus": "error", "captureError": {"kind": "open-failed"}}
-    rows = teardown.build_motion_inventory(None, None, None, preload_probe)
-    assert rows == []
-
-
 # --- graceful handling of missing artifacts --------------------------------
 
 

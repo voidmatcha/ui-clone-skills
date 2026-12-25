@@ -1,0 +1,40 @@
+# Motion Recordings
+
+Run these only when the user asks. Otherwise deliver after the default pass and
+list recorded motion as not checked, never passed or `NOT_APPLICABLE`.
+
+Record `APPLICABLE`, evidenced `NOT_APPLICABLE` or `UNMEASURABLE` in `ROUTING.md`.
+When handling ambiguous absence/media/raw IO/WAAPI use [media-phase.md](media-phase.md).
+Unsupported cadence stays unmeasurable; resampling cannot certify native timing.
+When handling exact scroll use [timing checks](field-guide.md#repeated-inputs).
+Reconcile fresh results with obligations. Gated/virtual states need native unlock
+and reachable inputs; zero physical range invalidates settled-position filtering.
+Name sampled states; missing behavior/results remain incomplete.
+
+Select `skills/visual-debug/scripts/` wrappers. Splash/disappearing overlay and
+scroll/pins/reveals use `video-motion-compare.sh`; transitions use
+`transition-compare.sh`; hover/click use `hover-state-compare.sh`/
+`click-state-compare.sh`. Arguments are `<url> <impl-url> <session> <ref-dir>`,
+except transitions omit ref-dir. Custom/variable fonts use
+`font-parity-check.sh <session> <url> <impl-url> <ref-dir>`.
+
+Splash requires fresh appearance, active behavior, exit and page readiness.
+Partial lifecycle/overlays schedule it without WAAPI. Set `UI_CLONE_OBSERVED_SPLASH=1`
+for missed intros and `UI_CLONE_OBSERVED_SCROLL=1` for observed uncaptured scroll.
+Missing/malformed `motion.json` or unclassified IO/WAAPI remains incomplete.
+Scroll compares settled/pin intervals; splash uses timed video. Distribution cannot
+rescue temporal SSIM. Random physics requires repeated references; structure alone
+cannot establish random trajectory parity.
+
+When requested, declared controls in `transition-spec.json` run even with discovery disabled
+(`MAX_CLICK_TARGETS=0`/`MAX_HOVER_TARGETS=0`). When handling gated `setupScript`, reversals
+and page-wide effects use [stateful experiences](stateful-experience.md).
+Hover needs valid discovery and a closing verdict. Missing/truncated evidence
+is incomplete, failed fallback fails, caps disclose sampled targets. Only validated
+discovery plus no-hover sweep supports `NOT_APPLICABLE`.
+
+### Source-observed runtime states
+
+Replay [observed states](runtime-state-checks.md) on both sides and retain
+`ROUTING.md` obligations until fresh evidence resolves them. Scoped visual passes
+cannot establish whole-clone completion.

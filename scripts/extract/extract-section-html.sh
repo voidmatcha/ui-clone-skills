@@ -151,6 +151,7 @@ agent-browser --session "$SESSION" eval "(() => {
         m.muted = el.muted;
         m.loop = el.loop;
         m.playsInline = el.playsInline;
+        m.preload = el.getAttribute('preload') || '';
         m.poster = el.poster || '';
         m.width = el.offsetWidth;
         m.height = el.offsetHeight;

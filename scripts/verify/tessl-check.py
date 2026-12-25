@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tarfile
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 SUITES = {
@@ -24,8 +25,21 @@ SKILLS = set(SUITES)
 SCENARIOS = set.union(*SUITES.values())
 PROJECT = Path("skills/ui-reverse-engineering/references/project")
 LINK = re.compile(r"\]\(([^\s)#]+)(?:#[^\s)]*)?\)")
+# Project guides are staged under one skill. Keep their linked resources
+# local there too when a single-skill evaluation omits the other skills.
+PROJECT_LINKS = (
+    "skills/ui-capture/scripts/capture-ready/README.md",
+    "skills/ui-capture/scripts/capture-ready/examples/after-failure.mjs",
+    "skills/visual-debug/scripts/motion-fit/README.md",
+    "skills/visual-debug/scripts/motion-fit/guide/checking.md",
+    "skills/visual-debug/scripts/motion-fit/guide/clocks.md",
+    "skills/visual-debug/scripts/motion-fit/guide/input.md",
+    "skills/visual-debug/scripts/motion-fit/guide/reference.md",
+    "skills/visual-debug/scripts/page-clock.mjs",
+)
 SUPPORT = (
     "scripts/extract/canvas2d-rebuild.mjs",
+    "scripts/extract/clock-face.mjs",
     "scripts/extract/captured-layout.mjs",
     "scripts/extract/protect_paragraphs.py",
     "docs/agent-cli.md",
@@ -131,13 +145,22 @@ def stage(root: Path, output: Path, workspace: str, suite: str | None = None) ->
         for path in sources
         if path.parts[0] != "evals" or path.parts[1] in selected
     }
+    guide_links = dict(packed)
+    for path in map(Path, PROJECT_LINKS):
+        if path not in packed:
+            raise ValueError(f"Missing linked resource: {path}")
+        guide_links[path] = PROJECT / path
+        target = output / PROJECT / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / path, target)
     for source, relative in packed.items():
         # Tessl only packs plugin content roots. Keep one copy of the linked
         # project guides inside the plugin and rebase links in the staged copy.
         target = output / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         if source.suffix == ".md" and source.parts[0] != "evals":
-            target.write_text(_rebase_links((root / source).read_text(), source, packed))
+            links = packed if source.parts[0] == "skills" else guide_links
+            target.write_text(_rebase_links((root / source).read_text(), source, links))
         else:
             shutil.copyfile(root / source, target)
         shutil.copymode(root / source, target)
@@ -212,6 +235,18 @@ def audit(plugin: Path, archive: Path) -> dict[str, object]:
     }
 
 
+def write_report(output: Path, report: dict[str, Any]) -> None:
+    """Keep the audit available even when a standalone skill would lose a link."""
+    (output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
+    failures = [
+        f"{skill} -> {target}"
+        for skill, row in report["unavailableWithSkillOnly"].items()
+        for target in row["targets"]
+    ]
+    if failures:
+        raise SystemExit("Links unavailable in single-skill runs: " + ", ".join(failures))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="New output directory")
@@ -238,7 +273,7 @@ def main() -> None:
         remoteEvaluation=False,
         published=False,
     )
-    (output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
+    write_report(output, report)
     print(json.dumps(report))
 
 

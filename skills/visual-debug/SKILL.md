@@ -2,7 +2,7 @@
 name: visual-debug
 description: "Use when diagnosing a visual regression, layout or font mismatch, or mistimed animation. Compare a reference and implementation live or analyze saved measurements and screen recordings. For fixes and rebuilds use ui-reverse-engineering. For reference capture use ui-capture."
 metadata:
-  version: "0.9.1"
+  version: "0.9.2"
   filePattern: '["**/tmp/ref/**/fast-qa.json", "**/tmp/ref/**/slices/**", "**/tmp/ref/**/frames/**", "**/tmp/ref/**/diff/**", "**/side-by-side/**"]'
   bashPattern: '["compare.*metric", "ffmpeg.*ssim", "ae-compare", "batch-compare", "batch-scroll", "computed-diff", "auto-diagnose"]'
   priority: "90"
@@ -12,27 +12,35 @@ metadata:
 
 Keep missing observations unresolved. Diagnostics cannot replace final QA.
 
+Match entry, overlays, URL hash and pointer access before diagnosing timing.
+
 ## Choose the work
 
-- **Saved records only** — stay offline. Pair selector, viewport, direction and
-  timestamp. Check clock origins, units, ancestor transforms and device scale.
-  Count complete and missing pairs. Separate repeated visits and bound
-  changes between samples. Isolate the earliest changed constraint with
-  controls. Return a diagnosis and reproducible calculation.
-- **Live comparison** — serve fixtures or open both URLs at the
-  requested viewport. Measure the affected element through one entry and
-  return. Reuse one session for values, events and evidence. Report prior records separately.
-- **QA failure** — [route its row](#route-from-the-qa-report) using
-  `fidelity.criteria` and `gpuTrack`. Use `ui-clone compare REF IMPL`
-  when a site-wide comparison is requested.
+- **Saved records** — stay offline. Use Node 20+ for positions.
+  `node "$SCRIPTS_DIR/motion-fit/cli.mjs" --motion FILE`
+  Inspect uncertainty (`--explain`) and plan checks (`--max-gap-ms N`).
+  For one page element start with
+  `node "$SCRIPTS_DIR/check-motion.mjs" --help` ([guide](scripts/motion-fit/README.md)). Other options: `--plan-reads`, [bounded replay](references/field-guide.md#bounded-replay).
+  Preserve gaps and one `subjectKey` per track. Separate [state switches](references/field-guide.md#state-switches).
+  [Compare controlled wheel trials](references/field-guide.md#controlled-wheel-trials) from input.
+  Fits cannot verify intervening motion.
+  Pair selector, viewport, direction and timestamp. Check clocks, units,
+  ancestor transforms and device scale. Count missing and complete pairs.
+  [Sort the motion](references/choose-measurement.md). Check [random effects](references/variable-motion.md).
+- **Live comparison** — capture both targets' entry and return at the requested
+  viewport. Separate historical records. [Record both clocks](references/field-guide.md#input-driven-motion)
+  for input lag. [Check triggers and restarts](references/field-guide.md#inspect-an-isolated-document-scroller)
+  for delayed headers or cards.
+- **QA failure** — [route the row](#route-from-the-qa-report) by
+  `fidelity.criteria` and `gpuTrack`. Compare sites with `ui-clone compare REF IMPL`.
 
-Stop once evidence explains the difference and supports a rerun. Add recordings,
-seeking or visits only when requested or needed to resolve uncertainty. A bounded diagnosis needs no whole-site QA run.
+Stop once evidence explains the difference and supports a rerun. Add recording,
+seeking or visits only when requested or needed. Skip unrelated site-wide QA.
 
 | Symptom | Probe |
 | --- | --- |
-| Timing | [Measure](references/field-guide.md#timing) with `ui-clone motion REF --against IMPL --selector CSS`. [Repeat](references/field-guide.md#repeated-inputs) entry and return. Compare observed timing and displacement with declarations. |
-| Scrolling cards | [Compare fixed and settled frames](references/field-guide.md#repeated-inputs) with `--return`. For inner scrollers verify `--scroll-root`, `scrollTop` and `metricSelector`. Preserve `fixedTiming`, `fixedClock`, `timeGrid`, `selectorStates`, `uniformRGB`, `localDifference` and first fractional boxes. Retry late inputs with `--cadence-ms`. |
+| Timing | Click or load: `check-motion.mjs --copy`. Scroll: [`ui-clone motion REF --against IMPL --selector CSS`](references/field-guide.md#timing). [Repeat](references/field-guide.md#repeated-inputs) entry and return. Compare timing with declarations. |
+| Scrolling cards | [Compare fixed and settled frames](references/field-guide.md#repeated-inputs) with `--return`. For inner scrollers verify `--scroll-root`, `scrollTop` and `metricSelector`. Preserve `fixedTiming`, `fixedClock`, `timeGrid`, `selectorStates`, `uniformRGB`, `localDifference` and first fractional boxes. For page-driven motion use `--cadence-ms auto` and report unresolved `documentTiming` steps. |
 | Missing reveal | Check `revealCheck`, [hero entry](references/field-guide.md#hero-and-visibility), loader exit, content and fonts. For flips check signed tilt and ancestor perspective. |
 | Missing effects | Separate [GPU startup](references/field-guide.md#rendering) from [clock drift](references/field-guide.md#rendering). Inspect gaps and moving frames. |
 | [ScrollTrigger](references/field-guide.md#timelines-and-recordings) | Check nested timings both ways. Retain unknowns. |
@@ -49,8 +57,8 @@ Return selector, measured difference, class (implementation, reference/capture,
 checker or unknown), cause, fix and rerun command.
 The caller owns edits unless delegated.
 
-Match the requested [scope](references/field-guide.md#scope-and-handoff), keeping required
-widths and flags during repair. Desktop is the default. Label out-of-scope findings.
+Preserve requested [scope](references/field-guide.md#scope-and-handoff), widths
+and flags. Default to desktop. Label out-of-scope findings.
 
 ## Motion evidence
 
@@ -69,17 +77,15 @@ or unresolved variability. State sampling uncertainty and saved-evidence limits.
 - For delegated repairs, fix one cause, rerun its check, then run full QA.
 - Read compact verdicts and failing artifact rows. Preserve logs and truncation
   flags. Summaries cannot establish acceptance.
-- Every `agent-browser` command uses `--session <name>`, every eval is an
-  IIFE, large output goes to files, and you close each session you opened
-  (never `close --all`).
+- Always use `agent-browser --session <name>`, IIFE evals and files for
+  large output. Close your sessions individually. Never use `close --all`.
 
 ## Setup
 
-Set up only tools required by the chosen helper. Existing browser tools suffice
-for bounded live checks. Image metrics may need `magick` or `dssim`. Video may
-need `ffmpeg`. Never run a remote installer. CLI and engine commands need a
-full installation. For a standalone copy, set `VISUAL_DEBUG_SCRIPTS_DIR` to
-the `scripts` directory beside this SKILL.md. Resolve helpers once.
+Use existing browser tools for bounded checks. Images may need `magick`
+or `dssim`, video `ffmpeg`. Never run a remote installer. Live CLI commands
+use `npx --yes ui-clone-cli@0.9.2`. In standalone copies set `VISUAL_DEBUG_SCRIPTS_DIR`
+to the `scripts` directory beside this SKILL.md. Resolve helpers once.
 
 ```bash
 SCRIPTS_DIR="${VISUAL_DEBUG_SCRIPTS_DIR:-}"

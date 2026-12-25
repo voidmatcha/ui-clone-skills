@@ -136,6 +136,7 @@ def recording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
                 assetsReady=True,
                 fontStatus="loaded",
                 animations=0,
+                controlledAnimations=0,
                 transform="none",
             )
             frame["after"] = frame.copy()
@@ -149,6 +150,7 @@ def recording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             status="observed",
             issues=[],
             identity={"tag": "div"},
+            cssControl=dict(enabled=True, records=[], issues=[]),
             frames=frames,
         )
     save(

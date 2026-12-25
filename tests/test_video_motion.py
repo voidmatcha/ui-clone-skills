@@ -234,3 +234,69 @@ def test_video_comparison_rejects_mixed_box_visibility() -> None:
         video_motion.compare(
             [{"ms": 0, "px": 0}], json.dumps(source).encode(), "candidate", "x", []
         )
+
+
+def test_sparse_track_preserves_exact_samples_without_inventing_intermediate_positions() -> None:
+    source = _motion()
+    track = source["reference"]
+    track["trigger"]["denominatorMs"] = 2000
+    for sample in track["samples"]:
+        sample["elapsedMs"] *= 10
+    track["baseline"]["trackSha256"] = track_sha256(track)
+    rows = [{"ms": ms, "px": ms / 50} for ms in range(0, 2001, 20)]
+    issues: list[str] = []
+    result = video_motion.compare(rows, json.dumps(source).encode(), "reference", "x", issues)
+    assert issues == ["track-sampling-gap"]
+    assert result["paired"] == 21
+    assert result["maxAbsPx"] == 0
+    assert rows[1]["expectedPx"] is None and rows[1]["deltaPx"] is None
+    assert rows[5]["expectedPx"] == 2 and rows[5]["deltaPx"] == 0
+    assert rows[5]["expectedGapBefore"] is True
+    assert all(row["px"] == row["ms"] / 50 for row in rows)
+    assert result["trackMaxGapMs"] == 100
+
+
+def test_track_gap_limit_retains_interpolation_at_the_declared_boundary() -> None:
+    source = _motion()
+    track = source["reference"]
+    track["trigger"]["denominatorMs"] = 1600
+    for sample in track["samples"]:
+        sample["elapsedMs"] *= 8
+    track["baseline"]["trackSha256"] = track_sha256(track)
+    rows = [{"ms": ms, "px": ms / 40} for ms in range(0, 1601, 20)]
+    issues: list[str] = []
+    result = video_motion.compare(rows, json.dumps(source).encode(), "reference", "x", issues)
+    assert issues == []
+    assert result["paired"] == 81
+    assert result["maxAbsPx"] == 0
+    assert rows[1]["expectedPx"] == 0.5
+    assert result["trackMaxGapMs"] == 80
+
+
+@pytest.mark.parametrize("axis", ["y", "xy"])
+def test_dense_video_with_sparse_track_remains_unresolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, axis: str
+) -> None:
+    source = _motion()
+    track = source["reference"]
+    track["trigger"]["denominatorMs"] = 2000
+    for sample in track["samples"]:
+        sample["elapsedMs"] *= 10
+    track["baseline"]["trackSha256"] = track_sha256(track)
+    motion = tmp_path / "motion.json"
+    motion.write_text(json.dumps(source))
+    video = tmp_path / "video.mkv"
+    video.write_bytes(b"fixture decoded below")
+    monkeypatch.setattr(
+        video_motion, "decode", lambda *args: (_frames([10] * 101), list(range(0, 2001, 20)), 10)
+    )
+    result = video_motion.analyze(video, (0, 10, 8, 8), axis, 1, motion, "reference")
+    assert result["status"] == "unresolved"
+    assert result["issues"] == ["track-sampling-gap"]
+    assert result["maxGapMs"] == 20
+    reports = result["axes"].values() if axis == "xy" else [result]
+    for report in reports:
+        assert report["comparison"]["trackMaxGapMs"] == 100
+        assert report["comparison"]["paired"] == 21
+        assert report["issues"] == ["track-sampling-gap"]
+    assert result["acceptanceEligible"] is False

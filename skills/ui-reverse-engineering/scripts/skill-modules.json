@@ -1,0 +1,10 @@
+{
+  "motion-fit": {
+    "version": "0.0.1",
+    "sha256": "3dd8aa9053e802876df43149254eb56671d6072560e3240796a7deeb805b1981"
+  },
+  "capture-ready": {
+    "version": "0.0.1",
+    "sha256": "0edb67f530429fb10d74c88a1b92746e941d8ef702dae71895f81dfcda2e445d"
+  }
+}

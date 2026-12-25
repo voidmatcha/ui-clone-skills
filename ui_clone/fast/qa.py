@@ -42,9 +42,11 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from uuid import uuid4
 
 import numpy as np
@@ -55,6 +57,7 @@ from ui_clone.fast import (
     autoplay,
     capture_block,
     checker_limits,
+    entry_survey,
     fidelity,
     frame_uniformity,
     gpu_track,
@@ -1275,7 +1278,7 @@ def check_gpu_surface(
     ref_summary = canvas_motion.motion_summary_from_paths(ref_frames)
     impl_summary = canvas_motion.motion_summary_from_paths(impl_frames)
     result["motionSummaries"] = {
-        side: {key: summary.get(key) for key in ("frameCount", "meanFrameDelta", "animates")}
+        side: {key: summary.get(key) for key in ("frameCount", "meanFrameDelta", "animates", "changes")}
         for side, summary in (("ref", ref_summary), ("impl", impl_summary))
     }
     result["refAnimates"] = ref_summary.get("animates")
@@ -1622,6 +1625,54 @@ def _looping_video_candidates(observed: dict[str, Any]) -> dict[str, Any]:
     ]}
 
 
+def _scripted_reels(observed: dict[str, Any]) -> list[dict[str, Any]]:
+    """Find visible reels that a script, not the autoplay attribute, keeps playing."""
+    return [{"index": video.get("index", index), **video} for index, video in enumerate(observed["videos"])
+            if video.get("loop") and not video.get("autoplay") and video.get("paused") is False]
+
+
+def _scripted_reels_pair(refs: list[dict[str, Any]], impls: list[dict[str, Any]]) -> bool:
+    def seconds(video: dict[str, Any]) -> float:
+        value = video.get("duration")
+        return float(value) if isinstance(value, int | float) and math.isfinite(value) else 0.0
+
+    return bool(refs) and len(refs) == len(impls) and all(
+        seconds(a) > 0 and seconds(b) > 0 and abs(seconds(a) - seconds(b)) <= 1 / 30
+        for a, b in zip(refs, impls))
+
+
+# Sessions whose script-driven reels are held for the current slice.
+_FILM_HOLDS: set[str] = set()
+
+
+def _hold_scripted_reels(session: str, indexes: list[int]) -> None:
+    """Keep the page from restarting these reels until they are released."""
+    _FILM_HOLDS.add(session)
+    _eval_text(session, """(() => {
+      const proto = HTMLMediaElement.prototype;
+      if (!window.__uiCloneFilmHold) {
+        const play = proto.play; const held = new Set();
+        window.__uiCloneFilmHold = {play, held};
+        proto.play = function () { return held.has(this) ? Promise.resolve() : play.call(this); };
+      }
+      const videos = document.querySelectorAll('video');
+      for (const index of INDEXES) if (videos[index]) window.__uiCloneFilmHold.held.add(videos[index]);
+      return true;
+    })()""".replace("INDEXES", json.dumps(indexes)))
+
+
+def _release_scripted_reels(session: str) -> None:
+    if session not in _FILM_HOLDS:
+        return
+    _FILM_HOLDS.discard(session)
+    _eval_text(session, """(() => {
+      const hold = window.__uiCloneFilmHold; if (!hold) return false;
+      HTMLMediaElement.prototype.play = hold.play; delete window.__uiCloneFilmHold;
+      for (const video of hold.held) if (video.isConnected) video.play().catch(() => {});
+      return true;
+    })()""")
+
+
 def _seek_looping_video(session: str, index: int, phase: float) -> dict[str, Any]:
     """Pause, seek, and wait for the frame presented by the browser."""
     script = """(async () => {
@@ -1752,19 +1803,45 @@ def _seek_looping_video(session: str, index: int, phase: float) -> dict[str, Any
 def sync_looping_video_phase(
     ref_session: str, impl_session: str, ref_state: dict[str, Any], impl_state: dict[str, Any],
 ) -> dict[str, Any]:
-    """Synchronize visible looping reels or explain why pixels cannot be graded."""
+    """Synchronize visible looping reels or explain why pixels cannot be graded.
+
+    Reels that a script plays join only when both pages play the same number with
+    equal durations. Otherwise, or when one cannot be held, they run on and the
+    slice is compared as it is.
+    """
+    if ref_state.get("status") == impl_state.get("status") == "captured":
+        scripted = (_scripted_reels(ref_state), _scripted_reels(impl_state))
+        if _scripted_reels_pair(*scripted):
+            for session, reels in zip((ref_session, impl_session), scripted):
+                _hold_scripted_reels(session, [int(reel["index"]) for reel in reels])
+            receipt = _sync_reels(ref_session, impl_session, ref_state, impl_state, scripted)
+            if receipt["status"] == "synced":
+                return {**receipt, "scriptedReels": len(scripted[0])}
+            for session in (ref_session, impl_session):
+                _release_scripted_reels(session)
+            plain = _sync_reels(ref_session, impl_session, ref_state, impl_state, ([], []))
+            return {**plain, "scriptedReelsNotHeld": receipt["reason"]}
+    return _sync_reels(ref_session, impl_session, ref_state, impl_state, ([], []))
+
+
+def _sync_reels(
+    ref_session: str, impl_session: str, ref_state: dict[str, Any], impl_state: dict[str, Any],
+    scripted: tuple[list[dict[str, Any]], list[dict[str, Any]]],
+) -> dict[str, Any]:
     ref = _looping_video_candidates(ref_state)
     impl = _looping_video_candidates(impl_state)
     receipt: dict[str, Any] = {"refCandidates": ref, "implCandidates": impl}
     if ref["status"] != "captured" or impl["status"] != "captured":
         return {**receipt, "status": "unmeasurable", "reason": "looping-video detection unavailable"}
-    refs, impls = ref["videos"], impl["videos"]
-    if bool(refs) != bool(impls):
+    if bool(ref["videos"]) != bool(impl["videos"]):
         return {**receipt, "status": "unmeasurable", "reason": "looping-video missing on one side"}
+    if len(ref["videos"]) != len(impl["videos"]):
+        return {**receipt, "status": "unmeasurable", "reason": "looping-video count mismatch"}
+    for side, reels in zip((ref, impl), scripted):
+        side["videos"] = [*side["videos"], *reels]
+    refs, impls = ref["videos"], impl["videos"]
     if not refs:
         return {**receipt, "status": "no-paired-looping-video"}
-    if len(refs) != len(impls):
-        return {**receipt, "status": "unmeasurable", "reason": "looping-video count mismatch"}
     pairs = []
 
     def seek_failure_reason(default: str, pair: dict[str, Any]) -> str:
@@ -2069,6 +2146,43 @@ def _image_phase_receipt(
             "ref": ref, "refSelfcal": refcal, "impl": impl}
 
 
+def _align_pointer(*sessions: str) -> bool:
+    """Give both pages the same last pointer position before their pictures.
+
+    Hover checks can visit different targets on each page, and layers that follow
+    the pointer stay where its last move left them.
+    """
+    done = True
+    for session in sessions:
+        for point in (("1", "1"), ("-1", "-1")):
+            result = _run_agent_browser(["agent-browser", "--session", session, "mouse", "move", *point])
+            done = done and getattr(result, "returncode", None) == 0
+    return done
+
+
+_A = TypeVar("_A")
+_B = TypeVar("_B")
+
+
+def _both(ref_work: Callable[[], _A], impl_work: Callable[[], _B]) -> tuple[_A, _B]:
+    """Run one step on both pages at once. Declared autoplay waits for the reference first."""
+    if os.getenv(autoplay.ENV):
+        return ref_work(), impl_work()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        impl = pool.submit(impl_work)
+        return ref_work(), impl.result()
+
+
+def _photograph(
+    session: str, side: str, receipt: Path, paths: list[Path], media_before: dict[str, Any] | None = None,
+) -> tuple[list[tuple[bool, dict[str, Any], dict[str, Any]]], dict[str, Any], dict[str, Any]]:
+    """Take one side's screenshots in order, with its films' state before and after."""
+    before = media_before if media_before is not None else _visible_video_state(session)
+    with autoplay.bracket(session, side, receipt):
+        shots = [_image_observed_screenshot(session, path) for path in paths]
+    return shots, before, _visible_video_state(session)
+
+
 def wait_slice_settled(session: str, tmp_dir: Path, *, hide_gpu: bool) -> float:
     """Wait until the viewport stops changing after a scroll.
 
@@ -2190,7 +2304,16 @@ def _uniform_reference_row(receipt: dict[str, Any], ref_out: Path, impl_out: Pat
     }
 
 
-def capture_and_compare_slice(
+def capture_and_compare_slice(ref_session: str, impl_session: str, offset: int, **options: Any) -> dict[str, Any]:
+    """Compare one viewport slice, then let any held reels play on."""
+    try:
+        return _capture_and_compare_slice(ref_session, impl_session, offset, **options)
+    finally:
+        for session in (ref_session, impl_session):
+            _release_scripted_reels(session)
+
+
+def _capture_and_compare_slice(
     ref_session: str,
     impl_session: str,
     offset: int,
@@ -2233,16 +2356,15 @@ def capture_and_compare_slice(
         impl_media_before = _visible_video_state(impl_session)
     normalization: dict[str, dict[str, Any]] = {}
     try:
-        with autoplay.bracket(ref_session, "ref", slice_dir / f"raw-{offset:06d}.ref.json"):
-            ref_captured, normalization["ref"], ref_images = _image_observed_screenshot(ref_session, ref_vis)
-            refcal_captured, normalization["refSelfcal"], refcal_images = _image_observed_screenshot(ref_session, refcal_vis)
-        ref_media_after = _visible_video_state(ref_session)
-        with autoplay.bracket(impl_session, "impl", slice_dir / f"raw-{offset:06d}.impl.json"):
-            impl_captured, normalization["impl"], impl_images = _image_observed_screenshot(impl_session, impl_vis)
+        (ref_shots, _, ref_media_after), (impl_shots, _, impl_media_after) = _both(
+            lambda: _photograph(ref_session, "ref", slice_dir / f"raw-{offset:06d}.ref.json", [ref_vis, refcal_vis], ref_media_before),
+            lambda: _photograph(impl_session, "impl", slice_dir / f"raw-{offset:06d}.impl.json", [impl_vis], impl_media_before))
+        ref_captured, normalization["ref"], ref_images = ref_shots[0]
+        refcal_captured, normalization["refSelfcal"], refcal_images = ref_shots[1]
+        impl_captured, normalization["impl"], impl_images = impl_shots[0]
     except autoplay.ObservationError as exc:
         return {"diffFraction": None, "ssim": None, "pass": False, "status": "unmeasurable",
                 "reason": f"autoplay observation: {exc}"}
-    impl_media_after = _visible_video_state(impl_session)
     if not _synced_phase_stable(sync_receipt, ref_media_after, impl_media_after):
         return {"diffFraction": None, "ssim": None, "pass": False, "status": "unmeasurable",
                 "reason": "looping-video phase changed during capture", "videoPhaseSync": sync_receipt}
@@ -2340,21 +2462,18 @@ def capture_and_compare_slice(
     ref_dom = slice_dir / f"raw-{offset:06d}-ref-dom.png"
     refcal_dom = slice_dir / f"raw-{offset:06d}-refcal-dom.png"
     impl_dom = slice_dir / f"raw-{offset:06d}-impl-dom.png"
-    ref_dom_media_before = _visible_video_state(ref_session)
     try:
-        with autoplay.bracket(ref_session, "ref", slice_dir / f"dom-{offset:06d}.ref.json"):
-            ref_dom_captured, normalization["refDom"], ref_dom_images = _image_observed_screenshot(ref_session, ref_dom)
-            refcal_dom_captured, normalization["refSelfcalDom"], refcal_dom_images = _image_observed_screenshot(ref_session, refcal_dom)
-        ref_dom_media_after = _visible_video_state(ref_session)
-        impl_dom_media_before = _visible_video_state(impl_session)
-        with autoplay.bracket(impl_session, "impl", slice_dir / f"dom-{offset:06d}.impl.json"):
-            impl_dom_captured, normalization["implDom"], impl_dom_images = _image_observed_screenshot(impl_session, impl_dom)
+        (ref_shots, ref_dom_media_before, ref_dom_media_after), (impl_shots, impl_dom_media_before, impl_dom_media_after) = _both(
+            lambda: _photograph(ref_session, "ref", slice_dir / f"dom-{offset:06d}.ref.json", [ref_dom, refcal_dom]),
+            lambda: _photograph(impl_session, "impl", slice_dir / f"dom-{offset:06d}.impl.json", [impl_dom]))
+        ref_dom_captured, normalization["refDom"], ref_dom_images = ref_shots[0]
+        refcal_dom_captured, normalization["refSelfcalDom"], refcal_dom_images = ref_shots[1]
+        impl_dom_captured, normalization["implDom"], impl_dom_images = impl_shots[0]
     except autoplay.ObservationError as exc:
         set_gpu_hidden(ref_session, False)
         set_gpu_hidden(impl_session, False)
         return {"diffFraction": None, "ssim": None, "pass": False, "status": "unmeasurable",
                 "reason": f"autoplay observation: {exc}"}
-    impl_dom_media_after = _visible_video_state(impl_session)
     dom_uniform: dict[str, Any] | None = None
     dom_redo: dict[Path, tuple[bool, dict[str, Any], dict[str, Any]]] = {}
     if (
@@ -3022,6 +3141,19 @@ def envelope_candidates(slices: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ][:ENVELOPE_MAX_EXTRA_SLICES]
 
 
+def _keep_progress(slice_dir: Path, width: int, offsets: list[int], rows: list[dict[str, Any]]) -> None:
+    """Keep measured rows on disk, so a stopped run does not lose them. This is never a verdict."""
+    last = rows[-1]
+    ssim = last.get("ssim")
+    print(f"qa {width}px: screen {len(rows)}/{len(offsets)} at {last['offset']} "
+          f"{'pass' if last.get('pass') else last.get('status') or 'fail'}"
+          f"{f' ssim {ssim:.3f}' if isinstance(ssim, float) else ''}", file=sys.stderr, flush=True)
+    slice_dir.mkdir(parents=True, exist_ok=True)
+    (slice_dir / "progress.json").write_text(json.dumps({
+        "status": "incomplete", "note": "Rows measured so far, before reload calibration. Not a verdict.",
+        "notMeasured": offsets[len(rows):], "slices": rows}, indent=1, default=str) + "\n", encoding="utf-8")
+
+
 def run_width(
     ref_session: str,
     impl_session: str,
@@ -3040,6 +3172,7 @@ def run_width(
     offsets_override: list[int] | None = None,
     primary_width: int = REFERENCE_BBOX_WIDTH,
     entry_selector: str | None = None,
+    entry_target: str | None = None,
 ) -> dict[str, Any]:
     if offsets_override is not None and (
         not offsets_override or any(type(offset) is not int or offset < 0 for offset in offsets_override)
@@ -3073,22 +3206,31 @@ def run_width(
     if variant is not None and not palette_check:
         variant["paletteInconclusive"] = True
 
-    if not intro_settled or not impl_intro_settled or (variant and variant.get("unmeasurable")):
-        reason = "UNMEASURABLE: intro readiness not established"
+    required_entry = entry_survey.required(recon, width)
+    entry = None
+
+    def unresolved(code: str, message: str) -> dict[str, Any]:
+        reason = f"UNMEASURABLE: {message}"
         return {"width": width, "pass": False, "heightPass": False,
-                "docHeightRef": 0, "docHeightImpl": 0, "sections": [], "checks": [],
-                "scrollStatus": "unmeasurable", "scrollIssue": reason, "scrollIssueCode": "intro-not-ready",
+                "docHeightRef": 0, "docHeightImpl": 0, "sections": [], "checks": [entry] if entry else [],
+                "entryRequired": required_entry,
+                "scrollStatus": "unmeasurable", "scrollIssue": reason, "scrollIssueCode": code,
                 "referenceVariant": variant, "introReadiness": {"ref": intro_settled, "impl": impl_intro_settled},
                 "evidenceDir": str(ref_root / "_settle" / str(width)),
                 "slices": [{"offset": 0, "pass": False, "status": "unmeasurable", "reason": reason,
                             "diffFraction": None, "ssim": None}]}
 
-    entry = None
+    if not intro_settled or not impl_intro_settled or (variant and variant.get("unmeasurable")):
+        return unresolved("intro-not-ready", "intro readiness not established")
+    if required_entry and not (entry_selector and entry_target):
+        return unresolved("entry-unverified", "survey found a cover; verify --entry-selector and --entry-target")
     if entry_selector is not None:
         from .entry_step import measure
 
         entry = measure(ref_session, impl_session, entry_selector, ref_root / "_entry" / str(width),
-                        slice_threshold, ssim_threshold)
+                        slice_threshold, ssim_threshold, target=entry_target)
+        if entry_survey.entry_state({"checks": [entry]}, {}, blocking=required_entry) == "unresolved":
+            return unresolved("entry-unverified", "entry did not establish comparable content on both pages")
 
     ref_h = _doc_height(ref_session)
     impl_h = _doc_height(impl_session)
@@ -3141,15 +3283,19 @@ def run_width(
     scroll_issue_code: str | None = None
     slice_dir = ref_root / "slices" / str(width)
     scroll_observations: list[dict[str, Any]] = []
-    for offset in offsets:
+    whole_page = offsets_override is None and not os.getenv(autoplay.ENV) and not measurement_issues and math.isfinite(total_h)
+    grown_heights: dict[str, float] = {}
+    planned_end = offsets[-1] if offsets else None
+    pointer_aligned = _align_pointer(ref_session, impl_session)
+    for offset in offsets:  # a page that grew while scrolling adds its new end below
         _scroll_to(ref_session, offset)
         _scroll_to(impl_session, offset)
         time.sleep(0.15)
         settle_dir = slice_dir / "_settle"
-        waited = max(
-            wait_slice_settled(ref_session, settle_dir / "ref", hide_gpu=hidden),
-            wait_slice_settled(impl_session, settle_dir / "impl", hide_gpu=hidden),
-        )
+        waited = max(_both(
+            partial(wait_slice_settled, ref_session, settle_dir / "ref", hide_gpu=hidden),
+            partial(wait_slice_settled, impl_session, settle_dir / "impl", hide_gpu=hidden),
+        ))
         actual_offsets: dict[str, float] = {}
         settled_heights: dict[str, float] = {}
         anchored_offsets: dict[str, float] = {}
@@ -3185,6 +3331,11 @@ def run_width(
                 expected = min(offset, max(0.0, height - DEFAULT_VIEWPORT_HEIGHT))
                 observed = _scroll_position(session_name)
                 readable = math.isfinite(observed)
+                if readable and abs(observed - expected) > 2:
+                    # Pinned and lazy sections can lengthen the page after its height was read.
+                    live_height = _doc_height(session_name)
+                    if math.isfinite(live_height) and live_height > height + 2:
+                        expected = min(offset, max(0.0, live_height - DEFAULT_VIEWPORT_HEIGHT))
                 scroll_observations.append({
                     "side": label, "requestedOffset": offset, "expectedOffset": expected,
                     "observedOffset": observed if readable else None,
@@ -3232,6 +3383,16 @@ def run_width(
                 row["beforeReflowCorrection"] = anchored_offsets
         row["settleSeconds"] = round(waited, 2)
         slices.append(row)
+        _keep_progress(slice_dir, width, offsets, slices)
+        if whole_page and offset == planned_end:
+            live = {"ref": _doc_height(ref_session), "impl": _doc_height(impl_session)}
+            if live["ref"] > ref_h + 2 or live["impl"] > impl_h + 2:
+                grown_heights = live
+                if not heights_match(live["ref"], live["impl"]):
+                    scroll_issue = f"document heights differ after scrolling: {live}"
+                    break
+                # Once only: a feed without an end would never finish.
+                offsets.extend(range(offset + DEFAULT_VIEWPORT_HEIGHT, int(max(live.values())), DEFAULT_VIEWPORT_HEIGHT))
 
     if scroll_issue is None and offsets_override is None:
         scroll_issue_code, scroll_issue = repeated_slice_issue(slices, ref_h)
@@ -3339,10 +3500,13 @@ def run_width(
         "checks": checks,
         "slices": slices,
         "scrollStatus": "unmeasurable" if scroll_issue else "measured",
+        "entryRequired": required_entry,
         "scrollIssue": scroll_issue,
         "scrollIssueCode": scroll_issue_code,
         "scrollDriver": scroll_drivers,
         "scrollObservations": scroll_observations,
+        "grownDocHeights": grown_heights or None,
+        "pointerAligned": pointer_aligned,
         "scrollCoverage": scroll_coverage,
         "sectionQuick": section_quick,
         "pass": width_pass,
@@ -3691,6 +3855,9 @@ def build_markdown(report: dict[str, Any]) -> str:
         lines.append(f"DOM strategy: captured markup{detail}")
     elif strategy.get("strategy") == "unknown" and strategy.get("builtMarkup"):
         lines.append("DOM strategy: unknown — rendered HTML in the build alone cannot establish its source.")
+    elif strategy.get("strategy") == "components":
+        lines.append("DOM strategy: components — no page markup is stored or injected. "
+                     "Components converted from captured markup are found only when a source comment says so.")
     elif strategy.get("strategy"):
         lines.append(f"DOM strategy: {strategy['strategy']}")
     lines.append("")
@@ -3797,7 +3964,7 @@ def build_markdown(report: dict[str, Any]) -> str:
                 )
             image_phase = row.get("imagePhase") or {}
             rendered_image_phase = (row.get("rendered") or {}).get("imagePhase") or {}
-            if not row.get("pass"):
+            if not row.get("pass") and slice_measurement_status(row) != "unmeasurable":
                 for layer, phase in (("slice", image_phase), ("rendered", rendered_image_phase)):
                     if phase.get("status") == "attribution-unverified":
                         lines.append(
@@ -3811,6 +3978,10 @@ def build_markdown(report: dict[str, Any]) -> str:
             lines.append(f"  - {gpu.get('selector')}: {gpu.get('verdict')} — {gpu.get('reason', '')}")
         lines.append("")
     worst = report.get("worstSlices") or []
+    if any(not row.get("pass") for width_report in (report.get("widths") or {}).values() for row in width_report.get("slices", [])):
+        lines += ["To tell a clone defect from a film, strip or frame rate that was not equal, run", "",
+                  f"    python -m ui_clone.fast held {report.get('refUrl')} {report.get('implUrl')} --from fast-qa.json --out <new-dir>", "",
+                  "It changes no score or verdict.", ""]
     if worst:
         lines.append("## worst slices")
         for row in worst[:5]:
@@ -3968,6 +4139,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("session")
     parser.add_argument("--ref-root", default="tmp/ref")
     parser.add_argument("--entry-selector", help="CSS selector of a safe, non-submitting entry button on both pages")
+    parser.add_argument("--entry-target", help="unique CSS landmark revealed by the entry action on both pages")
     parser.add_argument("--scope", choices=("desktop", "responsive", "custom"), default="desktop",
                         help="completion scope (default: desktop at 1440px); responsive requires all six widths")
     parser.add_argument("--required-widths", default=None,
@@ -4049,11 +4221,15 @@ def _substantial_html_body(path: Path) -> bool:
     return bool(body and len(_HTML_TAG_RE.findall(body.group(1))) >= 20)
 
 
+_DECLARED_CAPTURE = re.compile(r"\s*(?://|/\*+)\s*captured markup\b", re.IGNORECASE)
+
+
 def detect_dom_strategy(impl_root: Path | None) -> dict[str, Any]:
     """Label how the clone renders its DOM.
 
     `captured-markup`: substantial entry markup or HTML injected by source
-    code. `components`: no such evidence found. `unknown`: missing source,
+    code, or a source file whose opening comment declares captured markup.
+    `components`: no such evidence found. `unknown`: missing source,
     an ambiguous injection, or substantial markup only in build output.
     """
     if impl_root is None or not impl_root.is_dir():
@@ -4070,12 +4246,21 @@ def detect_dom_strategy(impl_root: Path | None) -> dict[str, Any]:
     root_index = impl_root / "index.html"
     root_markup = [root_index] if _substantial_html_body(root_index) else []
     injectors: list[str] = []
+    declared: list[str] = []
     for path in src.rglob("*"):
         if path.suffix not in _SOURCE_SUFFIXES or "node_modules" in path.parts or not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         if _unclassified_injection(text):
             injectors.append(str(path.relative_to(impl_root)))
+        if _DECLARED_CAPTURE.match(text):
+            declared.append(str(path.relative_to(impl_root)))
+    if declared:
+        # Markup converted to JSX leaves no stored HTML, so its author's label is the evidence.
+        found: dict[str, Any] = {"strategy": "captured-markup", "markup": sorted(declared)}
+        if injectors:
+            found["injectedBy"] = injectors
+        return found
     if not injectors and not root_markup:
         # A bundler can prerender components or attach behavior to a capture.
         # The output alone cannot distinguish those cases.
@@ -4309,11 +4494,15 @@ def run_qa(
     required_widths: list[int] | None = None,
     diagnostic_only: bool = False,
     entry_selector: str | None = None,
+    entry_target: str | None = None,
 ) -> int:
     validate_component(component)
     if entry_selector is not None and (not entry_selector.strip() or entry_selector.startswith("-")
                                        or len(entry_selector) > 512):
         raise ValueError("expected an explicit entry button CSS selector")
+    if entry_target is not None and (not entry_selector or not entry_target.strip()
+                                     or entry_target.lstrip().startswith("-") or len(entry_target) > 512):
+        raise ValueError("--entry-target requires --entry-selector and a nonempty CSS target")
     required_rendered, required_bands = acceptance_widths(scope, required_widths)
     NAVIGATION_EVENTS.clear()
     GPU_TOGGLE_LOSSES.clear()
@@ -4413,6 +4602,7 @@ def run_qa(
             "bandWidths": list(band_widths or []),
             "artifactRoot": str(artifact_root),
             **({"entrySelector": entry_selector} if entry_selector is not None else {}),
+            **({"entryTarget": entry_target} if entry_target is not None else {}),
         }
         refresh_completion(report, out_root, impl_root, graded_by)
         apply_completion_scope(report)
@@ -4481,6 +4671,7 @@ def run_qa(
                     stochastic_source=source_evidence,
                     primary_width=required_rendered[0],
                     entry_selector=entry_selector,
+                    entry_target=entry_target,
                 )
                 width_report["band"] = band
                 return width, width_report
@@ -4667,6 +4858,7 @@ def main(argv: list[str] | None = None) -> int:
             required_widths=_parse_widths(parsed.required_widths),
             jobs=parsed.jobs,
             entry_selector=parsed.entry_selector,
+            entry_target=parsed.entry_target,
         )
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"qa: environment error: {exc}", file=sys.stderr)

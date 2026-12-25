@@ -1,0 +1,194 @@
+"""Tell a clone defect from a condition that was not equal, for slices that failed QA.
+
+QA photographs two live pages. A film, a moving strip or a slow frame can put
+them at different moments, and the slice then fails although the clone is right.
+This command visits both pages twice with the page clock and the films held. It
+explains a failed slice. It never changes the slice's score or verdict.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from ui_clone.fast import scroll_driver
+from ui_clone.fast.qa import DEFAULT_SLICE_THRESHOLD, DEFAULT_SSIM_THRESHOLD, pixel_diff_fraction
+from ui_clone.metrics import multiscale_ssim
+
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "verify" / "capture-held.mjs"
+# Two visits to one page must come out almost the same before the pages are compared.
+HELD_DIFF = 0.005
+HELD_SSIM = 0.99
+VISITS = ("ref-1", "ref-2", "impl-1", "impl-2")
+EXPLANATION = {
+    "conditions": "the pages match within the QA limits once the clock and films are held",
+    "clone": "the pages still differ with the clock and films held",
+    "not-held": "the conditions could not be made equal, so the cause is open",
+}
+
+
+def compare(a: Path, b: Path) -> dict[str, Any]:
+    with Image.open(a) as raw_a, Image.open(b) as raw_b:
+        left, right = raw_a.convert("RGB"), raw_b.convert("RGB")
+    if left.size != right.size:
+        return {"diffFraction": 1.0, "ssim": 0.0, "changedPixels": None, "box": None}
+    pixels, others = np.asarray(left), np.asarray(right)
+    changed = (pixels != others).any(axis=2)
+    if not changed.any():
+        return {"diffFraction": 0.0, "ssim": 1.0, "changedPixels": 0, "box": None}
+    rows, columns = np.flatnonzero(changed.any(axis=1)), np.flatnonzero(changed.any(axis=0))
+    box = [int(columns[0]), int(rows[0]), int(columns[-1]) + 1, int(rows[-1]) + 1] if rows.size else None
+    return {"diffFraction": round(pixel_diff_fraction(pixels / 255.0, others / 255.0), 5), "ssim": round(float(multiscale_ssim(a, b)), 5),
+            "changedPixels": int(changed.sum()), "box": box}
+
+
+def explain(shots: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Name the cause for one offset from the four visits."""
+    files = {name: Path(shots[name]["file"]) for name in VISITS}
+    itself = {"reference": compare(files["ref-1"], files["ref-2"]), "implementation": compare(files["impl-1"], files["impl-2"])}
+    pairs = [compare(files[a], files[b]) for a in VISITS[:2] for b in VISITS[2:]]
+    worst = min(pairs, key=lambda pair: (pair["ssim"], -pair["diffFraction"]))
+    problems = []
+    for name in VISITS:
+        side = "reference" if name.startswith("ref") else "implementation"
+        for film in shots[name].get("films", []):
+            if not film["held"]:
+                problems.append(f"a film on the {side} could not be moved to a set time"
+                                + (": this browser cannot play it; set UI_CLONE_CHROMIUM_PATH to one that can" if film.get("playable") is False
+                                   else "" if film["canSeek"] else ": its server may not support byte ranges"))
+        if shots[name].get("fontsReady") is not True:
+            problems.append(f"the fonts on the {side} did not finish loading")
+        if shots[name].get("hoverFound") is False:
+            problems.append(f"the hover target was not found on the {side}")
+        if shots[name].get("imagesReady") is not True:
+            problems.append(f"an image on the {side} did not finish loading")
+    reached = [float(value) for value in (shots[name].get("reached") for name in VISITS) if isinstance(value, int | float)]
+    if len(reached) < len(VISITS) or max(reached) - min(reached) > 2:
+        problems.append(f"the visits stopped at different scroll offsets {reached}")
+    for side, pair in itself.items():
+        if pair["ssim"] < HELD_SSIM or pair["diffFraction"] > HELD_DIFF:
+            first = shots["ref-1" if side == "reference" else "impl-1"]
+            random = f"; the page drew {first['randomCalls']} random numbers, see --same-random" if first.get("randomCalls") else ""
+            problems.append(f"two visits to the {side} differ (ssim {pair['ssim']}, diff {pair['diffFraction']}){random}")
+    if problems:
+        cause = "not-held"
+    elif all(p["ssim"] >= DEFAULT_SSIM_THRESHOLD and p["diffFraction"] <= DEFAULT_SLICE_THRESHOLD for p in pairs):
+        cause = "conditions"
+    else:
+        cause = "clone"
+    explanation = EXPLANATION[cause]
+    left = max(pairs, key=lambda pair: pair["diffFraction"])
+    remains = left["diffFraction"] > max(pair["diffFraction"] for pair in itself.values())
+    if cause == "conditions" and remains:
+        explanation += f", but {left['diffFraction']:.2%} of the pixels still clearly differ: look inside {left['box']}"
+    return {"cause": cause, "explanation": explanation, "differenceRemains": remains, "problems": sorted(set(problems)),
+            "heldPair": worst, "samePage": itself}
+
+
+def moments(text: str) -> list[int]:
+    times = sorted({int(value) for value in text.split(",")})
+    if times[0] < 0:
+        raise ValueError("a time must not be negative")
+    return times
+
+
+def failed_offsets(report: dict[str, Any], width: int) -> list[int]:
+    rows = ((report.get("widths") or {}).get(str(width)) or {}).get("slices") or []
+    return sorted({int(row["offset"]) for row in rows if isinstance(row.get("offset"), int | float) and not row.get("pass")})
+
+
+def scroll_steps(offsets: list[int], height: int) -> list[dict[str, Any]]:
+    """Pass through the page one screen at a time, as QA does."""
+    plan, at = [], 0
+    for y in sorted(set(offsets)):
+        stops = [*range(at + height, y, height), y] if y else [0]
+        plan.append({"y": y, "steps": [scroll_driver.scroll_script(stop) for stop in stops]})
+        at = y
+    return plan
+
+
+def markdown(report: dict[str, Any]) -> str:
+    lines = ["# Failed slices with the clock and films held", "",
+             "Diagnostic only. The QA scores and verdicts are unchanged.", "",
+             *(["Both pages were given the same random numbers. Without that, no two visits are equal.", ""] if report["sameRandom"] else []),
+             "| Offset or moment | Cause | Pages compared (ssim, changed pixels) | Same page twice (ssim) |", "| --- | --- | --- | --- |"]
+    for row in report["slices"]:
+        pair, own = row["heldPair"], row["samePage"]
+        lines.append(f"| {row['moment']} | {row['cause']}: {row['explanation']} | {pair['ssim']}, {pair['changedPixels']}{f" in {pair['box']}" if pair['box'] else ''} "
+                     f"| reference {own['reference']['ssim']}, implementation {own['implementation']['ssim']} |")
+        lines.extend(f"| | {problem} | | |" for problem in row["problems"])
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m ui_clone.fast held", description=__doc__)
+    parser.add_argument("ref_url")
+    parser.add_argument("impl_url")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--from", dest="report", type=Path, help="fast-qa.json: explain every slice that did not pass")
+    source.add_argument("--offsets", help="comma-separated scroll offsets")
+    parser.add_argument("--out", type=Path, required=True, help="new directory for the images and held.json")
+    parser.add_argument("--width", type=int, default=1440)
+    parser.add_argument("--height", type=int, default=900)
+    parser.add_argument("--intro-ms", type=int, default=9000, help="time on the held clock before the first scroll")
+    parser.add_argument("--settle-ms", type=int, default=3000, help="time on the held clock after each scroll")
+    parser.add_argument("--intro", type=moments, default=[], help="comma-separated times on the held clock to compare before the first scroll, in ms")
+    parser.add_argument("--hover", action="append", default=[], metavar="SELECTOR",
+                        help="compare 100, 300 and 1000 ms after the pointer enters; the selector must find the target on both pages")
+    parser.add_argument("--moving", action="store_true",
+                        help="also compare 200 ms after every scroll on the way, while reveals still run")
+    parser.add_argument("--click", help="selector pressed after the intro on both pages, such as a consent button")
+    parser.add_argument("--same-random", action="store_true",
+                        help="give both pages the same random numbers; the pages then draw what no visitor sees")
+    args = parser.parse_args(argv)
+    if args.out.exists():
+        parser.error(f"{args.out} exists and may hold earlier evidence")
+    try:
+        offsets = failed_offsets(json.loads(args.report.read_text(encoding="utf-8")), args.width) if args.report else [
+            int(value) for value in (args.offsets or "").split(",") if value]
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        parser.error(f"cannot read the offsets: {exc}")
+    if args.report and not offsets:
+        parser.error("there is no failed slice to explain")
+    if not offsets and not args.intro and not args.hover:
+        parser.error("give --from, --offsets, --intro or --hover")
+    if offsets and min(offsets) < 0:
+        parser.error("offsets must not be negative")
+    if args.moving and not offsets:
+        parser.error("--moving needs --from or --offsets")
+    out = args.out.resolve()
+    scrolls = scroll_steps(offsets, args.height)
+    shots = len(offsets) + len(args.intro) + 3 * len(args.hover) + (sum(len(scroll["steps"]) for scroll in scrolls) if args.moving else 0)
+    plan = {"visits": [{"name": name, "url": args.ref_url if name.startswith("ref") else args.impl_url} for name in VISITS],
+            "offsets": scrolls, "moving": args.moving, "position": scroll_driver.position_script(), "out": str(out),
+            "width": args.width, "height": args.height, "intro": args.intro, "hovers": args.hover, "hoverMs": [100, 300, 1000], "introMs": args.intro_ms, "settleMs": args.settle_ms, "frameMs": 16, "click": args.click, "sameRandom": args.same_random}
+    try:
+        done = subprocess.run(["node", str(SCRIPT)], input=json.dumps(plan), capture_output=True, text=True,
+                              timeout=120 + 20 * shots, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"held: the pages could not be captured: {exc}", file=sys.stderr)
+        return 1
+    if done.returncode:
+        print(f"held: the pages could not be captured: {done.stderr.strip()[-1500:]}", file=sys.stderr)
+        return 1
+    visits = {visit["name"]: {shot["id"]: shot for shot in visit["shots"]} for visit in json.loads(done.stdout)}
+    taken = [{name: visits[name][at] for name in VISITS} for at in visits["ref-1"]]
+    with ThreadPoolExecutor(4) as pool:
+        rows = [{"offset": int(at) if at.isdigit() else None, "moment": at, **explained, "visits": shots}
+                for at, shots, explained in zip(visits["ref-1"], taken, pool.map(explain, taken), strict=True)]
+    report = {"schemaVersion": 1, "diagnosticOnly": True, "acceptanceEligible": False, "refUrl": args.ref_url, "implUrl": args.impl_url,
+              "width": args.width, "height": args.height, "sameRandom": args.same_random, "slices": rows}
+    (out / "held.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    text = markdown(report)
+    (out / "held.md").write_text(text, encoding="utf-8")
+    print(text)
+    causes = {row["cause"] for row in rows}
+    return 3 if "clone" in causes else 2 if "not-held" in causes else 0

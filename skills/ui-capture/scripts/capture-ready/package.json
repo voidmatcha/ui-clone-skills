@@ -1,0 +1,32 @@
+{
+  "name": "capture-ready",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Inspect one browser capture for observable blockers without polling or changing the page.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "types": "./index.d.ts",
+  "files": [
+    "cli.mjs",
+    "index.js",
+    "index.d.ts",
+    "examples/after-failure.mjs"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/voidmatcha/ui-clone-skills.git",
+    "directory": "skills/ui-capture/scripts/capture-ready"
+  },
+  "bin": {
+    "capture-ready": "cli.mjs"
+  }
+}

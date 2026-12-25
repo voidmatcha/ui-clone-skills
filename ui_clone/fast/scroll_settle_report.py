@@ -539,6 +539,22 @@ def render(report: Record) -> str:
         f"<p>Observation status <strong>{_text(report.get('status', 'unknown'))}</strong>.</p>"
         "</header>"
     ]
+    timing_summary = report.get("documentTiming")
+    if timing_summary:
+        cadence = report["plan"].get("cadenceMs")
+        output.append(
+            f"<p>Document timing within window for {_text(timing_summary['withinWindow'])}/"
+            f"{_text(timing_summary['total'])} scroll steps. "
+            "This measures synchronization only.</p>"
+        )
+        if cadence is not None:
+            output.append(f"<p>Fixed interval from DOMContentLoaded: {_text(cadence)} ms.</p>")
+        elif timing_summary["unresolved"]:
+            output.append(
+                "<p>For document-timed motion, keep this run and record a separate "
+                "<code>--cadence-ms auto</code> sweep. A matching scroll offset alone "
+                "cannot establish the same animation phase.</p>"
+            )
     root = report.get("plan", {}).get("scrollRoot")
     if root:
         output.append(
@@ -573,6 +589,19 @@ def render(report: Record) -> str:
                 f"Combined screenshot span {_number(clock.get('bracketSpanMs'))} ms.</p>"
             )
             output.append(_items(clock.get("issues", []), "issues"))
+            for key, label in (("documentPhase", "Document"), ("entryPhase", "Entry click")):
+                phase = clock.get(key)
+                if not phase:
+                    continue
+                if phase["status"] == "overlap":
+                    left, right = phase["commonMs"]
+                    detail = f"shared interval {_number(left)}–{_number(right)} ms"
+                elif phase["status"] == "disjoint":
+                    detail = f"disjoint by {_number(phase['gapMs'])} ms"
+                else:
+                    detail = "unavailable"
+                output.append(f"<p>{label} clock: {detail}. "
+                              "Treat disjoint or missing phases as unverified on this clock.</p>")
         timing = point.get("fixedTiming", {})
         if timing:
             start, end = timing["windowMs"]
@@ -582,6 +611,52 @@ def render(report: Record) -> str:
                 else "Timing unresolved. Treat pixel counts as raw observations only."
             )
             output.append(f"<p>Fixed capture window {_number(start)}–{_number(end)} ms. {note}</p>")
+            if timing.get("commonMs") is not None:
+                left, right = timing["commonMs"]
+                output.append(
+                    f"<p>Shared scroll-relative interval {_number(left)}–{_number(right)} ms. "
+                    "The exact compositor timestamp is unknown.</p>"
+                )
+            elif timing.get("gapMs") is not None:
+                output.append(
+                    f"<p>No shared scroll-relative interval. Minimum gap {_number(timing['gapMs'])} ms.</p>"
+                )
+            explanations = {
+                "early-start": "capture started too early",
+                "late-start": "capture started after the deadline",
+                "late-finish": "capture ended after the deadline",
+            }
+            delays = []
+            costs = []
+            for side, label in _SIDES:
+                diagnostic = point["visits"].get(side, {}).get("captureTiming")
+                if not isinstance(diagnostic, dict):
+                    continue
+                phases = diagnostic.get("hostMs")
+                if isinstance(phases, dict):
+                    costs.append(
+                        f"{label} · before read {_number(phases.get('beforeRead'))} ms · "
+                        f"screenshot {_number(phases.get('screenshot'))} ms · "
+                        f"after read {_number(phases.get('afterRead'))} ms"
+                    )
+                if side not in timing.get("outside", []):
+                    continue
+                if diagnostic.get("status") != "outside-window":
+                    continue
+                reasons = diagnostic.get("reasons")
+                if not isinstance(reasons, list):
+                    continue
+                for reason in reasons:
+                    if isinstance(reason, str) and reason in explanations:
+                        duration = _number(diagnostic.get("durationMs"))
+                        delays.append(f"{label} {explanations[reason]} (interval {duration} ms)")
+            output.append(_items(delays, "issues"))
+            if costs:
+                output.append(
+                    "<details><summary>Host durations including transport</summary>"
+                    "<p>The page clock determines the capture window. These durations also "
+                    "include work outside that window.</p>" + _items(costs) + "</details>"
+                )
             pending = [
                 label
                 for side, label in _SIDES

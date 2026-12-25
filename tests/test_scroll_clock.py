@@ -51,6 +51,45 @@ def test_cadence_uses_ready_plus_index_without_retiming() -> None:
     assert result["visits"]["ref"]["bracketMs"] == [3500, 3520]
 
 
+def test_equal_document_times_do_not_certify_equal_time_since_entry() -> None:
+    samples = _samples()
+    for side, shot in samples.items():
+        for state in shot.values():
+            state["dclEntryMs"] = 400 if side == "impl" else 200
+    result = compare(samples, _plan(entryState="button"), 0)
+    assert result["documentPhase"]["commonMs"] == [1500, 1520]
+    entry = result["entryPhase"]
+    assert entry["status"] == "disjoint" and entry["gapMs"] == 180
+    assert entry["bracketsMs"]["impl"] == (1100, 1120)
+    assert compare(samples, _plan(), 0)["entryPhase"] is None
+
+
+def test_scheduled_comparison_checks_document_overlap_even_with_identical_scroll_ages() -> None:
+    samples = _samples()
+    for state in samples["repeat"].values():
+        state["dclStartMs"] += 35
+        state["dclActionMs"] += 35
+    result = compare(samples, _plan(cadenceMs=1000), 0)
+    assert all(v["status"] == "within-window" for v in result["visits"].values())
+    assert result["documentPhase"] == dict(status="disjoint", gapMs=15, commonMs=None)
+    assert result["status"] == "unresolved" and "no shared" in result["issues"][0]
+    assert compare(samples, _plan(), 0)["status"] == "within-window"
+
+
+@pytest.mark.parametrize("bad", [None, False, -1, 1001, float("nan"), 199])
+def test_entry_clock_requires_valid_stable_receipts_on_every_visit(bad: Any) -> None:
+    samples = _samples()
+    for shot in samples.values():
+        for state in shot.values():
+            state["dclEntryMs"] = 200
+    plan = _plan(entryState="button")
+    assert compare(samples, plan, 0)["entryPhase"]["commonMs"] == [1300, 1320]
+    samples["repeat"]["after"]["dclEntryMs"] = bad
+    entry = compare(samples, plan, 0)["entryPhase"]
+    assert entry["status"] == "unavailable" and entry["commonMs"] is None
+    assert set(entry["bracketsMs"]) == {"ref", "impl"}
+
+
 @pytest.mark.parametrize("key", ["ms", "dclStartMs", "dclActionMs"])
 @pytest.mark.parametrize("value", [None, True, False, "0", float("nan"), float("inf"), -1])
 def test_invalid_clock_values_fail_closed(key: str, value: Any) -> None:

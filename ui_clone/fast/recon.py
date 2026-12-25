@@ -30,7 +30,13 @@ from typing import Any
 from urllib.parse import urlparse
 
 from ui_clone import build_stamp
-from ui_clone.fast import capture_block, motion_inventory, navigation_recovery, scroll_driver
+from ui_clone.fast import (
+    capture_block,
+    entry_survey,
+    motion_inventory,
+    navigation_recovery,
+    scroll_driver,
+)
 from ui_clone.fast.load_lifecycle import summarize_post_exit, summarize_timeline
 
 PROBES_DIR = Path(__file__).resolve().parents[2] / "skills" / "ui-reverse-engineering" / "scripts" / "probes"
@@ -838,6 +844,7 @@ def _run_recon_with_browser(
     browser: Any,
     load_pause_ms: int | None = None,
     decode: bool = False,
+    entry_only: bool = False,
 ) -> dict[str, Any]:
     validate_url(url)
     validate_component(component)
@@ -904,7 +911,8 @@ def _run_recon_with_browser(
         # Launch blank first so storage-gated intros are not consumed by a
         # target navigation at the wrong viewport followed by a reload.
         browser.open("about:blank", init_script=str(init_wrapper_path))
-        browser.set_viewport(1440, DEFAULT_VIEWPORT_HEIGHT)
+        initial_width = widths[0] if entry_only else 1440
+        browser.set_viewport(initial_width, DEFAULT_VIEWPORT_HEIGHT)
         browser.open(url)
         steps.append(StepResult("open", True))
     except (ReconError, RuntimeError, subprocess.TimeoutExpired) as exc:
@@ -918,6 +926,7 @@ def _run_recon_with_browser(
     if guard.blocked:
         return finish_blocked()
 
+    first_observation = entry_survey.sample(browser, initial_width, "open")
     # Step: intro settle.
     try:
         manifest["introSettleMs"] = measure_intro_settle(browser)
@@ -947,6 +956,24 @@ def _run_recon_with_browser(
     except Exception as exc:  # noqa: BLE001 - missing early evidence is not absence
         load_lifecycle = None
         steps.append(StepResult("load-lifecycle", False, str(exc)))
+
+    # Survey the untouched visit before reloads can consume one-time prompts.
+    observations = [first_observation, *entry_survey.first_visit(browser, initial_width)]
+    survey_path = out_dir / "entry-survey.json"
+
+    def record_survey() -> None:
+        survey = entry_survey.plan(observations)
+        survey_path.write_text(json.dumps(survey, indent=2), encoding="utf-8")
+        manifest["artifacts"]["entrySurvey"] = str(survey_path)
+        manifest["entrySurvey"] = {k: v for k, v in survey.items() if k != "observations"}
+
+    record_survey()
+    if entry_only:
+        manifest["entryOnly"] = True
+        steps.append(StepResult("entry-survey", not manifest["entrySurvey"]["limited"], detail=manifest["entrySurvey"]))
+        manifest["steps"] = [s.to_json() for s in steps]
+        manifest["captureStatus"] = "ok" if all(s.ok for s in steps) else "partial"
+        return manifest
 
     # Step: reference variants (random per-load themes).
     guard.phase = "variant"
@@ -1038,6 +1065,8 @@ def _run_recon_with_browser(
             if guard.blocked:
                 break
             browser.wait_ms(max(300, int(manifest.get("introSettleMs") or 0)))
+            observations.append(entry_survey.sample(browser, width, "sweep"))
+            record_survey()
             tokens = browser.eval_json("(() => tokensProbe())()")
             tokens_by_width[width] = tokens
             tokens_path = out_dir / f"tokens-{width}.json"
@@ -1270,6 +1299,8 @@ def _run_recon_with_browser(
     if suspect:
         manifest["gateSuspect"] = suspect
 
+    # A page too large to scan whole still needs review. Only a failed survey makes recon partial.
+    steps.append(StepResult("entry-survey", not manifest["entrySurvey"]["failed"], detail=manifest["entrySurvey"]))
     manifest["steps"] = [s.to_json() for s in steps]
     if load_events:
         manifest["navigationTimeouts"] = load_events
@@ -1288,9 +1319,18 @@ def run_recon(
     browser_factory: Any = AgentBrowser,
     load_pause_ms: int | None = None,
     decode: bool = False,
+    entry_only: bool = False,
 ) -> dict[str, Any]:
     """Run recon and close its owned session on every return/exception path."""
     ref_root = ref_root.expanduser().resolve()
+    if entry_only:
+        validate_url(url)
+        if len(widths) != 1 or widths[0] <= 0:
+            raise ValueError("--entry-only takes one positive width per fresh session")
+        try:
+            (ref_root / validate_component(component)).mkdir(parents=True, exist_ok=False)
+        except FileExistsError as exc:
+            raise ValueError("entry-only requires a fresh component directory") from exc
     browser = browser_factory(session, timeout_ms=timeout_ms)
     manifest: dict[str, Any] | None = None
     close_error: Exception | None = None
@@ -1305,6 +1345,7 @@ def run_recon(
             browser=browser,
             load_pause_ms=load_pause_ms,
             decode=decode,
+            entry_only=entry_only,
         )
         return manifest
     finally:
@@ -1326,8 +1367,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("component")
     parser.add_argument("session")
     parser.add_argument("--ref-root", default="tmp/ref")
-    parser.add_argument("--widths", default=",".join(str(w) for w in DEFAULT_WIDTHS))
+    parser.add_argument("--widths", default="1440" if "--entry-only" in argv else ",".join(str(w) for w in DEFAULT_WIDTHS))
     parser.add_argument("--timeout-ms", type=int, default=DEFAULT_TIMEOUT_MS)
+    parser.add_argument("--entry-only", action="store_true",
+                        help="observe one fresh first visit before any reload, scrolling or implementation")
     parser.add_argument(
         "--load-pause-ms",
         type=int,
@@ -1365,6 +1408,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout_ms=args.timeout_ms,
             load_pause_ms=args.load_pause_ms,
             decode=args.intent == "decode",
+            entry_only=args.entry_only,
         )
     except ValueError as exc:
         print(f"recon: {exc}", file=sys.stderr)
@@ -1372,7 +1416,8 @@ def main(argv: list[str] | None = None) -> int:
     except (ReconError, OSError) as exc:
         # Persist the failure so a stale ok recon.json cannot survive it.
         print(f"recon: {exc}", file=sys.stderr)
-        failed_path = Path(args.ref_root).expanduser().resolve() / args.component / "recon.json"
+        failed_path = Path(args.ref_root).expanduser().resolve() / args.component / (
+            "entry-visit.json" if args.entry_only else "recon.json")
         failed_path.parent.mkdir(parents=True, exist_ok=True)
         failed_path.write_text(
             json.dumps(
@@ -1390,12 +1435,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    manifest["intent"] = args.intent
+    manifest["intent"] = "capture" if args.entry_only else args.intent
     manifest["checker"] = checker
-    manifest_path = ref_root / args.component / "recon.json"
+    manifest_path = ref_root / args.component / ("entry-visit.json" if args.entry_only else "recon.json")
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"Wrote {manifest_path}")
+    if manifest.get("entrySurvey", {}).get("reviewRequired"):
+        print(f"Entry survey: {manifest['entrySurvey']['action']}. Review entry-survey.json before building.")
     if manifest.get("gateSuspect"):
         print("recon notice: Fast QA covers only the landing state; declare the gate click in transition-spec.json")
     if manifest.get("captureStatus") == "blocked":

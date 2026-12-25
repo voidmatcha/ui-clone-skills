@@ -4,7 +4,8 @@ import {readFileSync} from 'node:fs';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {loadMotionRuntime} from './motion-runtime.mjs';
-import {timedViewport} from './timed-viewport.mjs';
+import {readAt, timedViewport} from './timed-viewport.mjs';
+import {inspectCaptureTiming} from '../../skills/ui-capture/scripts/capture-ready/index.js';
 
 // A selector and ordinal can point at a recycled list item after the next scroll.
 // Keep the identifier local to this document, without writing attributes into it.
@@ -12,12 +13,15 @@ function visitIdentity(selector) {
   return (() => {
     // Keep the same scrollport through the approach, outbound and return legs.
     // A stale selector must never redirect a command to the window.
-    const root = selector ? document.querySelector(selector) : null;
+    // A scheduled sweep can start at DOMContentLoaded, before hydration.
+    // Bind once on the first input (including an approach), never on a retry.
+    let root;
     const windowX = window.scrollX, windowY = window.scrollY;
     let rootIssue = null;
     function coordinates() {
       if (!selector) return {scrollY:window.scrollY};
       const matches = document.querySelectorAll(selector);
+      if (root === undefined) root = matches[0] ?? null;
       if (!root || matches.length !== 1 || matches[0] !== root || !root.isConnected) {
         rootIssue ||= 'scroll root missing, ambiguous or replaced';
         return {scrollY:null, issue:rootIssue};
@@ -38,8 +42,10 @@ function visitIdentity(selector) {
       if (selector) {
         const state = coordinates();
         if (state.issue) throw Error(state.issue);
-        root.scrollTo({top,behavior:'instant'});
-      } else window.scrollTo({top,behavior:'instant'});
+      }
+      const start = performance.now();
+      (selector ? root : window).scrollTo({top,behavior:'instant'});
+      return start;
     }
     const ids = new WeakMap();
     let next = 0;
@@ -65,11 +71,10 @@ function visitIdentity(selector) {
 }
 
 // The handle stays private to the visit. Sampling never pauses, finishes or seeks an animation.
-function observe({selectors, inspect, position, quietMs, timeoutMs, identity}) {
+function observe({selectors, inspect, position, quietMs, timeoutMs, identity, dclEntryMs, entryCheck}) {
   return (() => {
-    const start = performance.now(), origin = performance.timeOrigin, url = location.href;
+    const origin = performance.timeOrigin, url = location.href;
     const dcl = performance.getEntriesByType('navigation')[0]?.domContentLoadedEventStart;
-    const dclStartMs = dcl > 0 ? start - dcl : null;
     const nodeIds = new WeakMap(), known = new Map(), seen = new Map(), tracks = new Map();
     let nextId = 0, last = 0, maxGap = 0, frames = 0, revision = 0, lastSignature = '';
     let stopped = false, raf, failure, state;
@@ -333,10 +338,15 @@ function observe({selectors, inspect, position, quietMs, timeoutMs, identity}) {
       try { tick(true); } catch { fail('target sampling failed'); return; }
       if (state.ms<timeoutMs+1000) raf=requestAnimationFrame(sample);
     }
+    // Check the reviewed entry in the same task as the scheduled command.
+    // A separate round trip leaves time for the overlay to return.
+    if (entryCheck && entryCheck().state !== 'absent')
+      throw Error('entry returned before scheduled scroll');
     // A scroll handler can remove a node before the first frame fires.
     for (const selector of targets) identity.track(selector,document.querySelectorAll(selector));
-    const dclActionMs = dcl > 0 ? performance.now() - dcl : null;
-    identity.move(position);
+    const start = identity.move(position);
+    const dclStartMs = dcl > 0 ? start - dcl : null;
+    const dclActionMs = dclStartMs;
     raf=requestAnimationFrame(sample);
     return {
       now:()=>performance.now()-start,
@@ -356,7 +366,7 @@ function observe({selectors, inspect, position, quietMs, timeoutMs, identity}) {
             selector,nodeId,changed:changed.has(selector) || (texts.has(selector) && texts.get(selector)!==text)
           }));
         }
-        return {...state, dclStartMs, dclActionMs, animations:Array.from(seen.values())};
+        return {...state, dclStartMs, dclActionMs, dclEntryMs, animations:Array.from(seen.values())};
       },
       stop:()=>{stopped=true;cancelAnimationFrame(raf);}
     };
@@ -368,13 +378,12 @@ const config = JSON.parse(readFileSync(0,'utf8'));
 const {out,positions,viewport,timeoutMs,waitMs,readyMs,fromY,entry,probe,selector} = config;
 const write = (path,value) => writeFile(path,JSON.stringify(value,null,2)+'\n',{flag:'wx'});
 
-async function visitPoint(page, dir, position, identity, recorder) {
+async function visitPoint(page, dir, position, identity, recorder, dclEntryMs, entryCheck) {
   const handle = await page.evaluateHandle(observe,{
-    selectors:config.selectors,inspect:config.inspect,quietMs:config.quietMs,timeoutMs,position,identity
+    selectors:config.selectors,inspect:config.inspect,quietMs:config.quietMs,timeoutMs,position,identity,dclEntryMs,entryCheck
   });
-  const now = () => handle.evaluate(probe=>(()=>probe.now())());
-  const read = async (census=false) => {
-    const s = await handle.evaluate((probe,include)=>(()=>probe.read(include))(),census);
+  const read = (census=false) => handle.evaluate((probe,include)=>(()=>probe.read(include))(),census);
+  const hashText = s => {
     for (const item of s.selectorStates) {
       if (typeof item.text !== 'string') continue;
       item.textHash = item.text.trim() ? sha(item.text) : '';
@@ -392,17 +401,31 @@ async function visitPoint(page, dir, position, identity, recorder) {
     return s;
   };
   async function capture(label, before) {
-    // Keep the fixed capture independent of font readiness and PNG compression time.
-    // Preserve the ordinary Playwright wait for the separate natural endpoint.
-    const png = label==='fixed' ? await recorder.capture()
+    // Host durations include transport. Keep them separate from the two
+    // page-clock readings that determine the actual capture window.
+    const fixed = label==='fixed';
+    let beforeRead;
+    if (fixed) ({before, beforeRead} = await readAt(handle, waitMs));
+    const ready = performance.now();
+    const png = fixed ? await recorder.capture()
       : await page.screenshot({type:'png',animations:'allow',timeout:5000});
-    const after = await read(label==='fixed');
+    const captured = performance.now();
+    const after = await read(fixed);
+    const end = performance.now();
+    // Do not spend the screenshot budget hashing the first census.
+    if (fixed) hashText(before);
+    hashText(after);
     await writeFile(join(dir,label+'.png'),png,{flag:'wx'});
-    return {sha256:sha(png),before,after};
+    const shot = {sha256:sha(png),before,after};
+    if (fixed) shot.hostMs = {beforeRead, screenshot:captured-ready, afterRead:end-captured};
+    return shot;
   }
   try {
-    await page.waitForTimeout(Math.max(0,waitMs-await now()));
-    const fixed = await capture('fixed',await read('before'));
+    const fixed = await capture('fixed');
+    fixed.timing = inspectCaptureTiming({
+      requestedMs: waitMs, beforeMs: fixed.before.ms, afterMs: fixed.after.ms,
+      earlyMs: 5, lateMs: 100,
+    });
     await write(join(dir,'fixed.json'),fixed);
     let state=fixed.after, endpoint=null;
     while (!state.issue && !Object.keys(state.unavailable).length && state.ms<=timeoutMs) {
@@ -413,7 +436,7 @@ async function visitPoint(page, dir, position, identity, recorder) {
         break;
       }
       await page.waitForTimeout(25);
-      state=await read();
+      state=hashText(await read());
     }
     const unavailableReason = Object.entries(state.unavailable)
       .map(([selector,reason])=>`${selector}: ${reason}`).join('; ');
@@ -428,29 +451,81 @@ async function visitPoint(page, dir, position, identity, recorder) {
   }
 }
 
+async function remainingMs(page, scheduledMs) {
+  const age = await page.evaluate(()=>(() => {
+    const dcl = performance.getEntriesByType('navigation')[0]?.domContentLoadedEventStart;
+    return dcl > 0 ? performance.now() - dcl : null;
+  })());
+  if (!Number.isFinite(age) || age < 0) throw Error('DOMContentLoaded clock unavailable');
+  return Math.max(0, scheduledMs - age);
+}
+
+// Capture the actual input time. Locator actionability waits and page handlers
+// may consume different amounts of time on each visit.
+async function clickEntry(page, selector) {
+  const receipt = await page.evaluateHandle(css=>(() => {
+    const target = document.querySelector(css);
+    const dcl = performance.getEntriesByType('navigation')[0]?.domContentLoadedEventStart;
+    let time = null;
+    const record = event => {
+      if (event.isTrusted && target?.contains(event.target) && dcl > 0) {
+        time = event.timeStamp - dcl;
+        window.removeEventListener('click', record, true);
+      }
+    };
+    window.addEventListener('click', record, true);
+    return () => time;
+  })(), selector);
+  try {
+    await page.locator(selector).click({timeout:4000});
+    const ms = await receipt.evaluate(read=>(()=>read())());
+    if (!Number.isFinite(ms) || ms < 0) throw Error('reviewed entry click time unavailable');
+    return ms;
+  } finally {
+    await receipt.dispose();
+  }
+}
+
 async function visit(browser,side,url) {
   const base=join(out,side);
   await mkdir(base);
   const page=await browser.newPage({viewport,deviceScaleFactor:1,locale:'en-US'});
   try {
-    const response=await page.goto(url,{waitUntil:'load',timeout:45000});
+    // A reviewed entry or immediate approach still needs the loaded page.
+    const scheduled = config.cadenceMs != null;
+    const waitUntil = scheduled && !entry && fromY===null ? 'domcontentloaded' : 'load';
+    const response=await page.goto(url,{waitUntil,timeout:45000});
     if (!response?.ok()) throw Error('navigation failed');
-    if (config.cadenceMs == null) await page.waitForTimeout(readyMs);
+    if (!scheduled) await page.waitForTimeout(readyMs);
     const documentUrl=page.url();
     if (documentUrl!==new URL(url).href) throw Error('unexpected navigation destination');
+    const clock=()=>page.evaluate(()=>(()=>performance.timeOrigin)());
+    const origin=await clock();
+    let dclEntryMs = null;
     if (entry) {
-      const before=await page.evaluate(probe);
-      if (before.url!==documentUrl || before.state!==entry.state) throw Error('entry does not match reviewed state');
+      let before=await page.evaluate(probe);
+      // Hydration may insert the reviewed button after load. Wait only for
+      // absence to resolve, never for a blocked or ambiguous target to clear.
+      if (scheduled && entry.state==='button' && before.state==='absent') {
+        const until=performance.now()+await remainingMs(page,readyMs);
+        while (before.state==='absent' && before.url===documentUrl && performance.now()<until) {
+          await page.waitForTimeout(Math.min(50,Math.max(0,until-performance.now())));
+          before=await page.evaluate(probe);
+        }
+        if (await remainingMs(page,readyMs)===0) throw Error('entry missed first slot');
+      }
+      if (before.url!==documentUrl || before.state!==entry.state || await clock()!==origin)
+        throw Error('entry does not match reviewed state');
       if (entry.state==='button') {
-        await page.locator(selector).click({timeout:4000});
+        dclEntryMs = await clickEntry(page, selector);
         const deadline=Date.now()+5000;
         while ((await page.evaluate(probe)).state!=='absent' && Date.now()<deadline) await page.waitForTimeout(80);
-        await page.waitForTimeout(readyMs);
+        // Scheduled readiness already includes time spent entering the page.
+        // Still require the reviewed button to disappear before proceeding.
+        if (!scheduled) await page.waitForTimeout(readyMs);
       }
       if (page.url()!==documentUrl || (await page.evaluate(probe)).state!=='absent') throw Error('entry failed to settle');
     }
-    const clock=()=>page.evaluate(()=>(()=>performance.timeOrigin)());
-    const origin=await clock();
     const identity=await page.evaluateHandle(visitIdentity,config.scrollRoot);
     if (fromY!==null) {
       await identity.evaluate((visit,y)=>(()=>visit.move(y))(),fromY);
@@ -459,27 +534,27 @@ async function visit(browser,side,url) {
       if (achieved.issue) throw Error(achieved.issue);
       if (Math.abs(achieved.scrollY-fromY)>1) throw Error('approach position not reached');
     }
+    // Retain the same reviewed probe, never its stale result. Bind it before
+    // the deadline so checking the entry needs no extra host-side wait.
+    const entryCheck = scheduled && entry ? await page.evaluateHandle(`(() => () => (${probe}))()`) : null;
     const recorder=await timedViewport(page);
     try {
       for (let i=0;i<positions.length;i++){
         const dir=join(base,String(i));
         await mkdir(dir);
-        if (config.cadenceMs != null) {
-          // Reschedule from the same navigation milestone, never from the last screenshot.
-          const age = await page.evaluate(()=>(() => {
-            const dcl = performance.getEntriesByType('navigation')[0]?.domContentLoadedEventStart;
-            return dcl > 0 ? performance.now() - dcl : null;
-          })());
-          if (!Number.isFinite(age) || age < 0) throw Error('DOMContentLoaded clock unavailable');
-          const remaining = readyMs + i * config.cadenceMs - age;
-          if (remaining > 0) await page.waitForTimeout(remaining);
+        if (scheduled) {
+          // Resolve every deadline from the document clock. Wait on the host
+          // so a page with custom timers cannot suppress the command.
+          const remaining = await remainingMs(page,readyMs + i * config.cadenceMs);
+          if (remaining > 0) await page.waitForTimeout(Math.ceil(remaining));
         }
-        const row=await visitPoint(page,dir,positions[i],identity,recorder);
+        const row=await visitPoint(page,dir,positions[i],identity,recorder,dclEntryMs,entryCheck);
         if (page.url()!==documentUrl || await clock()!==origin) throw Error('document changed during sweep');
         await write(join(dir,'observation.json'),{step:i,side,...row});
       }
     } finally {
       await recorder.close().catch(()=>{});
+      await entryCheck?.dispose();
       await identity.dispose();
     }
   } finally { await page.close(); }

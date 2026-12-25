@@ -258,92 +258,40 @@ def test_project_status_defaults_to_git_root_from_nested_directory(
     assert payload["hooksFile"] == str(project.resolve() / ".codex" / "hooks.json")
 
 
-def test_cli_merge_into_absent_file_creates_struct(tmp_path: _Path) -> None:
-    hooks = tmp_path / "hooks.json"  # does NOT exist
-    rc = _main(["merge", "--hooks-file", str(hooks), "--plugin", str(_plugin_file(tmp_path))])
-    assert rc == 0
-    data = _json.loads(hooks.read_text())
-    assert data["state"] == {}
-    assert any("ui_clone.hooks.pre_bash" in h["command"]
-               for e in data["hooks"]["PreToolUse"] for h in e["hooks"])
-
-
-def test_cli_merge_preserves_native_and_backs_up(tmp_path: _Path) -> None:
-    hooks = tmp_path / "hooks.json"
-    _write(hooks, _active())
-    rc = _main(["merge", "--hooks-file", str(hooks), "--plugin", str(_plugin_file(tmp_path))])
-    assert rc == 0
-    data = _json.loads(hooks.read_text())
-    assert data["state"] == _active()["state"]
-    cmds = [h["command"] for e in data["hooks"]["PreToolUse"] for h in e["hooks"]]
-    assert any("/omx/native/pretool-wrapper" in c for c in cmds)
-    assert any("ui_clone.hooks" in c for c in cmds)
-    assert (tmp_path / "hooks.json.bak").is_file(), "existing file must be backed up"
-
-
-def test_cli_merge_aborts_on_malformed_active_without_writing(tmp_path: _Path) -> None:
-    hooks = tmp_path / "hooks.json"
-    hooks.write_text("{not valid json", encoding="utf-8")
-    rc = _main(["merge", "--hooks-file", str(hooks), "--plugin", str(_plugin_file(tmp_path))])
-    assert rc != 0, "malformed active hooks must fail closed"
-    assert hooks.read_text() == "{not valid json", "file must be left untouched"
-
-
-def test_cli_merge_is_idempotent_on_disk(tmp_path: _Path) -> None:
-    hooks = tmp_path / "hooks.json"
-    _write(hooks, _active())
-    pf = _plugin_file(tmp_path)
-    _main(["merge", "--hooks-file", str(hooks), "--plugin", str(pf)])
-    _main(["merge", "--hooks-file", str(hooks), "--plugin", str(pf)])
-    assert len(_ui_clone_cmds(_json.loads(hooks.read_text()))) == 2
-
-
-def test_cli_remove_strips_ui_clone(tmp_path: _Path) -> None:
-    hooks = tmp_path / "hooks.json"
-    _write(hooks, _active())
-    pf = _plugin_file(tmp_path)
-    _main(["merge", "--hooks-file", str(hooks), "--plugin", str(pf)])
-    rc = _main(["remove", "--hooks-file", str(hooks)])
-    assert rc == 0
-    assert _json.loads(hooks.read_text()) == _active(), "remove must restore the original"
-
-
-def test_cli_remove_on_absent_file_is_noop(tmp_path: _Path) -> None:
-    hooks = tmp_path / "nope.json"
-    assert _main(["remove", "--hooks-file", str(hooks)]) == 0
-    assert not hooks.exists()
-
-
-def test_cli_merge_fails_closed_on_non_dict_active(tmp_path: _Path) -> None:
+def test_cli_enable_fails_closed_on_non_dict_active(tmp_path: _Path) -> None:
     """A valid-JSON-but-non-dict hooks file (e.g. a list) must NOT be discarded —
     fail closed (rc!=0) and leave it untouched, like the malformed-JSON path."""
-    hooks = tmp_path / "hooks.json"
+    hooks = tmp_path / ".codex" / "hooks.json"
+    hooks.parent.mkdir()
     hooks.write_text("[1, 2, 3]", encoding="utf-8")
-    rc = _main(["merge", "--hooks-file", str(hooks), "--plugin", str(_plugin_file(tmp_path))])
+    rc = _main(["enable", "--project-root", str(tmp_path)])
     assert rc != 0
     assert hooks.read_text() == "[1, 2, 3]", "non-dict active must be left untouched"
 
 
-def test_cli_merge_fails_closed_on_json_null_active(tmp_path: _Path) -> None:
+def test_cli_enable_fails_closed_on_json_null_active(tmp_path: _Path) -> None:
     """A file containing literal `null` is not a hooks object — fail closed, do
     not silently replace it (and there is no backup for null → data loss)."""
-    hooks = tmp_path / "hooks.json"
+    hooks = tmp_path / ".codex" / "hooks.json"
+    hooks.parent.mkdir()
     hooks.write_text("null", encoding="utf-8")
-    rc = _main(["merge", "--hooks-file", str(hooks), "--plugin", str(_plugin_file(tmp_path))])
+    rc = _main(["enable", "--project-root", str(tmp_path)])
     assert rc != 0
     assert hooks.read_text() == "null", "json-null active must be left untouched"
 
 
-def test_cli_remove_fails_closed_on_non_dict_active(tmp_path: _Path) -> None:
-    hooks = tmp_path / "hooks.json"
+def test_cli_disable_fails_closed_on_non_dict_active(tmp_path: _Path) -> None:
+    hooks = tmp_path / ".codex" / "hooks.json"
+    hooks.parent.mkdir()
     hooks.write_text('[{"command": "my-own-hook"}]', encoding="utf-8")
-    rc = _main(["remove", "--hooks-file", str(hooks)])
+    rc = _main(["disable", "--project-root", str(tmp_path)])
     assert rc != 0
     assert hooks.read_text() == '[{"command": "my-own-hook"}]', "must not wipe a non-dict file"
 
 
-def test_cli_remove_fails_closed_when_foreign_entry_would_shift(tmp_path: _Path) -> None:
-    hooks = tmp_path / "hooks.json"
+def test_cli_disable_fails_closed_when_foreign_entry_would_shift(tmp_path: _Path) -> None:
+    hooks = tmp_path / ".codex" / "hooks.json"
+    hooks.parent.mkdir()
     original = {
         "state": {"hooks.json:pre_tool_use:1:0": {"trusted_hash": "foreign"}},
         "hooks": {
@@ -368,14 +316,15 @@ def test_cli_remove_fails_closed_when_foreign_entry_would_shift(tmp_path: _Path)
     }
     _write(hooks, original)
 
-    assert _main(["remove", "--hooks-file", str(hooks)]) == 2
+    assert _main(["disable", "--project-root", str(tmp_path)]) == 2
     assert _json.loads(hooks.read_text(encoding="utf-8")) == original
 
 
-def test_cli_remove_fails_closed_when_foreign_hook_would_shift_within_entry(
+def test_cli_disable_fails_closed_when_foreign_hook_would_shift_within_entry(
     tmp_path: _Path,
 ) -> None:
-    hooks = tmp_path / "hooks.json"
+    hooks = tmp_path / ".codex" / "hooks.json"
+    hooks.parent.mkdir()
     original = {
         "hooks": {
             "PreToolUse": [
@@ -394,7 +343,7 @@ def test_cli_remove_fails_closed_when_foreign_hook_would_shift_within_entry(
     }
     _write(hooks, original)
 
-    assert _main(["remove", "--hooks-file", str(hooks)]) == 2
+    assert _main(["disable", "--project-root", str(tmp_path)]) == 2
     assert _json.loads(hooks.read_text(encoding="utf-8")) == original
 
 
@@ -433,7 +382,8 @@ def test_cli_write_failure_fails_closed_and_cleans_tmp(tmp_path: _Path, monkeypa
     """If the atomic write fails (e.g. os.replace raises), return the documented
     fail-closed rc=2, leave the original intact, and leak no .tmp file."""
     import ui_clone.codex_hooks_install as mod
-    hooks = tmp_path / "hooks.json"
+    hooks = tmp_path / ".codex" / "hooks.json"
+    hooks.parent.mkdir()
     _write(hooks, _active())
     original = hooks.read_text()
 
@@ -441,17 +391,18 @@ def test_cli_write_failure_fails_closed_and_cleans_tmp(tmp_path: _Path, monkeypa
         raise OSError("simulated disk failure")
 
     monkeypatch.setattr(mod.os, "replace", _boom)
-    rc = _main(["merge", "--hooks-file", str(hooks), "--plugin", str(_plugin_file(tmp_path))])
+    rc = _main(["enable", "--project-root", str(tmp_path)])
     assert rc == 2, "write failure must fail closed with rc=2"
     assert hooks.read_text() == original, "original must be intact on write failure"
-    assert not list(tmp_path.glob("hooks.json.tmp.*")), "no .tmp file may leak"
+    assert not list(hooks.parent.glob("hooks.json.tmp.*")), "no .tmp file may leak"
 
 
-def test_cli_merge_fails_closed_on_non_dict_hooks_subkey(tmp_path: _Path) -> None:
+def test_cli_enable_fails_closed_on_non_dict_hooks_subkey(tmp_path: _Path) -> None:
     """A top-level dict whose `hooks` key is a list (not an object) is corrupt —
     fail closed, do not raise AttributeError or wipe it."""
-    hooks = tmp_path / "hooks.json"
+    hooks = tmp_path / ".codex" / "hooks.json"
+    hooks.parent.mkdir()
     hooks.write_text('{"state": {}, "hooks": [1, 2, 3]}', encoding="utf-8")
-    rc = _main(["merge", "--hooks-file", str(hooks), "--plugin", str(_plugin_file(tmp_path))])
+    rc = _main(["enable", "--project-root", str(tmp_path)])
     assert rc != 0
     assert _json.loads(hooks.read_text()) == {"state": {}, "hooks": [1, 2, 3]}

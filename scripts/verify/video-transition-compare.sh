@@ -1810,12 +1810,11 @@ perform_action() {
     sleep "$RECORD_DURATION"
   elif [[ "$action" == click:* ]]; then
     local selector="${action#click:}"
-    local selector_json match_index click_receipt receipt_is_temporary click_center click_x click_y
+    local selector_json match_index click_receipt receipt_is_temporary click_center click_x click_y click_phase
     selector_json=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$selector")
     restore_visible_target_rect "$session" "$selector" "$TARGET_MEASURE_SELECTOR" "$target_rect" || return 2
     # Pointer-gesture handlers (Framer/motion onTap, pointerdown listeners) ignore
-    # a synthetic DOM click; press the real pointer at the target center when
-    # that point hit-tests to the target, else fall back to the DOM click.
+    # a synthetic DOM click. Require the same target before and after moving.
     click_x=-1; click_y=-1
     if [ -n "$target_rect" ] && click_center=$(target_center_from_rect "$target_rect" "$VIEW_W" "$VIEW_H"); then
       IFS=$'\t' read -r click_x click_y <<< "$click_center"
@@ -1853,49 +1852,59 @@ PY
       click_receipt=$(mktemp "${TMPDIR:-/tmp}/ui-clone-click-action.XXXXXX")
       receipt_is_temporary=1
     fi
-    if ! agent-browser --session "$session" eval "(() => {
-      const selector = $selector_json;
-      const matchIndex = $match_index;
-      try {
-        const matches = Array.from(document.querySelectorAll(selector));
-        const el = matches[matchIndex];
-        if (!el) {
-          return JSON.stringify({ found: false, clicked: false, selector, matchIndex, matchCount: matches.length });
+    for click_phase in before-move after-move; do
+      if [ "$click_phase" = after-move ] && ! agent-browser --session "$session" mouse move "$click_x" "$click_y" >/dev/null 2>&1; then
+        echo "UNMEASURABLE: pointer click dispatch failed"
+        [ "$receipt_is_temporary" = "0" ] || rm -f "$click_receipt" "$click_receipt.stderr"
+        return 2
+      fi
+      if ! agent-browser --session "$session" eval "(() => {
+        const selector = $selector_json;
+        const matchIndex = $match_index;
+        try {
+          const matches = Array.from(document.querySelectorAll(selector));
+          const el = matches[matchIndex];
+          if (!el) {
+            return JSON.stringify({ found: false, clicked: false, selector, matchIndex, matchCount: matches.length });
+          }
+          const pointX = $click_x;
+          const pointY = $click_y;
+          const hit = pointX >= 0 && pointY >= 0 ? document.elementFromPoint(pointX, pointY) : null;
+          const sameTarget = '$click_phase' === 'before-move' || window.__uiCloneVideoClickTarget === el;
+          if ('$click_phase' === 'before-move') window.__uiCloneVideoClickTarget = el;
+          const pointerHit = sameTarget && el.isConnected && !!hit && (hit === el || el.contains(hit));
+          return JSON.stringify({
+            found: true,
+            clicked: false,
+            dispatch: null,
+            pointerHit,
+            phase: '$click_phase',
+            pointX,
+            pointY,
+            selector,
+            matchIndex,
+            matchCount: matches.length,
+            connected: el.isConnected
+          });
+        } catch (error) {
+          return JSON.stringify({
+            found: false,
+            clicked: false,
+            selector,
+            matchIndex,
+            error: String(error && (error.stack || error.message) || error)
+          });
         }
-        const pointX = $click_x;
-        const pointY = $click_y;
-        const hit = pointX >= 0 && pointY >= 0 ? document.elementFromPoint(pointX, pointY) : null;
-        const pointerHit = !!hit && (hit === el || el.contains(hit));
-        if (!pointerHit) el.click();
-        return JSON.stringify({
-          found: true,
-          clicked: true,
-          dispatch: pointerHit ? 'pointer' : 'synthetic-click',
-          pointX,
-          pointY,
-          selector,
-          matchIndex,
-          matchCount: matches.length,
-          connectedAfterClick: el.isConnected
-        });
-      } catch (error) {
-        return JSON.stringify({
-          found: false,
-          clicked: false,
-          selector,
-          matchIndex,
-          error: String(error && (error.stack || error.message) || error)
-        });
-      }
-    })()" > "$click_receipt" 2> "$click_receipt.stderr"; then
-      echo "UNMEASURABLE: click action evaluation failed"
-      [ "$receipt_is_temporary" = "0" ] || rm -f "$click_receipt" "$click_receipt.stderr"
-      return 2
-    fi
-    if ! python3 - "$click_receipt" "$selector" "$match_index" <<'PY'
+      })()" > "$click_receipt" 2> "$click_receipt.stderr"; then
+        echo "UNMEASURABLE: click action evaluation failed"
+        [ "$receipt_is_temporary" = "0" ] || rm -f "$click_receipt" "$click_receipt.stderr"
+        return 2
+      fi
+      if ! python3 - "$click_receipt" "$selector" "$match_index" "$click_phase" <<'PY'
 import json
 import sys
 
+value = None
 try:
     value = json.load(open(sys.argv[1], encoding="utf-8"))
     for _ in range(4):
@@ -1910,7 +1919,8 @@ try:
     valid = (
         isinstance(value, dict)
         and value.get("found") is True
-        and value.get("clicked") is True
+        and value.get("clicked") is False
+        and value.get("pointerHit") is True
         and value.get("selector") == sys.argv[2]
         and value.get("matchIndex") == int(sys.argv[3])
         and isinstance(value.get("matchCount"), int)
@@ -1918,40 +1928,48 @@ try:
     )
 except (OSError, ValueError, TypeError, json.JSONDecodeError):
     valid = False
-raise SystemExit(0 if valid else 2)
+if not valid:
+    if isinstance(value, dict) and value.get("found") is True and value.get("pointerHit") is False:
+        print(f"UNMEASURABLE: click target is occluded or changed during {sys.argv[4]}")
+    else:
+        print("UNMEASURABLE: click action did not verify the intended target")
+    raise SystemExit(2)
 PY
-    then
-      echo "UNMEASURABLE: click action did not verify the intended target"
-      [ "$receipt_is_temporary" = "0" ] || rm -f "$click_receipt" "$click_receipt.stderr"
-      return 2
-    fi
-    if python3 - "$click_receipt" <<'PY'
-import json
-import sys
-
-try:
-    value = json.load(open(sys.argv[1], encoding="utf-8"))
-    for _ in range(4):
-        if isinstance(value, dict) and isinstance(value.get("data"), dict) and "result" in value["data"]:
-            value = value["data"]["result"]
-        elif isinstance(value, dict) and "result" in value:
-            value = value["result"]
-        elif isinstance(value, str):
-            value = json.loads(value)
-        else:
-            break
-    raise SystemExit(0 if isinstance(value, dict) and value.get("dispatch") == "pointer" else 1)
-except (OSError, ValueError, TypeError, json.JSONDecodeError):
-    raise SystemExit(1)
-PY
-    then
-      if ! { agent-browser --session "$session" mouse move "$click_x" "$click_y" >/dev/null 2>&1 \
-        && agent-browser --session "$session" mouse down left >/dev/null 2>&1 \
-        && agent-browser --session "$session" mouse up left >/dev/null 2>&1; }; then
-        echo "UNMEASURABLE: pointer click dispatch failed"
+      then
         [ "$receipt_is_temporary" = "0" ] || rm -f "$click_receipt" "$click_receipt.stderr"
         return 2
       fi
+    done
+    if ! { agent-browser --session "$session" mouse down left >/dev/null 2>&1 \
+      && agent-browser --session "$session" mouse up left >/dev/null 2>&1; }; then
+      agent-browser --session "$session" mouse up left >/dev/null 2>&1 || true
+      echo "UNMEASURABLE: pointer click dispatch failed"
+      [ "$receipt_is_temporary" = "0" ] || rm -f "$click_receipt" "$click_receipt.stderr"
+      return 2
+    fi
+    if ! python3 - "$click_receipt" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+value = json.load(open(path, encoding="utf-8"))
+for _ in range(4):
+    if isinstance(value, dict) and isinstance(value.get("data"), dict) and "result" in value["data"]:
+        value = value["data"]["result"]
+    elif isinstance(value, dict) and "result" in value:
+        value = value["result"]
+    elif isinstance(value, str):
+        value = json.loads(value)
+    else:
+        break
+value.update(clicked=True, dispatch="pointer")
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(value, handle)
+PY
+    then
+      echo "UNMEASURABLE: cannot write pointer click receipt"
+      [ "$receipt_is_temporary" = "0" ] || rm -f "$click_receipt" "$click_receipt.stderr"
+      return 2
     fi
     [ "$receipt_is_temporary" = "0" ] || rm -f "$click_receipt" "$click_receipt.stderr"
     sleep "$RECORD_DURATION"

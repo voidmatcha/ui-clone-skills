@@ -36,7 +36,9 @@ files against the archive. See `result.json` for the SHA-256, scenario
 names and count of checked relative file links. Link checks cover file
 paths, excluding fragments. Rubrics stay outside the agent context.
 
-Check `unavailableWithSkillOnly` before restricting context. It counts
+The local check exits with an error if selecting a single skill would
+break a relative link. The saved `result.json` still includes
+`unavailableWithSkillOnly`. It counts
 links from each entrypoint and from all its Markdown files, and lists
 the distinct targets outside that skill. In a single-skill run, inspect
 the downloaded solution files to confirm which guides reached the agent.

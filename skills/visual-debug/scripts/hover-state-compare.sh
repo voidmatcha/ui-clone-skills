@@ -2287,6 +2287,8 @@ JS
 )"
   PROBE_JS="${PROBE_JS/__SELECTORS_B64__/$PROBE_B64}"
   PROBE_SESSION="$SESSION-hsprobe${VP_SESSION_SUFFIX}"
+  # A target still covered by the intro reads as hidden, so wait out the measured intro.
+  PROBE_WAIT=$(( ($(intro_settle_wait_ms "$REF_DIR" 4000) + 999) / 1000 ))
   register_hover_session "$PROBE_SESSION"
   REF_PRESENT="{}"
   IMPL_PRESENT="{}"
@@ -2294,7 +2296,7 @@ JS
   if UI_CLONE_NAV_EVENTS="$REF_DIR/transitions/hover-presence-navigation-recovery.json" \
       ab_open_recover "$PROBE_SESSION" "$ORIG_URL" "hover-presence-ref${VP_LABEL:+ $VP_LABEL}" --quiet >> "$RESULT" 2>&1; then
     [ -n "$VP" ] && agent-browser --session "$PROBE_SESSION" set viewport "$VP_W" "$VP_H" >/dev/null 2>&1
-    sleep 4
+    sleep "$PROBE_WAIT"
     REF_PRESENT=$(agent-browser --session "$PROBE_SESSION" eval "$PROBE_JS" 2>/dev/null | python3 -c 'import sys,json
 raw=sys.stdin.read().strip()
 try:
@@ -2304,7 +2306,7 @@ try:
 except Exception:
     print("{}")')
     agent-browser --session "$PROBE_SESSION" open "$IMPL_URL" >/dev/null 2>&1
-    sleep 4
+    sleep "$PROBE_WAIT"
     IMPL_PRESENT=$(agent-browser --session "$PROBE_SESSION" eval "$PROBE_JS" 2>/dev/null | python3 -c 'import sys,json
 raw=sys.stdin.read().strip()
 try:

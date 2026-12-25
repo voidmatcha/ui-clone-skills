@@ -32,31 +32,18 @@ The CLI runs individual measurements and writes evidence files.
 implementation agent. A complete clone also requires implementation and
 source-bound verification.
 
-Use checkout commands while npm publishing is paused. See the
+Outside a checkout run the same commands with `npx ui-clone-cli`. See the
 [CLI contract](../docs/agent-cli.md#pick-the-smallest-useful-measurement)
 for arguments, output paths, and completion requirements.
 
 ### Can I install it with skills.sh?
 
-Yes. `npx skills add voidmatcha/ui-clone-skills` copies the selected skill
-directories and their bundled files. It does not run this project's dependency
-installer or include the shared `ui_clone` execution engine.
-
-A named-state capture can use a browser already available to the agent.
-Diagnosis can use supplied layout, timing or image measurements. A whole-site
-rebuild, recon, CLI recording or final QA needs a complete checkout or plugin
-installation and the relevant local dependencies.
-
-The [skill-only installation instructions](install.md#skillmd-only-copy-no-hooks)
-list these scopes and runtime setup. Hosts that do not register bundled hook
-manifests also lack the plugin completion guard.
-
-### Does it require MCP or WebMCP?
-
-No. The default workflow uses local browser automation and command-line tools.
-It requires no MCP server registration, WebMCP endpoint, or additional code on
-the reference website. A skill-only installation still needs its local runtime
-and browser dependencies. See [motion runtime setup](install.md#motion-runtime-in-installed-plugins).
+Yes. `npx skills add voidmatcha/ui-clone-skills` copies the skills. They fetch
+the matching measuring tool with `npx` when a task needs it. It needs Chrome
+and system programs such as `uv`, `ffmpeg` and ImageMagick.
+`npx ui-clone-cli doctor` names the missing programs. The
+[full installer](install.md) sets up everything at once and also registers the
+completion hooks, which a skills-only copy does not have.
 
 ### Can I use a video without access to the original page?
 
@@ -73,9 +60,16 @@ structure, styles, public assets, and observable animation behavior, then helps
 an agent implement and compare the result. This workflow fits a task with a
 specific reference page and measurable fidelity requirements.
 
-See [when to use it](../README.md#when-to-use-it) and the
-[open-source comparison](../README.md#how-it-compares-with-open-source-alternatives)
-for workflows with different inputs and outputs.
+Choose by the input you have and the output you need.
+
+| Starting point | Project to explore |
+| --- | --- |
+| Live URL and an implementation to rebuild or verify | [UI Clone Skills](../README.md) |
+| Screenshot, mockup or screen recording | [Screenshot to Code](https://github.com/abi/screenshot-to-code) |
+| A Next.js cloning template | [AI Website Cloner Template](https://github.com/JCodesMore/ai-website-cloner-template) |
+| Reusable design tokens | [designlang](https://github.com/Manavarya09/design-extract) |
+| A chat interface for generating a React app | [Open Lovable](https://github.com/firecrawl/open-lovable) |
+| An offline copy of website files | [GoClone](https://github.com/goclone-dev/goclone) |
 
 ### How is this different from `screenshot-to-code` or Anima / Builder.io / Plasmic?
 
@@ -85,7 +79,7 @@ inspection. A screenshot or design file can provide visual context, while the
 recorders require access to the live page to observe its runtime behavior.
 
 Choose an input-specific tool for screenshot-only or Figma-only work. See
-[the input guide](../README.md#when-to-use-it) and the
+[the project table](#how-is-this-different-from-v0--lovable--boltnew) and the
 [local motion pilot](../docs/motion-pilot.md) for the measured comparison scope.
 
 ### Does it work with Webflow / Framer / GSAP-built sites?
@@ -119,7 +113,7 @@ It requires a supported coding agent and local dependencies. The default
 workflow requires no separate OpenAI API key or additional model service.
 Your agent's account, subscription, and usage charges remain applicable.
 Node, Chrome, `agent-browser`, ImageMagick, `dssim`, `ffmpeg`, `uv`, and Python
-provide local recording and verification. See [requirements](../README.md#requirements).
+provide local recording and verification. See [requirements](install.md#requirements).
 
 ### What accuracy and benchmark results are available?
 
@@ -153,7 +147,7 @@ separates fixed-time images, response progress, scroll positions, and settled
 states. [Final completion](../docs/agent-cli.md#completion-tiers) also requires
 fresh evidence bound to the current implementation and declared scope.
 
-### How does the "no vision tokens" claim work — when *do* you use vision tokens?
+### When does it use vision tokens?
 
 Routine verification uses local pixel, style, structure, and motion measurements.
 The agent can inspect screenshots or diff images during diagnosis when those

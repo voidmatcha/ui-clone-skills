@@ -524,3 +524,21 @@ console.log(PROBE);
     assert inventory["visibleCandidates"] == int(case in {"button", "hover-rule", "react-handler", "inline-handler", "click-handler", "unregistered-interactive"})
     if case == "pointer-none":
         assert sample[".target"] == "hidden"
+
+
+@pytest.mark.parametrize(("intro_ms", "expected"), [(7653, "8"), (1200, "4"), (None, "4"), (90000, "15")])
+def test_presence_probe_waits_out_the_measured_intro(
+    tmp_path: Path, intro_ms: int | None, expected: str,
+) -> None:
+    """A menu still covered by the intro must not be recorded as hidden."""
+    source = SCRIPT.read_text(encoding="utf-8")
+    line = next(row for row in source.splitlines() if row.strip().startswith("PROBE_WAIT="))
+    assert source.count('sleep "$PROBE_WAIT"') == 2
+    (tmp_path / "recon.json").write_text(json.dumps({"introSettleMs": intro_ms}), encoding="utf-8")
+    helper = SCRIPT.parent / "lib" / "intro-settle.sh"
+    env = {k: v for k, v in os.environ.items() if k != "UI_CLONE_INTRO_SETTLE_MS"}
+    proc = subprocess.run(
+        ["bash", "-c", f'source "{helper}"\nREF_DIR="{tmp_path}"\n{line}\necho "$PROBE_WAIT"'],
+        env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert proc.stdout.strip() == expected, proc.stderr

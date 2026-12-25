@@ -52,7 +52,8 @@ def test_parse_bundles_detects_lenis_options(tmp_path: Path) -> None:
     bundles = tmp_path / "bundles"
     bundles.mkdir()
     (bundles / "main.js").write_text(
-        "const s=new Lenis({ lerp: 0.1, smoothWheel: true, duration: 1.2 });"
+        "const s=new Lenis({ lerp: 0.1, smoothWheel: true, duration: 1.2, "
+        "wheelMultiplier: 0.7, syncTouch: false, wrapper: viewport, infinite: false });"
     )
     plan = mod.parse_bundles(tmp_path)
     assert plan["bundlesScanned"] == 1
@@ -60,6 +61,9 @@ def test_parse_bundles_detects_lenis_options(tmp_path: Path) -> None:
     assert lenis, f"expected lenis extractions, got {plan['extractions']}"
     assert lenis[0]["source"] == "bundles/main.js"
     opts = lenis[0]["options"]
+    assert opts["wheelMultiplier"] == "0.7"
+    assert opts["wrapper"] == "viewport"
+    assert opts["syncTouch"] == opts["infinite"] == "false"
     assert "lerp" in opts and opts["lerp"].startswith("0.1")
     assert "smoothWheel" in opts
     assert "duration" in opts
@@ -862,3 +866,20 @@ def test_no_config_borrowed_from_adjacent_bundle(tmp_path: Path, prefix: str, su
     plan = mod.parse_bundles(tmp_path)
     assert not any(row.get('config') for row in plan['extractions'].get('gsap', []))
     assert not plan['extractions'].get('webflowIX2', {}).get('associations')
+
+
+def test_list_merges_renamed_copies_but_keeps_different_values(tmp_path: Path) -> None:
+    mod = _load_module()
+    bundles = tmp_path / 'bundles'
+    bundles.mkdir()
+    (bundles / 'a.js').write_text('gsap.to(e,{x:10,duration:.5,ease:n});var later=1;')
+    (bundles / 'b.js').write_text('gsap.to(t,{x:10,duration:.5,ease:r});')
+    (bundles / 'c.js').write_text('gsap.to(t,{y:10,duration:.5,ease:r});')
+    (bundles / 'd.js').write_text('gsap.to(t,{x:10,duration:.6,ease:r});')
+    lines = mod.list_calls(mod.parse_bundles(tmp_path))
+    assert lines == [
+        'gsap: 4 calls, 3 distinct',
+        '  a.js +1 more  gsap.to(e,{x:10,duration:.5,ease:n})',
+        '  c.js  gsap.to(t,{y:10,duration:.5,ease:r})',
+        '  d.js  gsap.to(t,{x:10,duration:.6,ease:r})',
+    ]

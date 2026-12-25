@@ -541,6 +541,7 @@ def test_recorded_missing_impl_directory_blocks_completion(tmp_path: Path) -> No
         "python -m ui_clone.fast recon https://x.test site s1",
         "node bin/ui-clone recon https://x.test site s1",
         "node bin/ui-clone fast recon https://x.test site s1",
+        "node .agents/skills/ui-reverse-engineering/scripts/ui-clone.mjs recon https://x.test site s1",
         "npx ui-clone-cli recon https://x.test site s1",
         "npx -y ui-clone-cli@latest fast recon https://x.test site s1",
         "ui-clone recon https://x.test site s1",
@@ -553,6 +554,9 @@ def test_all_cli_forms_resolve_ref_dir(tmp_path: Path, cmd: str) -> None:
 def test_qa_and_gpu_forms_resolve(tmp_path: Path) -> None:
     qa = "node bin/ui-clone qa https://a https://b comp s1"
     assert _default.target_ref_dir_for_ui_re_command(qa, tmp_path) == tmp_path / "tmp/ref/comp"
+    bridge = "node .agents/skills/ui-reverse-engineering/scripts/ui-clone.mjs"
+    assert _default.target_ref_dir_for_ui_re_command(f"{bridge} qa a b comp s", tmp_path) == tmp_path / "tmp/ref/comp"
+    assert _default.fast_invocation_args(["node", "other/ui-clone.mjs", "qa"]) is None
     gpu = "ui-clone gpu https://b comp s1"
     assert _default.target_ref_dir_for_ui_re_command(gpu, tmp_path) == tmp_path / "tmp/ref/comp"
 

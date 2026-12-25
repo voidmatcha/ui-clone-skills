@@ -126,10 +126,6 @@ case "$CLAUDE_PLUGIN_SRC" in
   "$HOME"/*) CODEX_PLUGIN_SOURCE_PATH="./${CLAUDE_PLUGIN_SRC#"$HOME"/}" ;;
   *) CODEX_PLUGIN_SOURCE_PATH="$CLAUDE_PLUGIN_SRC" ;;
 esac
-# Entries written before the move above still name the projection. Ownership and
-# removal must recognise them, or an upgrade would strand a marketplace entry this
-# installer wrote and then refuse to clean it up as "not ours".
-CODEX_PLUGIN_SOURCE_PATH_LEGACY="./plugins/$PLUGIN_NAME"
 # Build residue that must never reach a published plugin source.
 CLAUDE_PLUGIN_SRC_PRUNE="__pycache__ .pytest_cache .mypy_cache .ruff_cache node_modules .venv venv .DS_Store"
 # Secondary tripwire. The clean set measures ~6.4MiB; the repo root is ~50GB of
@@ -284,6 +280,14 @@ ensure_node_npm() {
 ensure_agent_browser() {
   if have agent-browser; then skip "agent-browser"; return; fi
   if npm list -g --depth=0 agent-browser >/dev/null 2>&1; then skip "agent-browser (via npm -g)"; return; fi
+  local node_version node_major
+  node_version="$(node --version 2>/dev/null || true)"
+  node_major="${node_version#v}"
+  node_major="${node_major%%.*}"
+  if ! [[ "$node_major" =~ ^[0-9]+$ ]] || [ "$node_major" -lt 22 ]; then
+    err "Installing agent-browser requires Node.js 22+ (found ${node_version:-unknown}). Upgrade from https://nodejs.org/ or use --no-deps with an existing browser setup."
+    return 1
+  fi
   act "Installing agent-browser globally via npm"
   npm install -g agent-browser
   ok "agent-browser"
@@ -465,7 +469,6 @@ register_marketplace() {
 
   prepare_plugin_projection || return
   prepare_claude_plugin_source || return
-  remove_legacy_claude_skill_links || return
   install_local_cli_bin || return
 
   # An unchanged marketplace path still needs the staging above to have run:
@@ -486,63 +489,6 @@ register_marketplace() {
   else
     skip "marketplace '$MARKETPLACE_NAME' already registered (or CLI declined re-add)"
   fi
-}
-
-remove_legacy_claude_skill_links() {
-  # Pre-plugin releases installed the three public skills directly under
-  # ~/.claude/skills. Claude resolves those skills ahead of the marketplace
-  # plugin, so they silently shadow the installed cache and make an external
-  # dogfood session read the checkout (or an old projection) instead. Remove
-  # only symlinks whose resolved target is one of this project's known roots;
-  # real directories and unknown links remain user-owned.
-  local legacy_root
-  legacy_root="$(claude_config_dir)/skills"
-  local skill dst resolved expected
-  [ -d "$legacy_root" ] || return 0
-
-  for skill in $CODEX_PUBLIC_SKILLS; do
-    dst="$legacy_root/$skill"
-    [ -L "$dst" ] || continue
-    resolved="$(cd "$dst" 2>/dev/null && pwd -P)" || continue
-    for expected in \
-      "$REPO_ROOT/skills/$skill" \
-      "$CODEX_PLUGIN_DIR/skills/$skill" \
-      "$CLAUDE_PLUGIN_SRC/skills/$skill"; do
-      [ -e "$expected" ] || continue
-      if [ "$resolved" = "$(cd "$expected" && pwd -P)" ]; then
-        rm -f "$dst"
-        ok "removed legacy Claude skill shadow $dst"
-        break
-      fi
-    done
-  done
-}
-
-remove_legacy_codex_skill_links() {
-  # Pre-plugin Codex installs linked the public skills directly under
-  # ~/.codex/skills. Codex now also discovers the plugin cache, so those links
-  # create an unnamespaced duplicate beside each plugin-owned skill. Remove
-  # only links that resolve to one of this project's known sources.
-  local legacy_root="${CODEX_HOME:-$HOME/.codex}/skills"
-  local skill dst resolved expected
-  [ -d "$legacy_root" ] || return 0
-
-  for skill in $CODEX_PUBLIC_SKILLS; do
-    dst="$legacy_root/$skill"
-    [ -L "$dst" ] || continue
-    resolved="$(cd "$dst" 2>/dev/null && pwd -P)" || continue
-    for expected in \
-      "$REPO_ROOT/skills/$skill" \
-      "$CODEX_PLUGIN_DIR/skills/$skill" \
-      "$CLAUDE_PLUGIN_SRC/skills/$skill"; do
-      [ -e "$expected" ] || continue
-      if [ "$resolved" = "$(cd "$expected" && pwd -P)" ]; then
-        rm -f "$dst"
-        ok "removed legacy Codex skill shadow $dst"
-        break
-      fi
-    done
-  done
 }
 
 # Claude Code keys an installation by marketplace, not by plugin name, so the
@@ -1292,8 +1238,7 @@ write_codex_personal_marketplace() {
   fi
 
   if ! MARKETPLACE_PATH="$marketplace" PLUGIN_NAME="$PLUGIN_NAME" \
-       PLUGIN_SOURCE_PATH="$CODEX_PLUGIN_SOURCE_PATH" \
-       PLUGIN_SOURCE_PATH_LEGACY="$CODEX_PLUGIN_SOURCE_PATH_LEGACY" python3 - <<'PY'
+       PLUGIN_SOURCE_PATH="$CODEX_PLUGIN_SOURCE_PATH" python3 - <<'PY'
 import json
 import os
 import stat
@@ -1303,7 +1248,6 @@ from pathlib import Path
 path = Path(os.environ["MARKETPLACE_PATH"]).expanduser()
 plugin = os.environ["PLUGIN_NAME"]
 source_path = os.environ["PLUGIN_SOURCE_PATH"]
-legacy_source_path = os.environ.get("PLUGIN_SOURCE_PATH_LEGACY", "")
 entry = {
     "name": plugin,
     "source": {
@@ -1472,42 +1416,6 @@ register_codex_marketplace() {
   fi
 }
 
-run_codex_hooks_manager() {
-  local python="" candidate
-  while IFS= read -r candidate; do
-    [ -n "$candidate" ] || continue
-    python="$candidate"
-    break
-  done < <(python_candidates)
-  if [ -z "$python" ]; then
-    warn "Python >=3.11 not found — cannot manage Codex hooks"
-    return 1
-  fi
-  PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" \
-    "$python" -m ui_clone.codex_hooks_install "$@"
-}
-
-cleanup_legacy_codex_hooks() {
-  # Releases through 0.7.36 merged ui-clone routes into the user-global hooks
-  # file. Current Codex plugins support bundled hooks again, but bundling the
-  # enforcement template would still make it run in unrelated sessions. Remove
-  # only ui-clone-owned legacy entries; project-local activation is handled by
-  # `ui-clone hooks enable` inside an actual clone workspace.
-  local hooks_file
-  hooks_file="${CODEX_HOME:-$HOME/.codex}/hooks.json"
-  if [ ! -f "$hooks_file" ] || ! grep -qF "ui_clone.hooks" "$hooks_file"; then
-    skip "no legacy global ui-clone hooks"
-    return 0
-  fi
-  act "Removing legacy global ui-clone hooks → $hooks_file"
-  if run_codex_hooks_manager remove --hooks-file "$hooks_file"; then
-    ok "Legacy global ui-clone hooks removed"
-  else
-    err "Legacy hook cleanup failed; $hooks_file left untouched"
-    return 1
-  fi
-}
-
 path_present() {
   [ -e "$1" ] || [ -L "$1" ]
 }
@@ -1599,22 +1507,6 @@ remove_owned_symlink() {
   elif path_present "$path"; then
     warn "preserving user-owned path: $path"
   fi
-}
-
-cleanup_retired_codex_agents() {
-  # Older releases installed these exact links. Their source adapters were
-  # retired, so dangling links must be removed without touching user adapters.
-  local agents_dir="${CODEX_HOME:-$HOME/.codex}/agents"
-  local name src dst
-  for name in bundle-analyzer generation-planner mismatch-diagnoser source-forensics visual-debug-iterator visual-debug-reviewer; do
-    src="$REPO_ROOT/.codex/agents/$name.toml"
-    dst="$agents_dir/$name.toml"
-    if [ ! -e "$src" ] && [ ! -L "$src" ] && [ -L "$dst" ] &&
-       [ "$(readlink "$dst")" = "$src" ]; then
-      rm -f "$dst"
-      ok "removed retired Codex agent $dst"
-    fi
-  done
 }
 
 public_skill_ownership_status() {
@@ -1943,8 +1835,7 @@ remove_codex_personal_marketplace_entry() {
   local result
   if ! result="$(
     MARKETPLACE_PATH="$marketplace" PLUGIN_NAME="$PLUGIN_NAME" \
-      PLUGIN_SOURCE_PATH="$CODEX_PLUGIN_SOURCE_PATH" \
-       PLUGIN_SOURCE_PATH_LEGACY="$CODEX_PLUGIN_SOURCE_PATH_LEGACY" python3 - <<'PY'
+      PLUGIN_SOURCE_PATH="$CODEX_PLUGIN_SOURCE_PATH" python3 - <<'PY'
 import json
 import os
 import stat
@@ -1954,7 +1845,6 @@ from pathlib import Path
 path = Path(os.environ["MARKETPLACE_PATH"]).expanduser()
 plugin = os.environ["PLUGIN_NAME"]
 source_path = os.environ["PLUGIN_SOURCE_PATH"]
-legacy_source_path = os.environ.get("PLUGIN_SOURCE_PATH_LEGACY", "")
 
 if path.is_symlink():
     try:
@@ -1990,7 +1880,7 @@ for item in plugins:
         and item.get("name") == plugin
         and isinstance(source, dict)
         and source.get("source") == "local"
-        and source.get("path") in {source_path, legacy_source_path}
+        and source.get("path") == source_path
     ):
         removed += 1
     else:
@@ -2037,8 +1927,7 @@ codex_personal_marketplace_entry_owned() {
   have python3 || return 1
 
   MARKETPLACE_PATH="$marketplace" PLUGIN_NAME="$PLUGIN_NAME" \
-    PLUGIN_SOURCE_PATH="$CODEX_PLUGIN_SOURCE_PATH" \
-       PLUGIN_SOURCE_PATH_LEGACY="$CODEX_PLUGIN_SOURCE_PATH_LEGACY" python3 - <<'PY'
+    PLUGIN_SOURCE_PATH="$CODEX_PLUGIN_SOURCE_PATH" python3 - <<'PY'
 import json
 import os
 from pathlib import Path
@@ -2056,8 +1945,7 @@ for item in data.get("plugins", []) if isinstance(data, dict) else []:
         and item.get("name") == os.environ["PLUGIN_NAME"]
         and isinstance(source, dict)
         and source.get("source") == "local"
-        and source.get("path") in {os.environ["PLUGIN_SOURCE_PATH"],
-                                   os.environ.get("PLUGIN_SOURCE_PATH_LEGACY", "")}
+        and source.get("path") == os.environ["PLUGIN_SOURCE_PATH"]
     ):
         raise SystemExit(0)
 raise SystemExit(1)
@@ -2081,29 +1969,8 @@ remove_plugin_projection() {
   local item src dst skill
 
   if [ -L "$CODEX_PLUGIN_DIR" ]; then
-    local projection_target
-    projection_target="$(readlink "$CODEX_PLUGIN_DIR")"
-    if [ "$projection_target" = "$REPO_ROOT" ] ||
-       is_ui_clone_plugin_source "$CODEX_PLUGIN_DIR"; then
-      rm -f "$CODEX_PLUGIN_DIR"
-      ok "removed legacy projection symlink $CODEX_PLUGIN_DIR"
-    else
-      warn "preserving user-owned path: $CODEX_PLUGIN_DIR"
-    fi
+    warn "preserving user-owned path: $CODEX_PLUGIN_DIR"
     return 0
-  fi
-
-  # Remove the whole-directory projection used by releases before project-local
-  # Codex hooks were separated from the plugin projection.
-  if [ -L "$CODEX_PLUGIN_DIR/.codex" ]; then
-    local legacy_codex_target
-    legacy_codex_target="$(readlink "$CODEX_PLUGIN_DIR/.codex")"
-    if [ "$legacy_codex_target" = "$REPO_ROOT/.codex" ]; then
-      rm -f "$CODEX_PLUGIN_DIR/.codex"
-      ok "removed legacy projection symlink $CODEX_PLUGIN_DIR/.codex"
-    else
-      warn "preserving user-owned path: $CODEX_PLUGIN_DIR/.codex"
-    fi
   fi
 
   for item in $CODEX_PLUGIN_PROJECTION_ITEMS; do
@@ -2145,19 +2012,11 @@ remove_install_marker() {
 
 uninstall_all() {
   section "Uninstall ui-clone-skills"
-  local hooks_file codex_entry_owned=0 claude_plugin_removed=0
+  local codex_entry_owned=0 claude_plugin_removed=0
   local CLAUDE_UNINSTALL_SOURCE=""
   local UNINSTALL_INCOMPLETE=0
-  hooks_file="${CODEX_HOME:-$HOME/.codex}/hooks.json"
   CLAUDE_UNINSTALL_SOURCE="$(claude_marketplace_source 2>/dev/null || true)"
   verify_public_skills_removable
-  if [ -f "$hooks_file" ] && grep -qF "ui_clone.hooks" "$hooks_file"; then
-    if run_codex_hooks_manager remove --hooks-file "$hooks_file"; then
-      ok "stripped ui-clone gate hooks from $hooks_file"
-    else
-      mark_uninstall_incomplete "could not strip gate hooks from $hooks_file"
-    fi
-  fi
   remove_owned_editable_install
   if codex_personal_marketplace_entry_owned; then
     codex_entry_owned=1
@@ -2203,7 +2062,6 @@ uninstall_all() {
     warn "Uninstall incomplete; retained remaining local artifacts for a safe retry."
     return 1
   fi
-  cleanup_retired_codex_agents
   remove_plugin_projection
   remove_install_marker
   warn "System dependencies and user-managed Codex config.toml settings were not installed by this script and were left in place."
@@ -2254,22 +2112,13 @@ main() {
     register_codex_marketplace || return 1
   fi
 
-  # Older releases copied the public skills into direct discovery roots. Remove
-  # those fallback surfaces only after the plugin cache has been proven to match
-  # the staged source. A missing CLI, --no-marketplace, or failed delivery must
-  # leave the last working direct installation intact.
+  # A skills-only copy in the shared agent directory would duplicate each
+  # plugin skill. Remove untouched copies only after the plugin cache has been
+  # proven to match the staged source. A missing CLI, --no-marketplace or a
+  # failed delivery must leave the last working copy intact.
   if [ "$CODEX_DELIVERY_PROVEN" -eq 1 ]; then
-    section "Legacy direct skill cleanup"
-    remove_legacy_codex_skill_links
+    section "Duplicate skill cleanup"
     remove_installed_public_skills migration
-  fi
-
-  # Older releases registered ui-clone hooks globally. Clean those entries on
-  # every Codex-targeted install, including --no-marketplace updates.
-  if [ "$INSTALL_CODEX" -eq 1 ]; then
-    section "Codex hook cleanup"
-    cleanup_legacy_codex_hooks
-    cleanup_retired_codex_agents
   fi
 
   # Install marker — lets inline preflight bash and shared scripts resolve the

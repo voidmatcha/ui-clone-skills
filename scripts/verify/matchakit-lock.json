@@ -1,0 +1,54 @@
+{
+  "motion-fit": {
+    "name": "@matchakit/motion-fit",
+    "version": "0.0.1",
+    "sha256": {
+      "assert.d.ts": "2802d1c1b0a08ae12838f6056d57035f69da9b1833bed2bad0fc924866d95176",
+      "assert.js": "3205eea41542a1afd3dba64a53fb5a6dc5971cd3711fa9a1588bcca5978d28c4",
+      "clock.js": "10b0492924b0bf7013ce966a521b9eb0681ebefc3b77bb8458495be2223e7418",
+      "compare.d.ts": "ee4359e55e63ab312bab8100ba35ba79296e459a5ddce9ccf6660468a66daad4",
+      "compare.js": "3217a7011a9b29261eeec9efb76f3650bc9429fd99b42fbe256a3ab7eb9c6fbd",
+      "cubic.js": "c3f20adb124a3e694ae09fdc37174f72ac9aae06cc5d482d1f6b68e9a87600d2",
+      "explain.js": "641ac763352f364a894cf5811cbce2b64143471e9d508286acb6bca85afee0b0",
+      "frame-gap.js": "5e51341156d6b30c799f2070e09524b51d4eee3642d5fd304f77e0cfc2bcdca2",
+      "index.d.ts": "b3b6b04cb5f314c58abc1ceffaa0f2a51897e15e225d54002f7d0bde4dd02a0b",
+      "index.js": "544da7a7f60d1887867b28dc2b0234d7673f8f157646badf083d14b98317ff42",
+      "inertia.js": "418ea5847e4946119bd633e4cd536041e9c39701c4478474af7a229f5b4c2b89",
+      "keyframes.js": "427e1044fec7f4d2b8ad5d5810d990327e146a7f99f15aa1adcf138165ff8c16",
+      "layer.js": "755656adb218c816d3cbad9a50805de3daeea9ee586f43fc49405b380fd05d41",
+      "legs.js": "bde68fc75c351e2123255dfe08fb4801e32a066cff714d0d4804a7e84bd7f911",
+      "linear.js": "6cf11931e96a57a8ca3ab114d1a15ae4371269538b55a99bde9f91f2003c33b3",
+      "live.js": "3f65957b031b571f49d14e783a945a1bb9c21a719e710d50b83f44fec52e0804",
+      "motion.js": "461eb877d1fa90bc5c8e4e5986758ad1852f4d911ba00f7a025dfafc822356e1",
+      "plan.js": "5d1ed95a5b7ac9c40760887a765cf268be90dc1f816f953e3b31f5c141359a2e",
+      "playback.js": "12383261ff9d999b4cafa8b7f1fc4b9e976c49dbbf75d211314d9ed550e0f707",
+      "probe.d.ts": "7630274e4496a395c476905d0846e1aeacaa45f542e9d381f557503994da2de4",
+      "probe.js": "bb8eb8ac96e8fd31aaa7b847104b844ba45b3a20fa312491048b1a0f1e4e9cc9",
+      "readback.js": "f34f539f41ecfa9937baac91fd6b5c361cbdf2957d7f2cc50f888b355826ec60",
+      "refinement.js": "2aff6ec2137e7d2801028b9b9edb25acf4bcb3023437a0b8b5d23f93aa90e3c6",
+      "samples.js": "9617d1cb5ac551cc5662e4a90c237cb8409ca13bc7ef048bc80336a6bfa69633",
+      "schedule.js": "b5df8f89c03ad3faf815887ff7a60f02f19a2f5155efc9749380fd5dac868ae9",
+      "scroll-report.js": "3f290380b00776fd04d1faa6884f1e0354b8c0f40e2ea381f2d80e094670f53c",
+      "seek.js": "2164d32b1bd1cd30a30c64a2d2f12f438167045fccb8cde419c5d31a756fbc42",
+      "segments.js": "56eec66234637419d502881f9af2bf8bbeddb11cb7443f7f5f63a59d5fad97bf",
+      "single.js": "9dbfb285625a706509635ac43bf43bb1cdaeaf9fa8204a49767e9a5380fa8198",
+      "spring.js": "dcf46e8cb49d6275c3621db01be3cf15ce3b66526bf4a3ace7d512fb4a30a27d",
+      "steps.js": "2c987b6541873d6c5caff4b57cfbbac587376c4397b2ed04e3ff53f5e35ec23f",
+      "subject.js": "12c80ba8c3b83203b41022bc71148dd8d13823fc362842c0144e423100015edb",
+      "timing.d.ts": "4d8e98a66f3179f312ba7965a28ae8ad256fa600779f7203dfd194f80511a953",
+      "timing.js": "c1c547965112c883fcb1b9de3085a5a6460180aef8ca3d30925706929d2f7259",
+      "track.js": "06d0a288b93e8769b1162887c5fe303845ca1679e7bea21bf17f687b3f433136",
+      "tween.js": "1eb304540a8eefba888ba9fe26c762d442b9f93238ccfcec702597eb18b4eab6",
+      "wheel.js": "8fb4ed3f22c9e84b6b0ca53efd608bc386e87b571b9f1608f3ea807e44229732",
+      "window.js": "5117866c0c62c1d1fea9fe87112b58b33578fb11b78f6a921e1ee97179c3b66f"
+    }
+  },
+  "capture-ready": {
+    "name": "@matchakit/capture-ready",
+    "version": "0.0.1",
+    "sha256": {
+      "index.d.ts": "48b20d2c47a4ed9a6702a5365d3c0f3f8406ca3b6f38ed1e052642e78648f5a3",
+      "index.js": "ced36526780fa7f48bc2d5efeef11145fd97cb2aa3d17aa6962d8f9cc16c1a6c"
+    }
+  }
+}

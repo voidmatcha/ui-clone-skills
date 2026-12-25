@@ -136,6 +136,77 @@ def _receipt(frame: Record, side: str, i: int, ms: int, options: Record) -> None
         raise ValueError(f"{side} has not reached the requested input position")
 
 
+def _css_receipt(arm: Record, side: str, enabled: bool) -> int:
+    """Reconcile cumulative CSS ownership with both sides of every shutter."""
+    receipt = arm.get("cssControl")
+    options = arm.get("options", {})
+    if not isinstance(options, dict) or (
+        "options" in arm and options.get("controlCss", False) is not enabled
+    ):
+        raise ValueError(f"{side} CSS control differs from the plan")
+    legacy = not enabled and "cssControl" not in arm
+    if legacy:
+        records = []
+    elif (
+        not isinstance(receipt, dict)
+        or receipt.get("enabled") is not enabled
+        or receipt.get("issues") != []
+        or not isinstance(receipt.get("records"), list)
+        or (not enabled and receipt["records"])
+    ):
+        raise ValueError(f"{side} missing or inconsistent CSS control receipt")
+    else:
+        records = receipt["records"]
+
+    starts: list[float] = []
+    for index, item in enumerate(records, 1):
+        if (
+            not isinstance(item, dict)
+            or type(item.get("id")) is not int
+            or item["id"] != index
+            or type(item.get("held")) is not bool
+            or not isinstance(item.get("timing"), dict)
+            or any(
+                type(item.get(key)) not in (int, float) or not math.isfinite(item[key])
+                for key in (
+                    "startMs",
+                    "rate",
+                    "initialCurrentTime",
+                    "lastRequestedTime",
+                    "lastReadBackTime",
+                )
+            )
+            or item["rate"] <= 0
+            or item["initialCurrentTime"] < 0
+            or (starts and item["startMs"] < starts[-1])
+            or not math.isclose(
+                item["lastRequestedTime"], item["lastReadBackTime"], rel_tol=0, abs_tol=1e-6
+            )
+        ):
+            raise ValueError(f"{side} invalid CSS animation clock at record {index}")
+        starts.append(item["startMs"])
+
+    # A finished effect stays in the ledger. An effect can start after a
+    # shutter at the same paused timestamp. Only strict bounds disprove it.
+    previous = 0
+    for frame in arm["frames"]:
+        count = frame.get("controlledAnimations", 0 if legacy else None)
+        after = frame["after"].get("controlledAnimations", 0 if legacy else None)
+        if (
+            type(count) is not int
+            or type(after) is not int
+            or count != after
+            or not previous <= count <= len(starts)
+            or (count and starts[count - 1] > frame["ms"])
+            or (count < len(starts) and starts[count] < frame["ms"])
+        ):
+            raise ValueError(f"{side} inconsistent CSS ownership at {frame['ms']} ms")
+        previous = count
+    if previous != len(starts):
+        raise ValueError(f"{side} CSS control receipt differs from the final shutter")
+    return previous
+
+
 def _timing(arms: Record) -> Record:
     onsets: Record = {}
     brackets: Record = {}
@@ -237,8 +308,14 @@ def compare_frames(out: Path, arms: Record, options: Record) -> Record:
                     or sum(_changed(f, frames[0]) and _changed(f, frames[-1]) for f in shown) < 2
                 ):
                     raise ValueError(f"{side} hidden subject never demonstrated a visible reveal")
+        controlled = options.get("controlCss", False)
+        if type(controlled) is not bool:
+            raise ValueError("Invalid CSS control setting")
+        counts = {side: _css_receipt(arms[side], side, controlled) for side in SIDES}
+        if controlled:
+            result["controlledAnimations"] = counts
         timing = result["timing"] = _timing(arms)
-    except (ValueError, KeyError, TypeError, IndexError) as exc:
+    except (ValueError, KeyError, TypeError, IndexError, OverflowError) as exc:
         issues.append(str(exc))
         result["rows"] = [{"ms": ms, "reason": str(exc)} for ms in times]
         return result

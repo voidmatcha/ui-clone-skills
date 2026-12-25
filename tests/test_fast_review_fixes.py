@@ -157,6 +157,7 @@ def test_qa_evidence_inside_impl_does_not_make_its_own_report_stale(
 
 def _patch_run_width(monkeypatch: pytest.MonkeyPatch, *, height: float, inner: int) -> None:
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _s: inner)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
@@ -268,6 +269,42 @@ def test_renamed_scroll_elements_measure_lower_slices_and_still_require_progress
         assert report["scrollIssueCode"] is None
 
 
+@pytest.mark.parametrize("grown,issue,expected", [
+    ({"r": 3000.0, "i": 3000.0}, None, [0, 900, 1800, 2700]),
+    ({"r": 3000.0, "i": 2000.0}, "document heights differ after scrolling", [0, 900, 1800]),
+    ({"r": 2000.0, "i": 2000.0}, None, [0, 900, 1800]),
+])
+def test_a_page_that_grows_while_scrolling_is_measured_to_its_new_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grown: dict[str, float], issue: str | None, expected: list[int],
+) -> None:
+    _patch_run_width(monkeypatch, height=2000.0, inner=1440)
+    positions = {"r": 0.0, "i": 0.0}
+
+    def height(session: str) -> float:
+        # A pinned section below 900 px adds its length once the page has reached it.
+        return grown[session] if positions[session] >= 900 else 2000.0
+
+    def scroll(session: str, offset: float) -> None:
+        positions[session] = offset
+        positions[session] = min(offset, height(session) - 900)
+
+    monkeypatch.setattr(qa, "_doc_height", height)
+    monkeypatch.setattr(qa, "_scroll_to", scroll)
+    monkeypatch.setattr(qa, "_scroll_position", lambda session: positions[session])
+    monkeypatch.setattr(qa, "repeated_slice_issue", lambda *a: (None, None))
+    monkeypatch.setattr(qa, "run_independent_calibration", lambda *a, **k: None)
+    report = qa.run_width(
+        "r", "i", 1440, ref_url="https://ref", impl_url="http://impl", ref_root=tmp_path,
+        recon=None, intro_settle_ms=None,
+        slice_threshold=qa.DEFAULT_SLICE_THRESHOLD, ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD,
+    )
+    assert [row["offset"] for row in report["slices"]] == expected
+    if issue is None:
+        assert report["scrollIssue"] is None and report["scrollStatus"] == "measured"
+    else:
+        assert issue in report["scrollIssue"] and report["pass"] is False
+
+
 # -- finding 5: failed screenshots are not a 0.0 stddev --------------------
 
 
@@ -276,6 +313,7 @@ def test_run_health_fails_when_screenshot_capture_fails(
 ) -> None:
     monkeypatch.setattr(qa, "_fetch_impl_page", lambda url, timeout=5.0: (200, "<html>hi</html>", None))
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
 
     def shot(session: str, path: Path) -> bool:

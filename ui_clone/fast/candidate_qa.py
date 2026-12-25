@@ -263,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scope", choices=("desktop", "responsive"), default="desktop")
     parser.add_argument("--ref-root", type=Path, default=Path("tmp/ref"))
     parser.add_argument("--entry-selector")
+    parser.add_argument("--entry-target")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     owned_lock: Path | None = None
@@ -311,6 +312,8 @@ def main(argv: list[str] | None = None) -> int:
             ]
             if args.entry_selector:
                 argv_qa += ["--entry-selector", args.entry_selector]
+            if args.entry_target:
+                argv_qa += ["--entry-target", args.entry_target]
             qa_exit = qa.main(argv_qa)
             completion_exit = completion.main(
                 [

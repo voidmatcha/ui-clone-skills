@@ -34,9 +34,21 @@ response and wall-clock loading. Report an unobserved 3D branch as a gap.
    `page.addInitScript` before navigation. At each predetermined time, read
    `window.__ucsCanvas2D(canvas)` and record the measured clock, scroll
    position and direction. Keep failed reads. The probe records vector
-   paths, text, image references and one level of canvas tiles. Unsupported
-   draws such as pixel writes, clipping, gradients or a budget overrun
-   require a separate implementation.
+   paths, text, image references and one level of canvas tiles. It snapshots
+   linear, radial and conic gradients at paint time, including the order
+   of repeated stops. Patterns, clipping, arbitrary pixel writes and budget
+   overruns still require a separate implementation.
+
+   When fractional CSS dimensions leave the clear rectangle less than one
+   backing pixel short, try `{verifyClearEdges: true}` on a separate visit.
+   The probe checks the last row and column for transparency before dropping
+   history. Pixel reads can change frame timing. Keep scoring visits unprobed.
+
+   For a dedicated noise layer, `measureGrain(canvas)` reports pixel statistics.
+   Use `drawUniformGrain(canvas, {width, height})` only if the source confirms
+   opaque uniform grayscale noise. Regenerate it at the observed cadence and
+   preserve CSS compositing. Record the raw pixel difference between random
+   realizations even when their distributions match.
 
    In the rebuilt page load the local font rules, await
    `loadCanvas2DFonts(pose)` and verify the matched faces. Supply a map from

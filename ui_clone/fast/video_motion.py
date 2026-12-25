@@ -9,6 +9,7 @@ import math
 import re
 import subprocess
 import sys
+from bisect import bisect_left
 from pathlib import Path
 from typing import Any
 
@@ -229,6 +230,9 @@ def compare(rows: list[Record], raw: bytes, arm: str, axis: str, issues: list[st
     samples = selected["samples"]
     times = [s["elapsedMs"] for s in samples]
     positions = [s["box"][axis] for s in samples]
+    track_gap = max(b - a for a, b in zip(times, times[1:]))
+    if track_gap > MAX_GAP_MS:
+        issues.append("track-sampling-gap")
     if rows[-1]["ms"] < times[-1]:
         issues.append("recording-ends-before-track")
     if rows[-1]["ms"] > times[-1]:
@@ -236,8 +240,15 @@ def compare(rows: list[Record], raw: bytes, arm: str, axis: str, issues: list[st
     measured = []
     for row in rows:
         row["expectedPx"] = row["deltaPx"] = None
+        row["expectedGapBefore"] = False
         if row["ms"] > times[-1]:
             continue
+        index = bisect_left(times, row["ms"])
+        if index > 0 and times[index] - times[index - 1] > MAX_GAP_MS:
+            row["expectedGapBefore"] = True
+            # Exact source observations remain usable on either side of the gap.
+            if row["ms"] != times[index]:
+                continue
         row["expectedPx"] = float(np.interp(row["ms"], times, positions) - positions[0])
         if row["px"] is not None:
             row["deltaPx"] = row["px"] - row["expectedPx"]
@@ -251,6 +262,7 @@ def compare(rows: list[Record], raw: bytes, arm: str, axis: str, issues: list[st
         "baselineSha256": digest,
         "sha256": hashlib.sha256(raw).hexdigest(),
         "trackEndMs": times[-1],
+        "trackMaxGapMs": track_gap,
         "paired": len(measured),
         "maxAbsPx": abs(worst["deltaPx"]) if worst else None,
         "worstMs": worst["ms"] if worst else None,

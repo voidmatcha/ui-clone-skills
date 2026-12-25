@@ -28,6 +28,7 @@ Record = dict[str, Any]
 _SIDES = ("ref", "impl", "repeat")
 _CAPTURE = Path(__file__).resolve().parents[2] / "scripts" / "extract" / "scroll-settle.mjs"
 _RECORDER = _CAPTURE.with_name("timed-viewport.mjs")
+_TIMING = _CAPTURE.parents[2] / "skills/ui-capture/scripts/capture-ready/index.js"
 
 
 def _sha(path: Path) -> str:
@@ -77,6 +78,12 @@ def _plan(args: argparse.Namespace) -> Record:
     ):
         raise ValueError("invalid observation window")
     cadence = getattr(args, "cadence_ms", None)
+    mode = "relative" if cadence is None else "scheduled"
+    if cadence == "auto":
+        # Freeze once, before visiting either page. A long endpoint can
+        # still miss a slot and must never shift the remaining deadlines.
+        cadence = args.timeout_ms + 1000
+        mode = "auto"
     if cadence is not None and not args.wait_ms + args.quiet_ms < cadence <= 30_000:
         raise ValueError("--cadence-ms must exceed wait plus quiet time and be at most 30000")
     qa_digest = _sha(args.qa) if args.qa else None
@@ -99,6 +106,7 @@ def _plan(args: argparse.Namespace) -> Record:
         inspect=args.inspect,
         readyMs=args.ready_ms,
         cadenceMs=cadence,
+        cadenceMode=mode,
         waitMs=args.wait_ms,
         quietMs=args.quiet_ms,
         timeoutMs=args.timeout_ms,
@@ -180,6 +188,31 @@ def _checked_frame(frame: Path, shot: Record) -> Path:
     if frame.is_symlink() or frame.stat().st_size > 64_000_000 or _sha(frame) != shot["sha256"]:
         raise ValueError("image digest mismatch")
     return frame
+
+
+def _capture_timing(sample: Record, wait_ms: int) -> Record:
+    """Recompute the diagnosis from the validated page interval, never host latency."""
+    start, end = sample["before"]["ms"], sample["after"]["ms"]
+    reasons = []
+    if start < wait_ms - 5:
+        reasons.append("early-start")
+    if start > wait_ms + 100:
+        reasons.append("late-start")
+    elif end > wait_ms + 100:
+        reasons.append("late-finish")
+    result: Record = dict(
+        schemaVersion=1, diagnosticOnly=True, acceptanceEligible=False,
+        status="outside-window" if reasons else "within-window", reasons=reasons,
+        startOffsetMs=start - wait_ms, finishOffsetMs=end - wait_ms, durationMs=end - start,
+    )
+    if "timing" in sample and sample["timing"] != result:
+        result["reportedTimingMismatch"] = True
+    phases = sample.get("hostMs")
+    if isinstance(phases, dict) and set(phases) == {"beforeRead", "screenshot", "afterRead"} and all(
+        type(ms) in (float, int) and 0 <= ms < math.inf for ms in phases.values()
+    ):
+        result["hostMs"] = phases
+    return result
 
 
 def _point(folder: Path, plan: Record, index: int) -> Record:
@@ -306,17 +339,24 @@ def _point(folder: Path, plan: Record, index: int) -> Record:
                 samples.pop(side, None)
     timing = row["fixedTiming"] = scroll_presence.fixed_timing(samples, plan)
     clock = row["fixedClock"] = scroll_clock.compare(samples, plan, index)
-    if plan.get("cadenceMs") is not None and clock["status"] != "within-window":
+    scheduled_miss = plan.get("cadenceMs") is not None and clock["status"] != "within-window"
+    if scheduled_miss:
         row["issues"].append("Requested document timing unresolved. Retain raw observations.")
     for side, sample in samples.items():
         if side not in timing["missing"]:
             row["visits"][side]["fixedAssets"] = [
                 sample[k].get("assets") for k in ("before", "after")
             ]
+            diagnostic = _capture_timing(sample, plan["waitMs"])
+            row["visits"][side]["captureTiming"] = diagnostic
+            if diagnostic.get("reportedTimingMismatch"):
+                row["issues"].append(f"{side} capture diagnostic disagrees with page times")
     if timing["outside"]:
         row["issues"].append(
             "fixed capture outside the time window: " + ", ".join(timing["outside"])
         )
+    if timing["status"] == "disjoint":
+        row["issues"].append("Fixed screenshots have no shared scroll-relative time.")
     if timing["missing"] and row["fixed"]["status"] == "measured":
         row["issues"].append("unverified fixed capture: " + ", ".join(timing["missing"]))
     row["status"] = (
@@ -332,7 +372,7 @@ def _point(folder: Path, plan: Record, index: int) -> Record:
     )
     row["selectorStates"] = scroll_presence.compare(samples, plan, y)
     row["videoStates"] = scroll_media.compare(samples, plan, y)
-    if plan.get("cadenceMs") is not None and clock["status"] != "within-window":
+    if scheduled_miss:
         for state in [*row["selectorStates"], *row["videoStates"]]:
             if state["status"] != "unresolved":
                 state["scrollRelativeStatus"] = state["status"]
@@ -388,6 +428,7 @@ def run(args: argparse.Namespace) -> Record:
         plan=plan,
         captureSha256=_sha(_CAPTURE),
         recorderSha256=_sha(_RECORDER),
+        timingSha256=_sha(_TIMING),
         issues=[],
         points=[],
         status="incomplete",
@@ -419,8 +460,16 @@ def run(args: argparse.Namespace) -> Record:
         report["issues"].append("capture script changed during the visits")
     if _sha(_RECORDER) != report["recorderSha256"]:
         report["issues"].append("fixed screenshot recorder changed during the visits")
+    if _sha(_TIMING) != report["timingSha256"]:
+        report["issues"].append("capture timing helper changed during the visits")
     if not report["issues"] and all(p["status"] == "observed" for p in report["points"]):
         report["status"] = "observed"
+    missed = [
+        i for i, point in enumerate(report["points"])
+        if point["fixedClock"]["status"] != "within-window"
+    ]
+    total = len(plan["positions"])
+    report["documentTiming"] = dict(withinWindow=total - len(missed), total=total, unresolved=missed)
     report["stateTransitions"] = scroll_presence.transitions(report["points"], report["issues"])
     if len(report["points"]) > 1:
         report["history"] = scroll_history.compare(report["points"], report["issues"])
@@ -458,8 +507,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--from-y", type=int)
     p.add_argument(
         "--cadence-ms",
-        type=int,
-        help="Schedule scrolls at ready-ms after DOMContentLoaded plus multiples of this interval",
+        type=lambda value: value if value == "auto" else int(value),
+        metavar="MS|auto",
+        help="Schedule scrolls from DOMContentLoaded + ready-ms. Auto uses timeout-ms + 1000.",
     )
     p.add_argument("--entry-selector", default="")
     p.add_argument("--qa", type=Path)
@@ -479,6 +529,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"scroll-settle: {exc}", file=sys.stderr)
         return 2
     print(f"scroll-settle: {result['status']} (diagnostic only), {args.out / 'report.html'}")
+    timing = result["documentTiming"]
+    print(f"Document timing within window for {timing['withinWindow']}/{timing['total']} scroll steps.")
+    if timing["unresolved"] and result["plan"]["cadenceMs"] is None:
+        print("For document-timed motion, keep this run and record a separate --cadence-ms auto sweep.")
     return 0 if result["status"] == "observed" else 2
 
 

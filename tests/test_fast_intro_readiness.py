@@ -113,6 +113,7 @@ def test_width_stops_before_measurements_if_either_intro_unready(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, blocked: str,
 ) -> None:
     monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda *_a: 1440)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda session, *_a: session != blocked)
     monkeypatch.setattr(qa, "_doc_height", lambda *_a: pytest.fail("unready height must not be measured"))
@@ -136,6 +137,7 @@ def test_unready_reload_is_excluded_from_calibration(monkeypatch: pytest.MonkeyP
 def test_health_stops_before_blank_check_when_intro_unready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(qa, "_fetch_impl_page", lambda *_a: (200, "<html>ok</html>", None))
     monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: False)
     monkeypatch.setattr(qa, "_screenshot", lambda *_a: pytest.fail("unready screenshot must not be graded"))
     result = qa.run_health("ref", "impl", "https://ref", "http://impl", tmp_path,
@@ -146,6 +148,7 @@ def test_health_stops_before_blank_check_when_intro_unready(monkeypatch: pytest.
 
 def test_gpu_stops_before_frame_capture_when_intro_unready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: False)
     monkeypatch.setattr(qa, "capture_motion_frames", lambda *_a, **_k: pytest.fail("unready GPU frames"))
     result = qa.check_gpu_surface("ref", "impl", {

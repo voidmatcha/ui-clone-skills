@@ -34,19 +34,6 @@ def test_inspect_fresh_decode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert json.loads((out / 'result.json').read_text())['wholeCloneCertified'] is False
 
 
-@pytest.mark.parametrize('command', ['inspect', 'recon'])
-def test_removed_discovery_option_fails_before_capture(command: str) -> None:
-    from ui_clone.fast import recon
-
-    args = ['https://example.com', '--webmcp']
-    with pytest.raises(SystemExit) as exc:
-        if command == 'inspect':
-            quick.parser().parse_args([command, *args])
-        else:
-            recon.parse_args(['https://example.com', 'page', 'removed-option', '--webmcp'])
-    assert exc.value.code == 2
-
-
 @pytest.mark.parametrize('source', [False, True])
 def test_compare_scope_and_source_binding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: bool) -> None:
     recon_calls, qa_calls = wire(monkeypatch)

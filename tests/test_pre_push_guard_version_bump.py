@@ -376,6 +376,28 @@ def test_missing_version_files_at_source_skips_gracefully(tmp_path: Path) -> Non
     assert "Cannot read any of the 6 version files" in proc.stderr
 
 
+def test_another_repository_with_its_own_package_json_is_not_checked(tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q", "-b", "main")
+    _git(other, "config", "user.email", "test@example.com")
+    _git(other, "config", "user.name", "Test")
+    (other / "package.json").write_text('{"version": "0.0.1"}')
+    _git(other, "add", "-A")
+    _git(other, "commit", "-q", "-m", "init")
+    result = _run_guard(other, None, f"cd {other} && git push origin main", cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+
+
+def test_removing_the_version_files_does_not_switch_the_checks_off(tmp_path: Path) -> None:
+    work = _make_repo_pushed_at(tmp_path, "0.7.7")
+    _git(work, "rm", "-q", "-r", "ui_clone", ".claude-plugin", ".codex-plugin", "pyproject.toml")
+    _git(work, "commit", "-q", "-m", "drop manifests")
+    result = _run_guard(work, None)
+    assert result.returncode == 2
+    assert "Version mismatch" in result.stderr
+
+
 def test_url_remote_still_enforces_bump(tmp_path: Path) -> None:
     # fable-20260911 round 6 follow-up review (MAJOR): the round-5 remote-
     # name validation (added to catch `-o ci.skip origin main`) rejected any

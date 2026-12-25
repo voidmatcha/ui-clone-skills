@@ -1,5 +1,315 @@
 # Changelog
 
+## [0.9.2] - 2026-12-25
+
+- Rewrite the README in four languages around what a new visitor needs first,
+  with a film of a demo page next to its rebuild. Requirements moved to the
+  install guide and the project comparison to the FAQ.
+
+- Ignore space around commas when `keyframes-diff` compares two values. A
+  browser keeps the text of a value with `var()` as written, so a minified
+  `var(--x),70vh` failed against `var(--x), 70vh`. Strings, unquoted urls and
+  custom properties are still compared exactly.
+
+- Print a read schedule for a stated width with `fit-motion --max-gap-ms`
+  before any check read. Its times sit on the declared clock tick, more
+  than a tick and a half from both training times, and rotate from gap to
+  gap, so a time read on a 1 ms clock is found again and never refused. The
+  plan names the width its reads reach, also after a seconds round trip,
+  the gaps it leaves unread and a missing `resolutionMs`. Report beside the
+  verdict in `readCoverage` how finely the time was read, and name a
+  seconds round-trip excess apart from a read that is really missing. Name
+  a read behind a clock refusal. The verdict and exit code are unchanged.
+
+- Test the motion library in Matchakit and only the skill's own commands
+  here. A hash check still fails when a vendored file is edited.
+
+- Describe the check of a paused animation step by step in the motion-fit
+  README, from the read spacing to the fields that decide and what to do
+  after a failed check. Halve the training step while the rows do not
+  predict each other within the budget, down to half the width. A test runs
+  the documented commands.
+
+- Add `check-motion.mjs`: one command that sorts the motion of a page element,
+  reads it, finds a curve and tests it on planned reads. It answers `match`,
+  `mismatch` or `not-measured` with a reason, and can compare a copy. Every
+  value read counts toward the answer.
+- Wait until 15 s of navigation time in ordinary recon, so that late consent
+  panels and delayed entries are surveyed.
+- Require Node.js 22 when `install.sh` installs agent-browser.
+- Ask for a review, without failing recon, when a page is too large for the
+  entry survey to scan whole.
+- Do not pass a canvas that never changes against a reference that changes only
+  slightly. The row is now incomplete.
+- Wait for the measured intro before the hover check decides that a target is
+  hidden.
+- Label components as captured markup when their opening comment declares it.
+- Add `python -m ui_clone.fast held`: it visits both pages twice with the clock
+  and films held and tells whether a failed slice comes from the clone or from
+  conditions that were not equal. It names the difference that stays within the
+  QA limits, and `--same-random` gives both pages the same random numbers. It
+  changes no score or verdict.
+- Show `check-motion`, an excerpt of a QA report and three common questions in
+  the README, and state that installation needs Node.js 22.
+- Keep a hover transition's timing when the browser draws a frame late. QA
+  could lose it and fail a correct clone.
+- Look again, for up to 2 s, when only one page has shown a reveal. One look
+  0.35 s after a scroll failed correct clones as "never reveals" on a slow
+  computer. An element that stays hidden still fails.
+- Compare reveals on pages with up to 1,919 hidden elements instead of 479. One
+  long page went from no reveal measured to 174 matched pairs.
+- Document `check-motion` in the CLI guide.
+- Start the held page clock at 1 ms instead of 0. Webflow interactions take a
+  start time of 0 for one that is not set, so their opening animation never moved
+  and `held` blamed the clone. Say when a browser cannot play a film.
+- Let the held page clock wait until observers and the work they start are done,
+  so that a script that starts when its element comes into view starts in the
+  same frame on every visit.
+- Do not list an unmeasurable slice as failed as well.
+- Cut the motion-fit guide from about 21,000 to 600 words. The sections moved
+  unchanged to `motion-fit/guide/`, and links name the new files.
+
+- Add `classifyMotion` and a guide that sort a motion before it is copied:
+  time-based, dependent on frames, varying between visits or not moving. The
+  guide names the measurement for each kind and what its result cannot claim.
+
+- Accept `--pixel-step` with `--motion` for positions that the browser cut to
+  a unit, such as 1/64 px for layout lengths in Chromium. Of 126 generated
+  easings cut that way, 126 instead of 81 return their `cubic-bezier`. The
+  error budget and every output without the flag stay as they were.
+
+- Add `skills/visual-debug/scripts/page-clock.mjs`. It holds a page's
+  animation frames, timers, clocks, CSS and Web Animations and moves them to
+  chosen times, so that motion drawn by a script can be read like a paused
+  animation. On 100 generated animations 98 clean ones passed their check,
+  against 43 from recordings at 60 Hz. Motion that depends on the frame rate
+  shows as a difference between two visits. Diagnostic only.
+
+- Accept `--max-gap-ms` beside `--holdout` for rows recorded while an
+  animation ran. A match becomes `partial` where no row was recorded for
+  longer than the stated time, and `holdout.gaps` says where. A recording
+  that had lost frames could hide a whole movement and still pass. Describe
+  in the motion-fit README how to split and check such a recording. Without
+  the flag nothing changes.
+
+- Say in a motion-fit refusal which rows it is about, the training rows or
+  those of `--holdout`, and name a time to look for: one out of order, one
+  planned without a row, one read but not planned, one outside the window
+  or one in both files. Start a JSON error with the name of the file. The
+  refusals, their exit codes and the start of every other message are
+  unchanged.
+
+- Suggest new readings for interpolation errors and sparse coverage.
+  Keep validation data separate. Check the declared input event and
+  distinguish fractional frame schedules from actual sampling gaps.
+
+- Share the Matchakit timing comparator with standalone visual-debug.
+  Report motion between scheduled targets, including opposite excursions
+  with identical endpoints and distance. Show both recorded and interpolated
+  timestamps at the largest discrepancy without changing SSIM or acceptance.
+
+- Compare fixed motion targets, random exit order and grain statistics
+  across independent visits. Keep missing observations and raw SSIM
+  separate. Preserve stagger order through overlapping cycles and withhold
+  phase timers across unobserved loading intervals.
+
+- Trace ordered Canvas 2D gradient stops and check fractional clears on
+  opt-in diagnostic visits. Add authored clock, daily theme and grain
+  helpers. Report video checkpoints separately from startup delays and
+  require a continuous frame history through the first advancing frame
+  before reporting startup latency.
+
+- Recheck the reviewed entry in the same browser task as the scheduled
+  scroll, closing the gap where an overlay could return between commands.
+
+- Preserve muted click-to-play video loading behavior and distinguish
+  the input clock from playback events and advancing frames. Restore a
+  stable root theme and reviewed section activation from repeated entry
+  observations, including a no-click control.
+
+- Rebuild vertical wheel damping and sampled easing from repeated live
+  controller observations. Generate user-triggered panel exits from two
+  reviewed reference visits and a no-click control. Follow muted hero
+  playback when revealing video behind an observed cover. Keep destination
+  access and motion verification independent.
+
+- Check for a shared capture interval across both original visits and
+  the clone. Record scroll, document and trusted entry-click clocks
+  separately. Preserve raw pixels when their timing is inconclusive.
+- Detect centered consent controls and entry screens inside locked app
+  shells. A solid-color screenshot cannot verify a visible entry button.
+
+- Separate cover SSIM from body measurements. Require verified access to
+  the same content landmark on layouts with a blocking entry. Count
+  unmeasurable screenshots as missing even when they retain raw scores.
+
+- Survey first-visit controls and late overlays before reloads or scroll.
+  Route entry choices for review, preserve hero motion and diagnose real
+  target access. Reject covered clicks before and after pointer movement.
+
+- Pin the shared JavaScript and TypeScript declarations for motion fitting
+  and capture diagnostics to reviewed Matchakit snapshots. Check both modules
+  before syncing and preserve the standalone skill CLIs and offline installs.
+- Check CSS animation receipts against both sides of every input-clock
+  screenshot. Keep missing records unresolved and show verified animation
+  counts per visit separately from native wheel evidence.
+- Diagnose movement between the frame callback and a second read at
+  the same virtual time and scroll position. Replay projected offsets
+  against observed event order and inspect effect clocks in milliseconds
+  or percentages. Keep the original callback score.
+- Compare every pair of repeated wheel visits on a common clock. Report
+  combined scroll and geometry results, incompatible frames, per-distance
+  coverage and initial layout drift. Isolate lost or recycled subjects
+  while retaining observations of the remaining roles. Verify a single
+  scroll direction against every training and confirmation frame when a
+  target is offscreen on return.
+- Compare planned wheel layers from the pre-input box through every scheduled
+  update. Report missing subjects, clock failures, scroll, layout and additional
+  motion separately. Rebind on return and record changed identity fields.
+- Support reversible geometry after a separate validation visit. Flag callback
+  sensitivity and conflicting offsets. Add an opt-in inertia fit for repeated
+  fixed-cadence runs with return history. These are diagnostic projections.
+
+- Identify display and wall clocks before wheel input. Retain both frames
+  of a corroborated sub-millisecond pair and report the repeated tick.
+  Keep uncertain clocks unresolved. Bound controller readiness reads and distinguish
+  destination rounding from comments and unrelated assignments.
+- Replay source-verified scroll thresholds, overlapping tweens, numeric
+  scrubs and reversal history. Keep controller, layer and combined results separate.
+- Use Node 22 for jobs installing the browser dependency. Keep Node 20
+  coverage for the base test job. Run Node regressions in bounded batches
+  with limited concurrency under pytest.
+
+### Evidence checks
+
+- Forward termination received during process startup once the capture
+  wrapper owns the child. Keep repeated signals from interrupting cleanup.
+
+- Separate the browser clock, scroll controller and moving layer geometry.
+  Add opt-in Chromium diagnostics for supported document scrollers and
+  independent wheel and layer projections. Reject stale settings and clean
+  up cancelled observations. These diagnostics cannot establish clone parity.
+
+- Preserve the output budget or deadline error when a scroll action exits
+  during cleanup. Surface permission failures for a running action.
+
+- Preserve complete readings from interrupted input probes for diagnosis.
+  Reject overlapping inputs of the armed type and keep incomplete runs
+  out of motion comparisons.
+
+- Record trusted pointer and wheel input separately from display ticks and
+  layout reads. Predict fixed-update or time-based decay from the source
+  rule and validate held-out frame positions separately from wall time.
+- Plan fresh reads at missing source keyframes or unstable intervals without changing a stored fit. Recheck source validation errors, folds and prediction counts in saved reports. Unresolved source positions keep explanations unverified.
+- Record drag state and visible layer geometry from pointer press through release and settling. Keep incomplete observations out of the comparator.
+- Compare discrete state changes across two reference visits and the implementation, preserving transition windows and missing coverage.
+- Recompute the document height check at completion and reject unsupported saved transform components and malformed sample indices.
+- Preserve CSS image uncertainty on visible targets, descendants and generated content without extra network requests.
+- Reject mixed subjects in direct curve fitting. Add optional `fit-motion --explain` and a diagnostic monotone interpolation helper.
+- Support standalone diagnostic help and report broken module links before dispatch.
+
+### Standalone skills
+
+- Fail the local Tessl pack check on links that disappear in a single-skill run and keep the audit report for diagnosis.
+- Run the private `motion-fit` and `capture-ready` 0.0.1 modules directly
+  from visual-debug and ui-capture with Node 20+. No registry access is needed.
+- Route a saved track or screenshot window with `diagnose`. Check matching
+  local modules with `doctor` before invoking a full installation. Preserve
+  missing helpers, inconclusive clocks and unverified fits in the result.
+
+### Capture and verification
+
+- Schedule a separate scroll sweep with `--cadence-ms auto`. Fix the input
+  interval before navigation and report how many steps met their document
+  deadlines across both reference visits and the implementation. Keep every
+  missed step, including a late entry or approach.
+- Measure time from the scroll command and bind a nested scroll root on the
+  first input. Distinguish changing reference content from an implementation
+  mismatch when comparing the identities of elements across scroll steps.
+- Compare declared hover properties such as height, font size and SVG fill.
+  Report missing transition endpoints and gaps in video reference tracks
+  as unresolved.
+- Distinguish a late scroll sample from a slow screenshot. Record host
+  timings separately from the page clock, bound Chromium screenshot
+  requests and release the font timer when readiness resolves.
+- Capture the visible document area at each scroll position when Chromium's
+  window is wider than the requested viewport. Include the layout read in
+  the screenshot deadline and retain any invalid frame as incomplete.
+- Attach [capture diagnostics](skills/ui-capture/scripts/capture-ready/README.md)
+  to failed input recordings. Report clipped targets, entering slides,
+  missing video frames and SVG animation coverage gaps without retrying
+  or changing the original verdict. The private capture package includes an
+  optional [Playwright attachment](skills/ui-capture/scripts/capture-ready/examples/after-failure.mjs)
+  for unexpected test failures.
+
+### Experimental motion fitting
+
+- Run [`ui-clone fit-motion`](skills/visual-debug/scripts/motion-fit/README.md) on saved
+  positions or a video report. Estimate easing, springs, delays, reversals,
+  holds and steps. Replay a suggestion with CSS, Motion or GSAP.
+- Check independent samples with `--holdout` and enforce a recorded sampling
+  plan with `--schedule`. Retain missing folds, timing uncertainty and errors
+  inside jump intervals. A suggested replay cannot establish clone fidelity.
+- Supply an optional `subjectKey` to reject a switch between carousel items
+  during a fit, a holdout or a seekable measurement.
+- Use `inspectPlaybackClocks` to compare the same live positions with a fixed
+  replay on both the input clock and the animation playhead. Report missing
+  observations and partial overlap separately.
+- Supply measured keyframes or a separate source clock. Keep requested times,
+  native readings and estimated positions distinct. For seekable recordings,
+  use spare reads to check short returns and changes between frames.
+- Compare synchronized traces, inspect the largest error and run independent
+  recordings in order with `--batch 1` or in parallel with `--batch 2` to
+  `--batch 4`. Both JavaScript packages remain private.
+
+### Maintenance
+
+- Install uv for lockfile verification and use a Python environment with pip
+  for Snyk. Keep security findings and unexpected scan errors blocking.
+- Handle empty environment arguments on older Bash versions. Start the
+  callback-order fixture on the first wheel input to isolate page startup.
+- Run browser checks for capture failures, motion probes and hover
+  transitions after CI installs the browser dependencies.
+- Test both Matchakit packages from locally packed archives.
+
+### Added
+
+- Install with one command: `npx skills add voidmatcha/ui-clone-skills`. A skill
+  that finds no plugin or checkout now runs the engine of its own release through
+  `npx --yes ui-clone-cli@0.9.2`. `ui-clone doctor` names missing system programs
+  with an install command for each.
+- Add `ui-clone check-motion` and `ui-clone root`.
+- Finish a clone with one short pass: `held`, then `qa`. Motion recordings run only on
+  request and are otherwise reported as not checked. The instructions no longer lead an
+  agent to retry unmeasurable rows or wait for a quieter computer.
+- Compare load animation and hover with `held --intro` and `held --hover`. Both pages are
+  photographed at equal times on one clock, so a busy computer does not matter. `held --moving` also compares 200 ms after
+  every scroll, which finds a reveal whose delay or speed is wrong.
+- Hold films that the page starts again as soon as they are paused, so `held` can answer on pages
+  with many films.
+- Add `bundle-extraction.sh <dir> --list`, which prints each distinct animation call in downloaded bundles
+  on one line. The clone skill now starts there instead of reading whole minified chunks.
+- Compare `held` rows in parallel. The results are the same.
+- Prepare and photograph both pages at the same time in QA, report progress on stderr and keep measured rows
+  in `slices/<width>/progress.json` when a run is stopped. A stopped run still has no verdict.
+- Put the pointer at the same place on both pages before QA photographs them. Hover checks could leave layers
+  that follow the pointer at different positions, which failed a matching clone.
+- Treat one hover color written as `lab()` on one page and `oklab()` on the other as equal. Colors more than
+  half an 8-bit step apart still differ.
+- Hold films that a script plays at one time on both pages before QA photographs a slice.
+  Films without an equal partner are compared as before, and the limits did not change.
+- Follow a page that grows while QA scrolls it. The new height sets the reachable offsets, and
+  the new end is compared too. One late offset no longer makes every slice unmeasurable.
+
+### Removed
+
+- Remove 40 scripts that no command, guide or other script used, with their tests.
+- Remove support for old installations: the installer no longer cleans up global
+  Codex hooks, linked skills, retired agents or marketplace paths written by
+  earlier releases. Uninstall those with the release that created them.
+- Remove `merge` and `remove` from the hook manager. Use `ui-clone hooks enable`
+  and `disable` inside a project.
+
 ## [0.9.1] - 2026-12-20
 
 - Fix the downloaded installer so a temporary script finds or clones the

@@ -24,8 +24,8 @@ def test_click_actions_use_target_roi_and_restore_it_before_dispatch() -> None:
         in click_branch
     )
     assert 'capture_action_onset "$session" "$action_onset_file"' in click_branch
-    assert click_branch.index("restore_visible_target_rect") < click_branch.index("el.click()")
-    assert click_branch.index("capture_action_onset") < click_branch.index("el.click()")
+    assert click_branch.index("restore_visible_target_rect") < click_branch.index("mouse down left")
+    assert click_branch.index("capture_action_onset") < click_branch.index("mouse down left")
 
 
 def test_click_actions_press_real_pointer_when_center_hits_target() -> None:
@@ -38,14 +38,63 @@ def test_click_actions_press_real_pointer_when_center_hits_target() -> None:
 
     assert 'target_center_from_rect "$target_rect" "$VIEW_W" "$VIEW_H"' in click_branch
     assert "document.elementFromPoint(pointX, pointY)" in click_branch
-    assert "if (!pointerHit) el.click();" in click_branch
-    assert "dispatch: pointerHit ? 'pointer' : 'synthetic-click'" in click_branch
-    assert 'value.get("dispatch") == "pointer"' in click_branch
+    assert "el.click()" not in click_branch
+    assert "window.__uiCloneVideoClickTarget === el" in click_branch
+    assert "sameTarget && el.isConnected" in click_branch
+    assert "for click_phase in before-move after-move" in click_branch
+    assert 'value.get("pointerHit") is True' in click_branch
+    assert 'value.update(clicked=True, dispatch="pointer")' in click_branch
     move = click_branch.index('mouse move "$click_x" "$click_y"')
     down = click_branch.index("mouse down left")
     up = click_branch.index("mouse up left")
-    assert click_branch.index("capture_action_onset") < move < down < up
+    recheck = click_branch.index("const sameTarget")
+    assert click_branch.index("capture_action_onset") < move < recheck < down < up
     assert "UNMEASURABLE: pointer click dispatch failed" in click_branch
+
+
+@pytest.mark.parametrize("blocked", ["initial", "after-move", "none"])
+def test_click_shell_only_presses_after_both_hit_tests(tmp_path: Path, blocked: str) -> None:
+    script = VIDEO_COMPARE.read_text(encoding="utf-8")
+    function = "perform_action() {" + script.split("perform_action() {", 1)[1].split(
+        "\n}\n\nparse_record_timing_eval()", 1
+    )[0] + "\n}\n"
+    rect = tmp_path / "rect.json"
+    rect.write_text('{"matchIndex": 0}')
+    receipt = tmp_path / "receipt.json"
+    calls = tmp_path / "calls.txt"
+    harness = tmp_path / "click.sh"
+    harness.write_text(
+        "set -euo pipefail\n"
+        'TARGET_MEASURE_SELECTOR=""; VIEW_W=1440; VIEW_H=900; PRE_ACTION_WAIT=0; RECORD_DURATION=0\n'
+        'restore_visible_target_rect() { return 0; }\n'
+        'capture_action_onset() { return 0; }\n'
+        'target_center_from_rect() { printf "10\\t20\\n"; }\n'
+        'agent-browser() {\n'
+        '  shift 2; printf "%s\\n" "$1 ${2:-}" >> "$CALLS"\n'
+        '  if [ "$1" = eval ]; then\n'
+        '    local hit=true\n'
+        '    if [ "$BLOCKED" = initial ] || { [ "$BLOCKED" = after-move ] && [[ "$2" == *"const sameTarget = \'after-move\'"* ]]; }; then hit=false; fi\n'
+        '    printf \'{"found":true,"clicked":false,"pointerHit":%s,"selector":"#btn","matchIndex":0,"matchCount":1}\\n\' "$hit"\n'
+        '  fi\n'
+        '}\n'
+        + function + 'perform_action test "click:#btn" "$1" "$2"\n'
+    )
+    result = subprocess.run(
+        ["bash", str(harness), str(rect), str(receipt)], capture_output=True, text=True,
+        env={**os.environ, "BLOCKED": blocked, "CALLS": str(calls)}, check=False, timeout=10,
+    )
+    recorded = calls.read_text()
+    value = json.loads(receipt.read_text())
+    if blocked == "none":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "mouse down" in recorded and "mouse up" in recorded
+        assert value["clicked"] is True and value["dispatch"] == "pointer"
+    else:
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert "UNMEASURABLE" in result.stdout
+        assert "mouse down" not in recorded and "mouse up" not in recorded
+        assert value["clicked"] is False
+        assert ("mouse move" in recorded) == (blocked == "after-move")
 
 
 def test_selector_scroll_settle_waits_for_lenis_to_stop() -> None:

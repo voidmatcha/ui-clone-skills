@@ -102,6 +102,61 @@ a residual within 5% of travel and a 0.5 px lead over the next fit. Trimming
 changes the result. A recording alone cannot identify the authored function,
 spring constants, library or DOM.
 
+To estimate easing, a spring or multiple motion segments, use the
+[local curve fitter](../skills/visual-debug/scripts/motion-fit/README.md) on the same recording.
+
+```bash
+node bin/ui-clone fit-motion evidence/label-video/video.json
+```
+
+Read `selected` for the suggested playback curve. A `windowed` result
+includes idle time in its CSS. Inspect `windowed.active` for the moving part
+and `windowed.reasons` for uncertainty. A `steps` result needs repeated
+plateaus and an observed final jump. An accurate replay can have several
+plausible control points.
+Inspect `validation.status` and `validation.worstMs` before reusing a fit.
+An unstable fit can agree at both endpoints. Record more frames between
+`validation.worst.previousMs` and `validation.worst.nextMs`. Compare the
+pooled error with `validation.nonEndpoint` when long pauses dominate.
+This second statistic excludes positions equal to the first or last position.
+A `spring` estimates stiffness and damping per unit mass under a
+zero-initial-velocity model. A `segments` result keeps separate movements
+and holds in `segments.parts`. Pass `--axis x` or `--axis y` for XY reports.
+For `independent-leg-easing` in `segments.reasons`, compare each part's
+start time and position with observations on both sides of the join.
+`estimated-boundaries-vary` indicates a partition or timing change during
+validation. Preserve the original clock when you remeasure that interval.
+For a recording split into training and reserved frames, run
+`node bin/ui-clone fit-motion train.json --holdout between.json`. Keep
+the original time origin and reserve at least one point inside each
+training interval. If the sample times were chosen in advance, add
+`--schedule times.json`. Store the two lists as
+`{"fit":[0,20,40],"holdout":[5,15,25,35]}` in milliseconds. Build the plan
+before capture so a dropped observation cannot silently change the test.
+Recheck the suggested CSS in the browser as well.
+
+For one seekable reference, use
+[`fitSeekableMotion`](../skills/visual-debug/scripts/motion-fit/guide/clocks.md#fit-a-seekable-reference).
+It measures positions at known keyframes and reserves midpoints before
+fitting. Compare the fixed `reserved.comparison` with the combined
+`fit.holdout.comparison`. Retain any miss inside `segments.jumpBrackets`.
+For saved training observations, `--keyframes frames.json` accepts a sorted
+array of measured timestamps in milliseconds. For independently recorded
+runtime times, use `--source-keyframes frames.json` instead. Compare
+`sourceTiming.validation` with the original `validation` on the same
+positions. Preserve unresolved jumps and the separate holdout score.
+For an isolated Web Animation, [probe its clock](../skills/visual-debug/scripts/motion-fit/guide/clocks.md#inspect-the-clock-at-an-exact-jump)
+and pass `--source-clock clock.json`. Compare time-only and progress-assisted
+predictions on the same positions. Track the cost of extra timing probes.
+
+For a paused, seekable pair, use the checkout's
+[`probeMotion` example](../skills/visual-debug/scripts/motion-fit/guide/checking.md#check-motion-between-frames)
+to investigate a brief jump between scheduled frames. Keep the planned
+times and give both tracks the same extra requests. Include keyframe times
+from moving ancestors if they share that clock. Save the peak, request
+order and any contradicted rate assumption separately from the original
+test. A recording alone cannot supply new measurements.
+
 ### What if the patch travels diagonally or overshoots?
 
 Use a single two-dimensional search for each timestamp. For example, on a

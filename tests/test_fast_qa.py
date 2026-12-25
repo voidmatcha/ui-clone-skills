@@ -1104,6 +1104,7 @@ def test_run_width_repeated_slices_guard(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str,
 ) -> None:
     monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _s: 390)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
     monkeypatch.setattr(qa, "_doc_height", lambda _s: 900.0 if mode == "flat_short" else
@@ -1182,6 +1183,7 @@ def test_run_width_without_recon_skips_sections_and_gpu(monkeypatch: pytest.Monk
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
     monkeypatch.setattr(qa, "live_canvas_rects", lambda session, selectors: [])
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: False)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
@@ -1222,6 +1224,7 @@ def test_run_width_stops_when_virtual_scroll_does_not_advance(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(qa, "_open_at_width", lambda *a: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _session: 1440)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a: None)
     monkeypatch.setattr(qa, "_doc_height", lambda _session: 42936.0)
@@ -1309,6 +1312,7 @@ def test_run_width_marks_uncovered_virtual_content_without_erasing_top_slice(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(qa, "_open_at_width", lambda *a: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _session: 390)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a: None)
     monkeypatch.setattr(qa, "_doc_height", lambda _session: 900.0)
@@ -1341,6 +1345,7 @@ def test_scroll_coverage_lists_only_captured_offsets_after_driver_stalls(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(qa, "_open_at_width", lambda *a: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _session: 390)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a: None)
     monkeypatch.setattr(qa, "_doc_height", lambda _session: 2700.0)
@@ -1392,6 +1397,7 @@ def test_check_gpu_surface_compares_the_region_not_the_selector(monkeypatch: pyt
         "status": "observed", "hidden": False, "visibilityState": "visible",
     })
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_scroll_to", lambda *a, **k: None)
     monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
 
@@ -1474,6 +1480,7 @@ def test_variants_flag_reads_recon() -> None:
 
 def test_missing_section_selector_does_not_fail_width(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
     monkeypatch.setattr(qa, "live_canvas_rects", lambda session, selectors: [])
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: False)
@@ -1560,6 +1567,7 @@ def test_slice_checks_dom_layer_and_rendered_canvas_separately(monkeypatch: pyte
 
 def test_unaligned_variant_makes_palette_inconclusive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
@@ -1734,6 +1742,16 @@ def test_dom_strategy_components_and_unknown(tmp_path: Path) -> None:
     (src / "Hero.tsx").write_text("export const Hero = () => <section>Hi</section>\n")
     assert qa.detect_dom_strategy(tmp_path) == {"strategy": "components"}
     assert qa.detect_dom_strategy(None) == {"strategy": "unknown"}
+    report = qa.build_markdown({"component": "c", "domStrategy": {"strategy": "components"}, "widths": {}})
+    assert "found only when a source comment says so" in report
+
+
+def test_dom_strategy_reads_a_declared_capture_converted_to_components(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "About.tsx").write_text("// Captured markup of the About region.\nexport const About = () => <section />\n")
+    (src / "Nav.tsx").write_text("export const Nav = () => <nav />\n// Captured markup is not used here.\n")
+    assert qa.detect_dom_strategy(tmp_path) == {"strategy": "captured-markup", "markup": ["src/About.tsx"]}
 
 
 def test_gpu_liveness_rejects_dead_canvas_over_a_shader() -> None:
@@ -1983,6 +2001,7 @@ def test_run_health_skips_browser_checks_when_impl_unreachable(monkeypatch: pyte
     monkeypatch.setattr(qa, "_fetch_impl_page", lambda url, timeout=5.0: (None, "", "connection refused"))
     opened = []
     monkeypatch.setattr(qa, "_open_at_width", lambda session, url, width: opened.append((session, width)))
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     health = qa.run_health("ref-s", "impl-s", "https://ref", "http://impl", tmp_path, impl_root=None, intro_settle_ms=None)
     assert health["pass"] is False
     names = {c["name"]: c for c in health["checks"]}
@@ -2000,6 +2019,7 @@ def test_run_health_runs_all_checks_when_reachable(
     opened: list[int] = []
     monkeypatch.setattr(qa, "_fetch_impl_page", lambda url, timeout=5.0: (200, "<html>hi</html>", None))
     monkeypatch.setattr(qa, "_open_at_width", lambda session, url, width: opened.append(width))
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
@@ -2033,6 +2053,7 @@ def test_band_width_checks_dom_layer_only(monkeypatch: pytest.MonkeyPatch, tmp_p
     """Desktop-band widths (1024/1280/1600) catch layouts that break between
     breakpoints; they skip the loose rendered-canvas check."""
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1280)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
@@ -2075,6 +2096,7 @@ def test_band_widths_parse_and_disable() -> None:
 
 def test_failing_page_check_fails_the_width(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: True)

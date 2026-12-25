@@ -38,10 +38,6 @@ class _Terminated(Exception):
     """Raised by the wrapper's SIGTERM handler to enter group cleanup."""
 
 
-def _on_sigterm(_signum: int, _frame: object) -> None:
-    raise _Terminated
-
-
 def _stop_group(proc: subprocess.Popen[bytes], sig: signal.Signals) -> None:
     try:
         os.killpg(proc.pid, sig)
@@ -90,16 +86,35 @@ def main(argv: list[str]) -> int:
     # start_new_session=True → child becomes its own session/process-group
     # leader. killpg(pgid, SIG) then reaches every descendant the child
     # spawned, not just the immediate PID.
-    try:
-        proc = subprocess.Popen(cmd, start_new_session=True)
-    except (OSError, FileNotFoundError) as exc:
-        print(f"run_with_timeout: cannot exec {cmd[0]!r}: {exc}", file=sys.stderr)
-        return 125
+    # A fast child can already be running while the parent is still in
+    # Popen. Defer termination until we own the handle, and never interrupt
+    # cleanup when a caller sends another SIGTERM.
+    pending = False
+    waiting = False
 
-    previous_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+    def on_sigterm(_signum: int, _frame: object) -> None:
+        nonlocal pending
+        if pending:
+            return
+        pending = True
+        if waiting:
+            raise _Terminated
+
+    previous_sigterm = signal.signal(signal.SIGTERM, on_sigterm)
     try:
         try:
-            return proc.wait(timeout=seconds)
+            proc = subprocess.Popen(cmd, start_new_session=True)
+        except OSError as exc:
+            print(f"run_with_timeout: cannot exec {cmd[0]!r}: {exc}", file=sys.stderr)
+            return 125
+        try:
+            try:
+                waiting = True
+                if pending:
+                    raise _Terminated
+                return proc.wait(timeout=seconds)
+            finally:
+                waiting = False
         except _Terminated:
             _stop_group(proc, signal.SIGTERM)
             return 143

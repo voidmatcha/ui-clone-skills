@@ -39,6 +39,7 @@ def _axis_values(
                 **{key: _number(sample.get(key)) for key in ("ms", "px", "expectedPx", "deltaPx")},
                 "reason": str(sample.get("reason") or ""),
                 "gapBefore": bool(sample.get("gapBefore")),
+                "expectedGapBefore": bool(sample.get("expectedGapBefore")),
             }
         )
     axis = str(report.get("axis")) if report.get("axis") in {"x", "y"} else "unknown"
@@ -95,7 +96,7 @@ def _axis_values(
             if xy is None:
                 connected = False
                 continue
-            if sample["gapBefore"]:
+            if sample["gapBefore"] or (key == "expectedPx" and sample["expectedGapBefore"]):
                 connected = False
             x, y = xy
             commands.append(f"{'L' if connected else 'M'}{x:.3f},{y:.3f}")

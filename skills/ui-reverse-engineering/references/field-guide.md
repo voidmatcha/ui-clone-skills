@@ -51,6 +51,11 @@ and draw order across distinct states. Rebuild measured geometry in local code.
 Keep unsupported operations unresolved. For the automated vector probe use
 `scripts/extract/canvas2d-rebuild.mjs` only when available.
 
+For wall clocks, verify the displayed time, timezone, second markers and
+any scheduled theme at a boundary. Elapsed navigation time cannot supply
+these values. The checkout includes `scripts/extract/clock-face.mjs`.
+Keep controlled dates separate from fresh live visits.
+
 ## Scope and acceptance
 
 Record viewport, reference URL and required interactions before grading.

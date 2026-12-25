@@ -109,8 +109,23 @@ _TRANSFORM = re.compile(
 _LITERAL = re.compile(rf"(?<![a-zA-Z0-9]){_NUMBER}")
 
 
+# Strings, comments, escapes and unquoted urls are data. Their commas stay as written.
+_COMMA = re.compile(
+    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|/\*.*?\*/|\\.|url\(\s*[^"'\s](?:\\.|[^)\\])*\))|\s*,\s*""",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def _canonical(prop: str, value: str) -> str:
+    """Drop space around commas, which browsers keep as written inside var() values."""
+    if prop.startswith("--"):
+        return value  # a script can read the exact text of a custom property
+    return _COMMA.sub(lambda match: match[1] or ",", value)
+
+
 def values_equivalent(ref_value: str, impl_value: str, prop: str, tol: float) -> bool:
     """Tolerate numeric drift only within a matching function, argument and unit structure."""
+    ref_value, impl_value = _canonical(prop, ref_value), _canonical(prop, impl_value)
     if ref_value == impl_value:
         return True
     ref, impl = ref_value.strip(), impl_value.strip()
@@ -287,7 +302,7 @@ def _rule_aliases(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, str]:
             if not steps:
                 continue
             normalized = {
-                stop: {k: v for k, v in props.items() if k != "stop"}
+                stop: {k: _canonical(k, v) for k, v in props.items() if k != "stop"}
                 for stop, props in _steps_by_stop(steps).items()
             }
             groups.setdefault(json.dumps(normalized, sort_keys=True), []).append(name)

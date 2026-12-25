@@ -64,7 +64,7 @@ def test_staggered_perpetual_sprites_share_capture_phase(
     assert row["pass"] is True
     assert row["diffFraction"] == 0.0
     assert captured_x == [0, 0, 0]
-    assert normalized_sessions == ["ref", "ref", "impl"]
+    assert sorted(normalized_sessions) == ["impl", "ref", "ref"]
     assert row["animationNormalization"]["ref"]["normalized"] == 1
 
 

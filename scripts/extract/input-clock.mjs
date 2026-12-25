@@ -190,8 +190,18 @@ export async function recordClock(page, options, side, out) {
     };
     await advance(options.readyWaitMs);
     await page.waitForLoadState('load', { timeout: 10000 });
-    await Promise.race([page.evaluate(() => (async () => { await document.fonts.ready; })()),
-      wait(10000).then(() => { throw new Error('Clock font readiness timed out'); })]);
+    // Release the host timer when fonts settle so it cannot keep a short audit alive.
+    let fontTimer;
+    try {
+      await Promise.race([
+        page.evaluate(() => (async () => { await document.fonts.ready; })()),
+        new Promise((_, reject) => {
+          fontTimer = setTimeout(() => reject(new Error('Clock font readiness timed out')), 10000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(fontTimer);
+    }
     data.identity = await page.evaluate(selector => (() => {
       const matches = document.querySelectorAll(selector);
       if (matches.length !== 1) throw new Error('Clock selector must match one target');
@@ -291,15 +301,22 @@ export async function recordClock(page, options, side, out) {
     data.issues.push(String(error.message || error));
   } finally {
     if (installed) {
-      const events = await page.evaluate(() => (() => {
+      const receipt = await page.evaluate(() => (() => {
         const state = window.__uiCloneInputClock;
-        if (!state) return {events:[],cssRecords:[],cssIssues:[]};
+        if (!state) return null;
         state.active = false;
         return {events:state.events, truncated:state.truncated, cssRecords:state.cssRecords.map(r => ({id:r.id,
           startMs:state.inputAt === null ? null : r.createdAt-state.inputAt,
           rate:r.rate, held:r.held, initialCurrentTime:r.initial, timing:r.timing,
           lastRequestedTime:r.expected, lastReadBackTime:r.readBack})), cssIssues:state.cssIssues};
-      })()).catch(() => ({events:[],cssRecords:[],cssIssues:[]}));
+      })()).catch(() => null);
+      const events = receipt ?? {events:[], cssRecords:[], cssIssues:['Missing clock receipt']};
+      if (events.cssIssues.length) {
+        data.status = 'unmeasurable';
+        for (const issue of new Set(events.cssIssues)) {
+          if (!data.issues.includes(issue)) data.issues.push(issue);
+        }
+      }
       data.cssControl = {enabled:options.controlCss===true, records:events.cssRecords, issues:events.cssIssues};
       data.events.push(...events.events);
       if (events.truncated) {

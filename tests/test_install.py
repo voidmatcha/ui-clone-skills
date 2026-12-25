@@ -52,23 +52,6 @@ def test_codex_install_does_not_register_working_repo_as_marketplace() -> None:
     assert 'codex plugin marketplace add $(shell_quote "$REPO_ROOT")' not in text
 
 
-def test_codex_install_cleans_legacy_global_hooks_instead_of_merging() -> None:
-    text = INSTALL_SH.read_text(encoding="utf-8")
-    match = re.search(
-        r"^cleanup_legacy_codex_hooks\(\) \{\n(?:.*\n)*?^\}\n",
-        text,
-        re.MULTILINE,
-    )
-
-    assert match is not None, "installer must expose legacy global-hook cleanup"
-    body = match.group(0)
-    assert "run_codex_hooks_manager remove" in body
-    assert "-m ui_clone.codex_hooks_install" in text
-    assert "codex_hooks_install merge" not in text
-    assert "hooks/codex-hooks.json" not in body
-    assert 'hooks_file="${CODEX_HOME:-$HOME/.codex}/hooks.json"' in body
-
-
 def test_claude_install_uses_real_file_source_not_the_symlink_projection() -> None:
     text = INSTALL_SH.read_text(encoding="utf-8")
 
@@ -153,9 +136,6 @@ def test_codex_install_uses_personal_projection_marketplace() -> None:
     assert 'CODEX_PLUGIN_SOURCE_PATH="${CLAUDE_PLUGIN_SRC#"$HOME"/}"' in text.replace(
         './${CLAUDE_PLUGIN_SRC#"$HOME"/}', '${CLAUDE_PLUGIN_SRC#"$HOME"/}'
     )
-    # Entries written before that move still name the projection; ownership and
-    # removal have to keep recognising them or an upgrade strands them.
-    assert 'CODEX_PLUGIN_SOURCE_PATH_LEGACY="./plugins/$PLUGIN_NAME"' in text
 
 
 def test_codex_install_projects_public_plugin_surface() -> None:
@@ -689,7 +669,7 @@ def test_uninstall_removes_owned_artifacts_and_preserves_conflicts(
                         "name": "ui-clone-skills",
                         "source": {
                             "source": "local",
-                            "path": "./plugins/ui-clone-skills",
+                            "path": "./.local/share/ui-clone-skills-claude-src",
                         },
                     },
                     {
@@ -1329,96 +1309,6 @@ def test_claude_install_refreshes_recognized_known_marketplace_source(
     assert commands.index(remove) < commands.index(add)
 
 
-def test_uninstall_removes_recognized_legacy_projection_symlink(
-    tmp_path: Path,
-) -> None:
-    home = tmp_path / "home"
-    old_source = home / ".local" / "share" / "ui-clone-skills"
-    _write_claude_plugin_source(old_source)
-    plugin_dir = home / "plugins" / "ui-clone-skills"
-    plugin_dir.parent.mkdir(parents=True)
-    plugin_dir.symlink_to(old_source, target_is_directory=True)
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    command_log = tmp_path / "commands.log"
-    _write_python_wrapper(fake_bin / "python3")
-
-    env = os.environ.copy()
-    env.update(
-        {
-            "HOME": str(home),
-            "CODEX_HOME": str(home / ".codex"),
-            "AGENTS_SKILLS_DIR": str(home / ".agents" / "skills"),
-            "UI_CLONE_LOCAL_BIN_DIR": str(home / ".local" / "bin"),
-            "COMMAND_LOG": str(command_log),
-            "PATH": f"{fake_bin}:/usr/bin:/bin",
-        }
-    )
-    subprocess.run(
-        ["bash", str(INSTALL_SH), "--uninstall"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-
-    assert not plugin_dir.is_symlink()
-    assert (old_source / ".claude-plugin" / "plugin.json").is_file()
-
-
-def test_uninstall_cleans_up_legacy_bare_codex_symlink(
-    tmp_path: Path,
-) -> None:
-    """fable-20260910 (Codex dev-hook parity review, finding 6).
-
-    CODEX_PLUGIN_PROJECTION_ITEMS no longer contains the bare ".codex" so a
-    maintainer-local ".codex/hooks.json" can never be projected. The uninstall
-    still cleans a pre-existing install whose $CODEX_PLUGIN_DIR/.codex is
-    itself a whole-directory symlink.
-    """
-    home = tmp_path / "home"
-    plugin_dir = home / "plugins" / "ui-clone-skills"
-    plugin_dir.mkdir(parents=True)
-    # Legacy state (a): .codex itself is a whole-directory symlink, as it
-    # would be from an install predating the CODEX_PLUGIN_PROJECTION_ITEMS
-    # narrowing.
-    (plugin_dir / ".codex").symlink_to(REPO_ROOT / ".codex", target_is_directory=True)
-
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    command_log = tmp_path / "commands.log"
-    _write_python_wrapper(fake_bin / "python3")
-
-    env = os.environ.copy()
-    env.update(
-        {
-            "HOME": str(home),
-            "CODEX_HOME": str(home / ".codex"),
-            "AGENTS_SKILLS_DIR": str(home / ".agents" / "skills"),
-            "UI_CLONE_LOCAL_BIN_DIR": str(home / ".local" / "bin"),
-            "COMMAND_LOG": str(command_log),
-            "PATH": f"{fake_bin}:/usr/bin:/bin",
-        }
-    )
-    result = subprocess.run(
-        ["bash", str(INSTALL_SH), "--uninstall"],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert not (plugin_dir / ".codex").exists()
-    assert "removed legacy projection symlink" in result.stdout
-    assert not plugin_dir.exists(), (
-        "the now-empty plugin_dir must be fully removed, not left behind "
-        f"with a 'preserving user-owned path' warning: {result.stdout}"
-    )
-    assert f"preserving user-owned path: {plugin_dir}" not in result.stdout
-
-
 def test_claude_legacy_settings_fallback_and_conflict_preservation(
     tmp_path: Path,
 ) -> None:
@@ -1526,12 +1416,12 @@ def test_claude_legacy_settings_fallback_and_conflict_preservation(
     assert not conflict_log.exists()
 
 
-def test_uninstall_cleans_hooks_without_uv_and_is_fail_closed_on_codex_failure(
+def test_uninstall_works_without_uv_and_is_fail_closed_on_codex_failure(
     tmp_path: Path,
 ) -> None:
-    for name, with_hooks, codex_exit, expected_rc in (
-        ("missing-uv", True, 0, 0),
-        ("codex-failure", False, 1, 1),
+    for name, codex_exit, expected_rc in (
+        ("missing-uv", 0, 0),
+        ("codex-failure", 1, 1),
     ):
         case_dir = tmp_path / name
         home = case_dir / "home"
@@ -1559,7 +1449,7 @@ exit 0
                             "name": "ui-clone-skills",
                             "source": {
                                 "source": "local",
-                                "path": "./plugins/ui-clone-skills",
+                                "path": "./.local/share/ui-clone-skills-claude-src",
                             },
                         }
                     ],
@@ -1577,16 +1467,6 @@ exit 0
             '[plugins."ui-clone-skills@local"]\nenabled = true\n',
             encoding="utf-8",
         )
-        if with_hooks:
-            hooks = home / ".codex" / "hooks.json"
-            hooks.parent.mkdir(parents=True, exist_ok=True)
-            hooks.write_text(
-                '{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": '
-                '[{"type": "command", "command": '
-                '"python -m ui_clone.hooks.pretool"}]}]}}\n',
-                encoding="utf-8",
-            )
-
         env = os.environ.copy()
         env.update(
             {
@@ -1609,8 +1489,6 @@ exit 0
         assert result.returncode == expected_rc
         if expected_rc == 0:
             assert "Uninstall complete." in result.stdout
-            cleaned = json.loads((home / ".codex" / "hooks.json").read_text(encoding="utf-8"))
-            assert cleaned == {"hooks": {}}
         else:
             assert "Uninstall incomplete" in result.stdout
             assert "Uninstall complete." not in result.stdout
@@ -1771,41 +1649,6 @@ def test_claude_marketplace_source_is_self_contained_real_files(tmp_path: Path) 
     )
 
 
-def test_claude_install_removes_only_owned_legacy_skill_shadows(tmp_path: Path) -> None:
-    checkout = _probe_checkout(tmp_path)
-    home = tmp_path / "home"
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    log = tmp_path / "commands.log"
-    _write_python_wrapper(fake_bin / "python3")
-    _write_cache_faking_claude(fake_bin / "claude", populate=True)
-    _write_executable(fake_bin / "uv", "#!/usr/bin/env bash\nexit 0\n")
-
-    legacy = home / ".claude" / "skills"
-    legacy.mkdir(parents=True)
-    (legacy / "ui-capture").symlink_to(checkout / "skills" / "ui-capture")
-    user_owned = legacy / "visual-debug"
-    user_owned.mkdir()
-    (user_owned / "SKILL.md").write_text("user owned\n", encoding="utf-8")
-
-    result = subprocess.run(
-        ["bash", str(checkout / "install.sh"), "--no-deps", "--claude-only"],
-        cwd=tmp_path,
-        env=_claude_probe_env(tmp_path, home, fake_bin, log),
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert not (legacy / "ui-capture").exists()
-    assert user_owned.is_dir()
-    assert (user_owned / "SKILL.md").read_text(encoding="utf-8") == "user owned\n"
-    assert not (home / ".agents" / "skills").exists(), (
-        "Claude installation must not create a separate Codex skill surface"
-    )
-
-
 def test_codex_no_marketplace_preserves_legacy_skill_shadows(tmp_path: Path) -> None:
     checkout = _probe_checkout(tmp_path)
     home = tmp_path / "home"
@@ -1913,7 +1756,7 @@ def test_codex_delivery_failure_preserves_legacy_skills(
     assert shadow.is_symlink(), "failed delivery must preserve the last working skill surface"
 
 
-def test_codex_verified_delivery_then_migrates_legacy_skills(tmp_path: Path) -> None:
+def test_codex_verified_delivery_then_removes_duplicate_skills(tmp_path: Path) -> None:
     home = tmp_path / "home"
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -1921,10 +1764,10 @@ def test_codex_verified_delivery_then_migrates_legacy_skills(tmp_path: Path) -> 
     _write_python_wrapper(fake_bin / "python3")
     _write_cache_faking_codex(fake_bin / "codex", runtime_extra=True)
 
-    legacy = home / ".codex" / "skills"
-    legacy.mkdir(parents=True)
-    shadow = legacy / "ui-capture"
-    shadow.symlink_to(REPO_ROOT / "skills" / "ui-capture")
+    shared = home / ".agents" / "skills"
+    shared.mkdir(parents=True)
+    shadow = shared / "ui-capture"
+    shutil.copytree(REPO_ROOT / "skills" / "ui-capture", shadow)
     env = os.environ.copy()
     env.update(
         {
@@ -2850,28 +2693,6 @@ _RETIRED_CODEX_AGENTS = (
     "bundle-analyzer", "generation-planner", "mismatch-diagnoser", "source-forensics",
     "visual-debug-iterator", "visual-debug-reviewer",
 )
-
-
-@pytest.mark.parametrize("operation", ["install", "uninstall"])
-def test_installer_removes_only_owned_retired_agent_links(tmp_path: Path, operation: str) -> None:
-    source, env = _bootstrap_fixture(tmp_path)
-    agents = Path(env["CODEX_HOME"]) / "agents"
-    agents.mkdir(parents=True)
-    for name in _RETIRED_CODEX_AGENTS:
-        (agents / f"{name}.toml").symlink_to(source / ".codex/agents" / f"{name}.toml")
-    unrelated = agents / "other-agent.toml"
-    unrelated.symlink_to(source / ".codex/agents/other-agent.toml")
-    if operation == "uninstall":
-        env["UI_CLONE_PYTHON_CANDIDATES"] = _absent_editable_python(tmp_path)
-    for _ in range(2):
-        result = subprocess.run(
-            ["bash", str(source / "install.sh"),
-             *(["--uninstall"] if operation == "uninstall" else ["--no-deps", "--no-marketplace"])],
-            env=env, cwd=tmp_path, capture_output=True, text=True, timeout=30,
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
-        assert all(not (agents / f"{name}.toml").is_symlink() for name in _RETIRED_CODEX_AGENTS)
-        assert unrelated.is_symlink()
 
 
 @pytest.mark.parametrize("kind", ["file", "foreign-symlink", "relative-symlink", "retained-source"])

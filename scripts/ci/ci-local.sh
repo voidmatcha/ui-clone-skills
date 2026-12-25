@@ -74,6 +74,8 @@ PATH="$(dirname "$BASH_BIN"):$PATH"; export PATH
 # dispatcher that normally contains this compatibility setting. Scope the
 # Bash 5.0 behavior to pytest's child process tree only: do not change later
 # CI shell/review semantics, and honor an explicitly inherited BASH_COMPAT.
+# Bash before 4.4 treats an empty array as unbound under set -u. Expand
+# the optional prefix only when it contains an argument.
 PYTEST_ENV=()
 read -r PYTEST_BASH_MAJOR PYTEST_BASH_MINOR < <(
   "$BASH_BIN" -c 'printf "%s %s\n" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"'
@@ -93,7 +95,11 @@ MOTION_TESTS=(
   tests/test_adjacent_text.py tests/test_input_clock.py tests/test_hero_gpu.py
   tests/test_load_lifecycle_browser.py tests/test_keyframe_browser.py
   tests/test_motion_omission_controls.py tests/test_scene_order_capture.py
+  tests/test_observe_state_events.py::test_drag_baseline_release_settle_and_uncertain_controls
   tests/test_canvas2d_rebuild.py::test_live_vector_text_layer_and_image_rebuild
+  tests/test_canvas2d_rebuild.py::test_gradient_snapshots_transforms_and_native_validation
+  tests/test_canvas2d_rebuild.py::test_fractional_clear_and_grain_controls
+  tests/test_clock_face.py::test_live_digits_rollover_and_cleanup
   tests/test_captured_layout.py::test_nonvisual_slots_prevent_empty_and_sibling_regressions
   tests/test_captured_layout.py::test_round_trip_captured_block_in_paragraph
   tests/test_event_timing.py::test_browser_probe_keeps_native_repeats_and_trusted_input
@@ -109,6 +115,10 @@ MOTION_TESTS=(
   tests/test_scene_clock_capture.py::test_trusted_wheel_clock_repeats_stable_moving_pixels
   tests/test_scene_wheel.py::test_browser_uses_trusted_wheel_and_real_draws
   tests/test_scroll_entry.py::test_live_entry_probe_rejects_unsafe_or_invisible_controls
+  'tests/test_capture_ready.py::test_capture_diagnostics[capture-ready.browser.mjs]'
+  tests/test_capture_ready.py::test_recorded_failure_reaches_the_report_without_retry
+  'tests/test_curve_fit.py::test_curve_library_node_regressions[browser]'
+  tests/test_transition_property_observation.py::test_settled_hover_and_reset_observe_declared_layout_and_svg_properties
 )
 MOTION_IGNORE=()
 for target in "${MOTION_TESTS[@]}"; do
@@ -131,7 +141,7 @@ motion_ready() {
 }
 run_motion_tests() {
   motion_ready || fail "motion requires Chrome or Chromium and npm ci"
-  UI_CLONE_CHROMIUM_PATH="$motion_browser" "${PYTEST_ENV[@]}" uv run python -m pytest \
+  UI_CLONE_CHROMIUM_PATH="$motion_browser" ${PYTEST_ENV[@]+"${PYTEST_ENV[@]}"} uv run python -m pytest \
     "${MOTION_TESTS[@]}" -n 0 -q -rs || fail "motion"
 }
 if [ "${1:-}" = "--motion" ]; then
@@ -143,7 +153,7 @@ if [ "${1:-}" = "--integration" ]; then
   [ -x "$REPO_ROOT/node_modules/.bin/agent-browser" ] || fail "integration requires npm ci with dev dependencies"
   PATH="$REPO_ROOT/node_modules/.bin:$PATH" UI_CLONE_INTEGRATION=1 \
     UI_CLONE_CHROMIUM_PATH="$motion_browser" AGENT_BROWSER_EXECUTABLE_PATH="$motion_browser" \
-    "${PYTEST_ENV[@]}" uv run python -m pytest -n 0 -q -rs \
+    ${PYTEST_ENV[@]+"${PYTEST_ENV[@]}"} uv run python -m pytest -n 0 -q -rs \
     tests/integration/ tests/test_hero_readiness.py::test_readiness_media_and_stop_without_decode \
     || fail "integration"
   exit 0
@@ -165,10 +175,10 @@ PYTEST_WORKERS="${UI_CLONE_PYTEST_WORKERS:-$DEFAULT_PYTEST_WORKERS}"
 step "Tests"
 if [ "$QUIET" = "1" ]; then
   # tests/ mirrors pyproject testpaths (GHA runs bare pytest).
-  run_quiet "tests" "${PYTEST_ENV[@]}" uv run python -m pytest tests/ -q \
+  run_quiet "tests" ${PYTEST_ENV[@]+"${PYTEST_ENV[@]}"} uv run python -m pytest tests/ -q \
     -n "$PYTEST_WORKERS" --dist loadfile "${MOTION_IGNORE[@]}"
 else
-  "${PYTEST_ENV[@]}" uv run python -m pytest tests/ -q \
+  ${PYTEST_ENV[@]+"${PYTEST_ENV[@]}"} uv run python -m pytest tests/ -q \
     -n "$PYTEST_WORKERS" --dist loadfile "${MOTION_IGNORE[@]}" || fail "tests"
 fi
 if motion_ready; then

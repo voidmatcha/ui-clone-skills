@@ -139,6 +139,23 @@ def test_aborted_wheel_setup_keeps_capture_failure(tmp_path: Path) -> None:
     assert result["wheel"]["issues"] == ["a: Wheel setup position unreachable"]
 
 
+@pytest.mark.parametrize("status", ["blocked", "inconclusive", "clear"])
+def test_post_failure_observation_is_advice_only(tmp_path: Path, status: str) -> None:
+    request = spec()
+    diagnostic = dict(
+        schemaVersion=1, status=status, diagnosticOnly=True, acceptanceEligible=False,
+        reasons=["active-animation"] if status != "clear" else [],
+    )
+    first = dict(status="unmeasurable", issues=["original failure"], afterFailure=diagnostic)
+    data = {**request, "clock": {"a": first}, "wheel": {}}
+    result = audit.summarize(data, request, tmp_path)
+    assert result["status"] == "unmeasurable"
+    assert result["clock"]["issues"] == ["a: original failure"]
+    assert ("active-animation" in audit.render_input_report(result)) is (status != "clear")
+    diagnostic["acceptanceEligible"] = True
+    assert not audit.summarize(data, request, tmp_path)["advice"]
+
+
 def test_candidate_redirect_cannot_be_counted_as_observed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

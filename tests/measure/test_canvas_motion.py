@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from ui_clone.canvas_motion import (
     frame_delta,
@@ -245,3 +245,26 @@ def test_motion_verdict_no_impl_frames_fails() -> None:
     status, reason = motion_verdict(ref_summary, impl_summary)
     assert status == "fail"
     assert "no impl canvas frames" in reason
+
+
+def _thin_line_frames(tmp_path: Path, name: str, positions: list[int]) -> list[str]:
+    paths = []
+    for i, x in enumerate(positions):
+        image = Image.new("RGB", (400, 300), (255, 250, 245))
+        ImageDraw.Draw(image).line([(x, 0), (x, 299)], fill=(150, 140, 140), width=1)
+        path = tmp_path / f"{name}-{i}.png"
+        image.save(path)
+        paths.append(str(path))
+    return paths
+
+
+def test_a_frozen_canvas_does_not_pass_for_one_with_small_motion(tmp_path: Path) -> None:
+    ref = motion_summary_from_paths(_thin_line_frames(tmp_path, "ref", [50, 90, 130, 170]))
+    frozen = motion_summary_from_paths(_thin_line_frames(tmp_path, "frozen", [50] * 4))
+    moving = motion_summary_from_paths(_thin_line_frames(tmp_path, "moving", [60, 100, 140, 180]))
+    # The motion is real but too small for the mean over a thumbnail.
+    assert ref["animates"] is False and ref["changes"] is True
+    status, reason = motion_verdict(ref, frozen)
+    assert status == "incomplete" and "frozen" in reason
+    assert motion_verdict(ref, moving)[0] == "pass"
+    assert motion_verdict(frozen, frozen)[0] == "pass"

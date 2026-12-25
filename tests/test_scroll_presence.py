@@ -49,6 +49,20 @@ def test_long_or_invalid_capture_cannot_confirm_a_fixed_match(after: object) -> 
     assert presence.fixed_timing(shots, PLAN)["status"] != "within-window"
 
 
+def test_setup_is_not_counted_as_time_after_the_scroll_command() -> None:
+    shots = {side: _shot("hit", 1) for side in SIDES}
+    for state in ("before", "after"):
+        shots["ref"][state].update(dclStartMs=100, dclActionMs=120)
+    # The first screenshot starts at probe +410, but only 390 ms after scroll.
+    timing = presence.fixed_timing(shots, PLAN)
+    assert timing["outside"] == ["ref"]
+    assert timing["status"] == "outside-window"
+    shots["ref"]["before"]["ms"] = 415
+    assert presence.fixed_timing(shots, PLAN)["status"] == "within-window"
+    shots["ref"]["after"]["dclActionMs"] = 110
+    assert presence.fixed_timing(shots, PLAN)["missing"] == ["ref"]
+
+
 def test_fixed_timing_keeps_the_revisit_and_the_inclusive_boundary() -> None:
     shots = _shots()
     shots["repeat"]["after"]["ms"] = 500
@@ -65,6 +79,30 @@ def test_fixed_timing_keeps_the_revisit_and_the_inclusive_boundary() -> None:
     assert timing["outside"] == ["repeat"]
 
 
+@pytest.mark.parametrize("late", SIDES)
+def test_disjoint_command_brackets_cannot_confirm_identical_states(late: str) -> None:
+    shots = _shots()
+    shots[late]["before"]["ms"] = 490
+    shots[late]["after"]["ms"] = 498
+    timing = presence.fixed_timing(shots, PLAN)
+    assert timing["status"] == "disjoint"
+    assert timing["gapMs"] == 20 and timing["commonMs"] is None
+    assert timing["outside"] == timing["missing"] == []
+    row = presence.compare(shots, PLAN, 0)[0]
+    assert row["status"] == "unresolved" and set(row["values"].values()) == {"hit"}
+
+
+def test_overlap_uses_command_time_and_includes_touching_intervals() -> None:
+    shots = _shots()
+    shots["impl"]["before"]["ms"] = 480
+    shots["impl"]["after"]["ms"] = 498
+    for frame in shots["impl"].values():
+        frame.update(dclStartMs=900, dclActionMs=910)
+    result = presence.fixed_timing(shots, PLAN)
+    assert result["commonMs"] == [470, 470] and result["gapMs"] == 0
+    assert result["status"] == "within-window"
+
+
 def test_playback_does_not_hide_a_stable_video_box_or_a_real_replacement() -> None:
     shots = _shots()
     for shot in shots.values():
@@ -74,6 +112,27 @@ def test_playback_does_not_hide_a_stable_video_box_or_a_real_replacement() -> No
     assert presence.compare(shots, PLAN, 0)[0]["status"] == "same"
     shots["impl"]["after"]["selectorStates"][0]["replaced"] = True
     assert presence.compare(shots, PLAN, 0)[0]["status"] == "unresolved"
+
+
+def test_identity_drift_distinguishes_revisit_and_implementation_without_promoting() -> None:
+    shots = _shots()
+    for frame in shots["impl"].values():
+        for record in (frame["selectorStates"][0], frame["elements"][0]):
+            record.update(tag="span", textHash="b" * 64)
+    different = _row(shots)
+    assert different["status"] == "unresolved"
+    assert "Implementation tag differs" in different["reason"]
+    assert "Implementation text differs" in different["reason"]
+    for frame in shots["repeat"].values():
+        for record in (frame["selectorStates"][0], frame["elements"][0]):
+            record.update(textHash="c" * 64)
+    varied = _row(shots)
+    assert varied["status"] == "unresolved"
+    assert "Implementation tag differs" in varied["reason"]
+    assert "Reference text varied" in varied["reason"]
+    assert "Implementation text differs" not in varied["reason"]
+    html = scroll_settle_report.render(dict(points=_path(varied)))
+    assert "Reference text varied" in html and "c" * 64 not in html
 
 
 def _row(shots: Record) -> Record:

@@ -190,3 +190,25 @@ def test_xy_script_payload_is_escaped_and_no_values_are_inferred() -> None:
     assert "<script src=" not in document
     assert "no interpolation or time shift" in document
     assert "Independent per-axis spring candidates do not establish coupled XY dynamics" in document
+
+
+def test_sparse_reference_breaks_expected_plot_without_hiding_observed_motion() -> None:
+    document = render_video_report(
+        {
+            "axis": "x",
+            "status": "unresolved",
+            "issues": ["track-sampling-gap"],
+            "samples": [
+                {"ms": 0, "px": 0, "expectedPx": 0},
+                {"ms": 100, "px": 2, "expectedPx": 2, "expectedGapBefore": True},
+                {"ms": 200, "px": 4, "expectedPx": 4, "expectedGapBefore": True},
+            ],
+        }
+    )
+    observed = re.search(r'data-series="px" d="([^"]*)"', document)
+    expected = re.search(r'data-series="expectedPx" d="([^"]*)"', document)
+    assert observed is not None and observed[1].count("L") == 2
+    assert expected is not None and expected[1].count("M") == 3
+    assert "L" not in expected[1]
+    assert "track-sampling-gap" in document
+    assert _payload(document)[1]["expectedGapBefore"] is True

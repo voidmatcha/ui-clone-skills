@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from ui_clone.fast import qa_motion as qm
+from ui_clone.fast.keyframes import compare_captures, values_equivalent
 
 
 @pytest.mark.parametrize(
@@ -140,3 +141,33 @@ def test_scroll_timeline_without_range_evidence_stays_unmeasurable() -> None:
     ref = _capture("0s")
     ref["bindings"]["in"][0]["timeline"] = "scroll()"
     assert _check(ref, ref)["status"] == "unmeasurable"
+
+
+@pytest.mark.parametrize(
+    ("prop", "ref", "impl", "same"),
+    [
+        ("transform", "translate(var(--fx),70vh) rotate(-50deg)", "translate(var(--fx), 70vh) rotate(-50deg)", True),
+        ("filter", "drop-shadow(0 0 var(--b) rgb(0,0,0))", "drop-shadow(0 0 var(--b) rgb(0 , 0, 0))", True),
+        ("transform", "translate(var(--fx),70vh)", "translate(var(--fx), 71vh)", False),
+        ("transform", "translate(var(--fx),70vh)", "translate(var(--fy), 70vh)", False),
+        ("width", "calc(var(--a) - 1px)", "calc(var(--a) -1px)", False),
+        ("content", '"a,b"', '"a, b"', False),
+        ("content", r'"a\",b"', r'"a\", b"', False),
+        ("background-image", "url(a,b.png)", "url(a, b.png)", False),
+        ("--fx", "1px,2px", "1px, 2px", False),
+    ],
+)
+def test_only_space_around_a_comma_is_ignored(prop: str, ref: str, impl: str, same: bool) -> None:
+    assert values_equivalent(ref, impl, prop, 0) is same
+    assert values_equivalent(impl, ref, prop, 0) is same
+
+
+def test_a_renamed_and_minified_rule_is_still_paired() -> None:
+    def capture(name: str, value: str) -> dict:
+        row = dict(duration="1s", delay="0s", easing="ease", iterations="1", direction="normal",
+                   fill="both", playState="running", timeline="auto", pseudo="")
+        return {"keyframes": {name: [{"stop": "0%", "transform": value}]}, "used": [name], "bindings": {name: [row]}}
+
+    result = compare_captures(capture("in", "translate(var(--fx), 70vh)"), capture("a1", "translate(var(--fx),70vh)"))
+    assert result["pass"] and result["renamed"] == {"in": "a1"}
+    assert not compare_captures(capture("in", "translate(var(--fx), 70vh)"), capture("a1", "translate(var(--fx),7vh)"))["pass"]

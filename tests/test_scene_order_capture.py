@@ -49,10 +49,14 @@ function move(){
 function draw(){render();requestAnimationFrame(draw)}
 function motor(){move();requestAnimationFrame(motor)}
 function combined(){render();move();requestAnimationFrame(combined)}
-if(mode==='draw-first'){requestAnimationFrame(draw);requestAnimationFrame(motor)}
-else if(mode==='scroll-first'){requestAnimationFrame(motor);requestAnimationFrame(draw)}
-else if(mode==='combined'){requestAnimationFrame(combined)}
-else throw Error('Unknown fixture order');
+// Start both loops on the first input. During page startup the running clock
+// can put the two callbacks on different ticks before controlled replay begins.
+addEventListener('wheel',()=>{
+ if(mode==='draw-first'){requestAnimationFrame(draw);requestAnimationFrame(motor)}
+ else if(mode==='scroll-first'){requestAnimationFrame(motor);requestAnimationFrame(draw)}
+ else if(mode==='combined'){requestAnimationFrame(combined)}
+ else throw Error('Unknown fixture order');
+},{once:true});
 const canceled=requestAnimationFrame(()=>{throw Error('Canceled initial callback executed')});
 cancelAnimationFrame(canceled);
 </script>"""

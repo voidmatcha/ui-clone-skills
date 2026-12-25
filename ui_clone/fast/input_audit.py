@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CAPTURE = "scripts/extract/capture-input-audit.mjs"
 FILES = [
     CAPTURE,
+    "skills/ui-capture/scripts/capture-ready/index.js",
     "scripts/extract/motion-runtime.mjs",
     "package.json",
     "scripts/extract/motion-runtime-lock.json",
@@ -94,6 +95,31 @@ def _check_destinations(arms: Record, spec: Record) -> None:
         raise ValueError("Unexpected candidate destination")
 
 
+def _failure_advice(group: str, arms: Record) -> list[str]:
+    advice = []
+    for side, label in (("a", "Reference A"), ("b", "Reference B"), ("c", "Candidate")):
+        row = arms.get(side)
+        if not isinstance(row, dict) or row.get("status") != "unmeasurable":
+            continue
+        diagnostic = row.get("afterFailure")
+        if not isinstance(diagnostic, dict) or diagnostic.get("diagnosticOnly") is not True:
+            continue
+        reasons = diagnostic.get("reasons")
+        if (
+            diagnostic.get("schemaVersion") == 1
+            and diagnostic.get("acceptanceEligible") is False
+            and diagnostic.get("status") in ("blocked", "inconclusive")
+            and isinstance(reasons, list)
+            and reasons
+            and all(isinstance(reason, str) for reason in reasons)
+        ):
+            advice.append(
+                f"{group} {label} after failure recorded {', '.join(reasons)}. "
+                "Check the original trace to establish the cause."
+            )
+    return advice
+
+
 def summarize(data: Record, spec: Record, out: Path) -> Record:
     options = spec["options"]
     if any(data.get(k) != spec[k] for k in ("reference", "candidate", "options")):
@@ -107,6 +133,7 @@ def summarize(data: Record, spec: Record, out: Path) -> Record:
         ("wheel", lambda: compare_wheel(data["wheel"], options)),
     ):
         try:
+            result["advice"].extend(_failure_advice(group, data[group]))
             _check_destinations(data[group], spec)
             if (
                 group == "wheel"
@@ -247,7 +274,14 @@ def run_input_audit(args: argparse.Namespace, out: Path, record: Recorder) -> in
                 "directory": str(out),
                 "clock": {
                     k: report.get("clock", {}).get(k)
-                    for k in ("status", "exact", "measured", "requested", "active")
+                    for k in (
+                        "status",
+                        "exact",
+                        "measured",
+                        "requested",
+                        "active",
+                        "controlledAnimations",
+                    )
                 },
                 "wheel": report.get("wheel", {}).get("status"),
                 "reason": report["reason"],

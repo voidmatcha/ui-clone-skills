@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, TypeGuard
 
+from ui_clone.fast import entry_survey
 from ui_clone.fast.checker_limits import failed_reference_calibration
 
 
@@ -28,12 +29,18 @@ def _ratio(numerator: int, total: int, measured: int) -> float | None:
     return numerator / total if total and measured else None
 
 
-def _rendered_slice(value: Any) -> dict[str, Any]:
+def _rendered_slice(value: Any, *, unresolved: bool = False) -> dict[str, Any]:
     """Select the composite when declared and retain stale sample coverage."""
     row = _dict(value)
     rendered = _dict(row.get("rendered")) if "rendered" in row else row
     if "stale" in (_status(row), _status(rendered)):
         return {"status": "stale"}
+    # Keep raw diagnostics in the source report. Neither a numeric score nor
+    # a passing composite can restore an invalid observation.
+    if unresolved or any(layer.get("unmeasurable") is True or str(layer.get("status", "")).lower() in {
+        "unmeasurable", "not-run", "incomplete", "unknown", "error", "skip", "not-applicable", "not_applicable",
+    } for layer in (row, rendered)):
+        return {"status": "unmeasurable"}
     if failed_reference_calibration(row) is not None:
         return {"status": "unmeasurable", "selfCalibration": rendered.get("selfCalibration")}
     return rendered
@@ -144,9 +151,10 @@ def _criteria(report: dict[str, Any], motion_widths: dict[str, Any],
         if data.get("scrollStatus") == "unmeasurable":
             missing_scroll.append(key)
         outcomes, exact = [], []
+        unresolved = entry_survey.entry_state(data, _dict(report.get("scope"))) == "unresolved"
         for sample in _list(data.get("slices")):
             # A missing composite cannot use the DOM-only capture as its substitute.
-            rendered = _rendered_slice(sample)
+            rendered = _rendered_slice(sample, unresolved=unresolved)
             ssim = rendered.get("ssim")
             state = _status(rendered)
             comparable = _number(ssim) and -1 <= ssim <= 1
@@ -215,11 +223,17 @@ def summarize(report: dict[str, Any]) -> dict[str, Any]:
     motion_widths: dict[str, Any] = {}
     for width, raw in _dict(report.get("widths")).items():
         width_report = _dict(raw)
-        rows = [_rendered_slice(value) for value in _list(width_report.get("slices"))]
+        state = entry_survey.entry_state(width_report, _dict(report.get("scope")))
+        rows = [_rendered_slice(value, unresolved=state == "unresolved")
+                for value in _list(width_report.get("slices"))]
         calibration = [_dict(row.get("selfCalibration")) for row in rows]
         settled[str(width)] = {"samples": len(rows), "rgb": _rgb(rows), "ssim": _ssim(rows),
                                "referenceRgb": _rgb(calibration),
                                "referenceSsim": _ssim(calibration)}
+        if state is not None:
+            entries = [c for c in _list(width_report.get("checks")) if _dict(c).get("name") == "entry-button"]
+            cover = entries[0].get("cover") if len(entries) == 1 and _status(entries[0]) != "stale" else None
+            settled[str(width)]["entry"] = {"state": state, "coverSsim": _ssim([_rendered_slice(cover)])["mean"]}
         checks = []
         for value in _list(width_report.get("checks")):
             row = _dict(value)
@@ -298,6 +312,9 @@ def markdown(summary: dict[str, Any]) -> list[str]:
     lines.extend(criteria_lines(summary))
     for width, row in _dict(_dict(summary.get("settled")).get("widths")).items():
         rgb, ssim = row["rgb"], row["ssim"]
+        if "entry" in row:
+            entry = row["entry"]
+            lines.append(f"- Width {width}, entry — {entry['state']}, cover SSIM {_decimal(entry['coverSsim'])}.")
         lines.append(f"- Width {width}, settled screenshots — RGB exact {rgb['exact']}/{row['samples']}; "
                      f"measured {rgb['measured']}, missing {rgb['missing']}; "
                      f"SSIM mean {_decimal(ssim['mean'])}, worst {_decimal(ssim['worst'])} "

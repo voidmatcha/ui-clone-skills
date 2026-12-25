@@ -2,9 +2,9 @@
 name: ui-capture
 description: "Capture reference screenshots, transition video and interaction states from a live or local URL. Use when the user needs evidence files for specific viewports, scrolling, clicks, hovers or keyboard behavior. For mismatch diagnosis use visual-debug."
 metadata:
-  version: "0.9.1"
+  version: "0.9.2"
   filePattern: '["**/tmp/ref/**/regions.json", "**/tmp/ref/**/scroll-video/**", "**/tmp/ref/**/transitions/**", "**/tmp/ref/**/clip/**"]'
-  bashPattern: '["agent-browser.*record", "agent-browser.*screenshot", "section-clips", "freeze-animations"]'
+  bashPattern: '["agent-browser.*record", "agent-browser.*screenshot", "section-clips"]'
   priority: "85"
 ---
 
@@ -12,6 +12,16 @@ metadata:
 
 Capture the requested states at their specified viewport. Keep the source and
 implementation unchanged. Preserve observed names and assets.
+
+For a timed screenshot, record `requestedMs`, `beforeMs` and `afterMs` on
+one monotonic clock. With predeclared `earlyMs` and `lateMs`, pass those
+five fields as JSON to `node scripts/capture-ready/cli.mjs window.json`
+using the script beside this skill. Node 20+ works offline. Keep late or
+inconclusive results and the original screenshot. Never invent a tolerance.
+On a failed interaction, use `inspectCapture` from this skill’s
+`scripts/capture-ready/index.js` with the existing page if available. Keep its later observation separate from the failure.
+For `css-image-unverified`, retain the uncertainty. Check actual pixels or
+existing load records before deciding whether the asset appeared.
 
 Use `tmp/ref/<component>/`, or `tmp/ref/capture/` without a component. Return
 that directory and status. Desktop is the default when no width is specified.
@@ -36,6 +46,10 @@ Do not install another browser, scan bundles or run recon for a bounded task
 that the current tools can capture. If a required capability is unavailable,
 report that gap.
 
+- Before input, preserve the untouched state. Track moving heroes through
+  handoff. Check what receives the pointer. Wait for transient covers, leave
+  tooltips or use a reviewed close/decline control only if needed. Keep the
+  overlay when it is the subject. Record the actual effect and route change.
 - Capture initial, requested active and returned states. For transitions,
   record the real activation, intermediate movement and return on one clock.
   Include a pre-activation sample to distinguish input latency from delay.
@@ -88,7 +102,7 @@ for tool in agent-browser node uv; do
   command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 done
 if [ -n "$missing" ]; then
-  printf 'Missing capture dependencies:%s\nRun the repository install.sh, then retry.\n' "$missing" >&2
+  printf 'Missing capture dependencies:%s\nInstall them, then retry.\n' "$missing" >&2
   exit 2
 fi
 
@@ -96,8 +110,11 @@ UI_CLONE_ROOT="${UI_CLONE_ROOT:-${PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${CLAUDE_PLU
 if [ -z "$UI_CLONE_ROOT" ]; then
   UI_CLONE_ROOT="$(cat "$HOME/.config/ui-clone-skills/root" 2>/dev/null || true)"
 fi
+if [ -z "$UI_CLONE_ROOT" ] && command -v npx >/dev/null 2>&1; then
+  UI_CLONE_ROOT="$(npx --yes ui-clone-cli@0.9.2 root)" || UI_CLONE_ROOT=""
+fi
 [ -n "$UI_CLONE_ROOT" ] && [ -f "$UI_CLONE_ROOT/ui_clone/fast/recon.py" ] || {
-  echo "ui-capture: installed plugin root is unavailable" >&2
+  echo "ui-capture: capture engine is unavailable" >&2
   exit 2
 }
 export PLUGIN_ROOT="$UI_CLONE_ROOT"
