@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.9.3] - 2026-12-26
+
+- Run `held` on Python 3.11 again. One line needed 3.12, so the command did
+  not start in the hook environment. `.python-version` now makes local runs
+  and CI test the oldest supported Python.
+
+- Load the pinned `playwright-core` in `held` from the shared motion runtime,
+  as the other recorders do. It failed on every install without a
+  `node_modules` folder in the checkout.
+
+- Stop waiting for a browser that does not close within 10 s in `held`, and
+  keep the finished pictures. A capture that runs out of time now says how
+  far it came.
+
+- Move the pointer to the visible part of a `held --hover` target. A target
+  outside the window is reported as not held. It used to count as a match.
+
+- Compare a slice normally when both pages took the source off a looping
+  video. One page doing so, or a video that failed to load, stays
+  unmeasurable.
+
+- Name a full-viewport loader in the teardown when it left after the overlay
+  probe had stopped, instead of saying that none was seen.
+
 ## [0.9.2] - 2026-12-25
 
 - Rewrite the README in four languages around what a new visitor needs first,

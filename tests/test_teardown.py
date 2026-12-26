@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from ui_clone import teardown
 
@@ -327,6 +330,21 @@ def test_teardown_inventories_removed_initial_overlay(tmp_path: Path) -> None:
     assert "OBSERVED" in initial
     assert "load-lifecycle.json" in initial
     assert ".hero" not in initial
+
+
+@pytest.mark.parametrize(("last", "named"), [([], True), (["div.preloader"], False), (None, False)])
+def test_teardown_names_a_loader_that_left_after_sampling_stopped(tmp_path: Path, last: list[str] | None, named: bool) -> None:
+    def look(phase: str, selectors: list[str] | None) -> dict[str, Any]:
+        if selectors is None:
+            return {"phase": phase, "error": "TimeoutError"}
+        return {"phase": phase, "scanLimited": False, "findings": [{"kind": "loader", "overlay": True, "selector": name} for name in selectors]}
+
+    _write(tmp_path, "load-lifecycle.json", {"overlays": [{"selector": "div.preloader", "firstSeenMs": 401, "exitMs": None}]})
+    _write(tmp_path, "entry-survey.json", {"observations": [
+        look("open", ["div.preloader"]), look("late", last), look("sweep", ["div.preloader"])]})
+    initial = teardown.generate_report(tmp_path).split("## Initial-load overlays")[1].split("## Typography")[0]
+    assert ("div.preloader" in initial) is named
+    assert ("No disappearing" in initial) is not named
 
 
 def test_cli_writes_default_output_file(tmp_path: Path) -> None:

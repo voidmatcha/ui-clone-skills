@@ -311,6 +311,20 @@ def test_reels_that_cannot_be_held_play_on_and_are_compared_as_before(monkeypatc
     assert "seek" in receipt["scriptedReelsNotHeld"]
 
 
+@pytest.mark.parametrize(("bare", "status"), [
+    (("ref", "impl"), "no-paired-looping-video"), (("ref",), "unmeasurable"), (("impl",), "unmeasurable")])
+def test_a_reel_whose_source_was_removed_has_no_phase(monkeypatch: pytest.MonkeyPatch, bare: tuple[str, ...], status: str) -> None:
+    unloaded = {**_video(0.0), "duration": None, "readyState": 0, "noSource": True}
+    receipt, _ = _sync_reels(monkeypatch, *([unloaded] if side in bare else [_video()] for side in ("ref", "impl")))
+    assert receipt["status"] == status
+
+
+def test_a_reel_that_did_not_load_stays_unmeasurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    broken = {**_video(0.0), "duration": None, "readyState": 0, "noSource": False}
+    receipt, _ = _sync_reels(monkeypatch, [broken], [broken])
+    assert receipt["status"] == "unmeasurable"
+
+
 def test_script_reels_do_not_excuse_a_missing_autoplay_reel(monkeypatch: pytest.MonkeyPatch) -> None:
     receipt, _ = _sync_reels(monkeypatch, [_video(), _reel(index=1)], [_reel(index=1)])
     assert (receipt["status"], receipt["reason"]) == ("unmeasurable", "looping-video missing on one side")

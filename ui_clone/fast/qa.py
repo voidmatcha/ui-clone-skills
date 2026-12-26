@@ -1602,6 +1602,7 @@ def _visible_video_state(session: str) -> dict[str, Any]:
         src: (video.currentSrc || video.src || '').slice(0, 1024) || null, currentTime: video.currentTime,
         paused: video.paused, seeking: video.seeking, playbackRate: video.playbackRate,
         autoplay: video.autoplay, loop: video.loop,
+        noSource: !video.srcObject && !video.hasAttribute('src') && !video.querySelector('source'),
         duration: Number.isFinite(video.duration) ? video.duration : null,
         readyState: video.readyState, bounds: {x: rect.x, y: rect.y,
           width: rect.width, height: rect.height}};
@@ -1616,12 +1617,16 @@ def _visible_video_state(session: str) -> dict[str, Any]:
 
 
 def _looping_video_candidates(observed: dict[str, Any]) -> dict[str, Any]:
-    """Find visible autoplay reels in DOM order without changing playback."""
+    """Find visible autoplay reels in DOM order without changing playback.
+
+    A page may take the source off a reel that it no longer needs. Such an element
+    has no phase to match. When only one side did so, the counts still differ.
+    """
     if observed.get("status") != "captured":
         return observed
     return {"status": "captured", "videos": [
         {"index": video.get("index", index), **video} for index, video in enumerate(observed["videos"])
-        if video.get("autoplay") and video.get("loop")
+        if video.get("autoplay") and video.get("loop") and video.get("noSource") is not True
     ]}
 
 

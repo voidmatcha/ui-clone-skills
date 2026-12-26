@@ -2,7 +2,7 @@
 name: visual-debug
 description: "Use when diagnosing a visual regression, layout or font mismatch, or mistimed animation. Compare a reference and implementation live or analyze saved measurements and screen recordings. For fixes and rebuilds use ui-reverse-engineering. For reference capture use ui-capture."
 metadata:
-  version: "0.9.2"
+  version: "0.9.3"
   filePattern: '["**/tmp/ref/**/fast-qa.json", "**/tmp/ref/**/slices/**", "**/tmp/ref/**/frames/**", "**/tmp/ref/**/diff/**", "**/side-by-side/**"]'
   bashPattern: '["compare.*metric", "ffmpeg.*ssim", "ae-compare", "batch-compare", "batch-scroll", "computed-diff", "auto-diagnose"]'
   priority: "90"
@@ -84,7 +84,7 @@ or unresolved variability. State sampling uncertainty and saved-evidence limits.
 
 Use existing browser tools for bounded checks. Images may need `magick`
 or `dssim`, video `ffmpeg`. Never run a remote installer. Live CLI commands
-use `npx --yes ui-clone-cli@0.9.2`. In standalone copies set `VISUAL_DEBUG_SCRIPTS_DIR`
+use `npx --yes ui-clone-cli@0.9.3`. In standalone copies set `VISUAL_DEBUG_SCRIPTS_DIR`
 to the `scripts` directory beside this SKILL.md. Resolve helpers once.
 
 ```bash

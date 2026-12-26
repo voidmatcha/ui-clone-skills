@@ -17,11 +17,11 @@ if [ -z "$UI_CLONE_ROOT" ]; then
   done
 fi
 if [ -z "$UI_CLONE_ROOT" ] && command -v npx >/dev/null 2>&1; then
-  UI_CLONE_ROOT="$(npx --yes ui-clone-cli@0.9.2 root)" || UI_CLONE_ROOT=""
+  UI_CLONE_ROOT="$(npx --yes ui-clone-cli@0.9.3 root)" || UI_CLONE_ROOT=""
 fi
 [ -n "$UI_CLONE_ROOT" ] && [ -f "$UI_CLONE_ROOT/ui_clone/fast/recon.py" ] || miss+=" ui_clone-package"
 if [ -n "$miss" ]; then
-  printf 'Missing:%s\nInstall commands: npx --yes ui-clone-cli@0.9.2 doctor\n' "$miss" >&2
+  printf 'Missing:%s\nInstall commands: npx --yes ui-clone-cli@0.9.3 doctor\n' "$miss" >&2
   exit 1
 fi
 export UI_CLONE_ROOT

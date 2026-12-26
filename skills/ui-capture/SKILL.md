@@ -2,7 +2,7 @@
 name: ui-capture
 description: "Capture reference screenshots, transition video and interaction states from a live or local URL. Use when the user needs evidence files for specific viewports, scrolling, clicks, hovers or keyboard behavior. For mismatch diagnosis use visual-debug."
 metadata:
-  version: "0.9.2"
+  version: "0.9.3"
   filePattern: '["**/tmp/ref/**/regions.json", "**/tmp/ref/**/scroll-video/**", "**/tmp/ref/**/transitions/**", "**/tmp/ref/**/clip/**"]'
   bashPattern: '["agent-browser.*record", "agent-browser.*screenshot", "section-clips"]'
   priority: "85"
@@ -111,7 +111,7 @@ if [ -z "$UI_CLONE_ROOT" ]; then
   UI_CLONE_ROOT="$(cat "$HOME/.config/ui-clone-skills/root" 2>/dev/null || true)"
 fi
 if [ -z "$UI_CLONE_ROOT" ] && command -v npx >/dev/null 2>&1; then
-  UI_CLONE_ROOT="$(npx --yes ui-clone-cli@0.9.2 root)" || UI_CLONE_ROOT=""
+  UI_CLONE_ROOT="$(npx --yes ui-clone-cli@0.9.3 root)" || UI_CLONE_ROOT=""
 fi
 [ -n "$UI_CLONE_ROOT" ] && [ -f "$UI_CLONE_ROOT/ui_clone/fast/recon.py" ] || {
   echo "ui-capture: capture engine is unavailable" >&2

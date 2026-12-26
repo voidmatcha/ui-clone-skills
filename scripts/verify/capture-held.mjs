@@ -7,15 +7,23 @@
  *   moving, frameMs, click, sameRandom }. Used by `python -m ui_clone.fast held`.
  */
 import { mkdirSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { installPageClock } from '../../skills/visual-debug/scripts/page-clock.mjs';
+import { loadMotionRuntime } from '../extract/motion-runtime.mjs';
 
 const plan = JSON.parse(readFileSync(0, 'utf8'));
-const { chromium } = createRequire(import.meta.url)('playwright-core');
+const { chromium } = loadMotionRuntime();
 const executablePath = process.env.UI_CLONE_CHROMIUM_PATH;
 mkdirSync(plan.out, { recursive: true });
 const start = Date.now();
+/** Say on stderr how far the capture came. The caller shows it when time runs out. */
+const progress = (text) => process.stderr.write(`${((Date.now() - start) / 1000).toFixed(1)} s ${text}\n`);
+/** Closing can stall. The pictures are taken by then, so stop waiting after 10 s. */
+const close = (what, thing) => {
+  let timer;
+  return Promise.race([thing.close().catch((error) => progress(`${what}: ${error.message}`)),
+    new Promise((done) => { timer = setTimeout(() => { progress(`${what} did not close in 10 s`); done(); }, 10000); })]).finally(() => clearTimeout(timer));
+};
 
 /** Runs in the page: draw frames of the same length for ms on the held clock. */
 const run = async ([ms, frameMs]) => {
@@ -103,6 +111,7 @@ try {
         shots.push({ id, file, reached: await page.evaluate(plan.position), fontsReady,
           randomCalls: await page.evaluate(() => window.__randomCalls), ...media, ...extra });
         await page.evaluate(releaseMedia);
+        progress(`${name}: ${id}`);
       };
       let introAt = 0, scrolls = 0;
       for (const ms of plan.intro) {
@@ -134,16 +143,21 @@ try {
         if (found) await target.evaluate((e) => e.scrollIntoView({ block: 'center', behavior: 'instant' }));
         await page.evaluate(run, [plan.settleMs, plan.frameMs]);
         const box = found ? await target.boundingBox() : null;
-        if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        // Enter through the part a visitor can see. The middle of a wide target can lie outside the window.
+        const edges = box && [Math.max(0, box.x), Math.max(0, box.y), Math.min(plan.width, box.x + box.width), Math.min(plan.height, box.y + box.height)];
+        const inView = edges !== null && edges[2] - edges[0] >= 1 && edges[3] - edges[1] >= 1;
+        if (inView) await page.mouse.move((edges[0] + edges[2]) / 2, (edges[1] + edges[3]) / 2);
         let at = 0;
         for (const ms of plan.hoverMs) {
           await page.evaluate(run, [ms - at, plan.frameMs]);
           at = ms;
-          await shoot(`hover ${selector} ${ms} ms`, { hoverFound: box !== null });
+          await shoot(`hover ${selector} ${ms} ms`, { hoverFound: box !== null, hoverInView: inView });
         }
       }
       return { name, url, shots };
-    } finally { await context.close(); }
+    } finally { await close(name, context); }
   };
-  process.stdout.write(JSON.stringify(await Promise.all(plan.visits.map(visit))));
-} finally { await browser.close(); }
+  const visits = await Promise.all(plan.visits.map(visit));
+  await new Promise((done) => process.stdout.write(JSON.stringify(visits), done));
+} finally { await close('browser', browser); }
+process.exit(); // a browser that did not close must not keep this process waiting

@@ -44,7 +44,7 @@ Usage:
   ui-clone teardown <ref-dir> [--out <path>]
 
 Without installing (what a skills-only copy uses):
-  npx --yes ui-clone-cli@0.9.2 doctor
+  npx --yes ui-clone-cli@0.9.3 doctor
 
 Checkout:
   node bin/ui-clone --help

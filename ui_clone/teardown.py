@@ -532,6 +532,18 @@ def _typography_section(extracted: Any, generation_plan: Any, tokens_1440: Any) 
     return lines
 
 
+def _loaders_seen_leaving(survey: Any) -> list[str]:
+    """Name full-viewport loaders that an early look at the first visit had and its last look did not."""
+    rows = survey.get("observations") if isinstance(survey, dict) else None
+    visit = [row for row in rows if isinstance(row, dict) and row.get("phase") != "sweep"] if isinstance(rows, list) else []
+    looks = [{str(found.get("selector")) for found in row["findings"]
+              if isinstance(found, dict) and found.get("kind") == "loader" and found.get("overlay") is True}
+             for row in visit if isinstance(row.get("findings"), list) and row.get("scanLimited") is False]
+    if len(looks) < 2 or not isinstance(visit[-1].get("findings"), list):
+        return []
+    return sorted(set().union(*looks[:-1]) - looks[-1])
+
+
 def _motion_section(rows: list[MotionRow]) -> list[str]:
     lines = ["## Motion inventory", ""]
     if not rows:
@@ -723,6 +735,9 @@ def generate_report(ref_dir: Path) -> str:
                   OBSERVED, "load-lifecycle.json"] for row in transient],
             ))
             lines.append("Rebuild these disappearing states separately from settled markup; verify appearance, motion, exit, and page readiness.")
+        elif transient_loaders := _loaders_seen_leaving(load_json(ref_dir, "entry-survey.json")):
+            lines.append(f"Full-viewport loader {', '.join(f'`{name}`' for name in transient_loaders)} was on screen early and gone later "
+                         "(entry-survey.json). Its exit time was not measured: sampling stopped first. Measure and rebuild the intro.")
         else:
             lines.append("No disappearing full-viewport overlay was sampled; this bounded probe does not rule out other initial-load motion.")
         lines.append("")

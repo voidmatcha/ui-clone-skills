@@ -343,7 +343,7 @@ npm cannot supply the system programs. List the missing ones with an install
 command for each:
 
 ```bash
-npx --yes ui-clone-cli@0.9.2 doctor
+npx --yes ui-clone-cli@0.9.3 doctor
 ```
 
 A missing program stops only the measurements that use it. The report lists

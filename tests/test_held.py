@@ -128,6 +128,23 @@ def test_a_missing_hover_target_names_its_page(tmp_path: Path, name: str, side: 
     assert (row["cause"], row["problems"]) == ("not-held", [f"the hover target was not found on the {side}"])
 
 
+def test_a_hover_target_outside_the_window_is_not_a_match(tmp_path: Path) -> None:
+    row = held.explain(shots(tmp_path, SAME, hoverFound=True, hoverInView=False))
+    assert row["cause"] == "not-held" and "outside the window on the implementation" in row["problems"][0]
+    assert held.explain(shots(tmp_path, SAME, hoverFound=True, hoverInView=True))["cause"] == "conditions"
+
+
+def test_a_capture_that_runs_out_of_time_says_how_far_it_came(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    def late(command: list[str], **options: Any) -> None:
+        raise subprocess.TimeoutExpired(command, options["timeout"], stderr=b"70.1 s ref-1: 900\n")
+
+    monkeypatch.setattr(held.subprocess, "run", late)
+    assert held.main(["https://a.test/", "https://b.test/", "--offsets", "900", "--out", str(tmp_path / "out")]) == 1
+    assert "70.1 s ref-1: 900" in capsys.readouterr().err
+
+
 def test_changed_pixels_are_counted_on_the_same_scale_as_in_qa(tmp_path: Path) -> None:
     faint, strong = QUIET - 20, QUIET.copy()
     strong[:90] -= 40
@@ -225,6 +242,20 @@ def test_the_qa_report_points_to_this_command_only_when_a_slice_failed() -> None
 
     assert "ui_clone.fast held https://a.test/ http://b.test/ --from" in text(False)
     assert "ui_clone.fast held" not in text(True)
+
+
+@pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+@pytest.mark.parametrize(("left", "cause"), [(1240, "clone"), (1600, "not-held")])
+def test_the_pointer_enters_the_visible_part_of_a_wide_target(tmp_path: Path, left: int, cause: str) -> None:
+    urls = []
+    for name, color in (("reference", "navy"), ("wrong", "red")):
+        file = tmp_path / f"{name}.html"
+        file.write_text(f"""<style>a{{position:fixed;left:{left}px;top:0;width:800px;height:900px;background:teal}}
+a:hover{{background:{color}}}</style><a></a>""", encoding="utf-8")
+        urls.append(file.as_uri())
+    held.main([*urls, "--hover", "a", "--intro-ms", "100", "--settle-ms", "100", "--out", str(tmp_path / "out")])
+    rows = json.loads((tmp_path / "out" / "held.json").read_text(encoding="utf-8"))["slices"]
+    assert {row["cause"] for row in rows} == {cause}
 
 
 @pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")

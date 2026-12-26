@@ -68,6 +68,8 @@ def explain(shots: dict[str, dict[str, Any]]) -> dict[str, Any]:
             problems.append(f"the fonts on the {side} did not finish loading")
         if shots[name].get("hoverFound") is False:
             problems.append(f"the hover target was not found on the {side}")
+        elif shots[name].get("hoverInView") is False:
+            problems.append(f"the hover target is outside the window on the {side}, so the pointer never entered it: choose an offset or a target in view")
         if shots[name].get("imagesReady") is not True:
             problems.append(f"an image on the {side} did not finish loading")
     reached = [float(value) for value in (shots[name].get("reached") for name in VISITS) if isinstance(value, int | float)]
@@ -122,7 +124,8 @@ def markdown(report: dict[str, Any]) -> str:
              "| Offset or moment | Cause | Pages compared (ssim, changed pixels) | Same page twice (ssim) |", "| --- | --- | --- | --- |"]
     for row in report["slices"]:
         pair, own = row["heldPair"], row["samePage"]
-        lines.append(f"| {row['moment']} | {row['cause']}: {row['explanation']} | {pair['ssim']}, {pair['changedPixels']}{f" in {pair['box']}" if pair['box'] else ''} "
+        place = f" in {pair['box']}" if pair["box"] else ""
+        lines.append(f"| {row['moment']} | {row['cause']}: {row['explanation']} | {pair['ssim']}, {pair['changedPixels']}{place} "
                      f"| reference {own['reference']['ssim']}, implementation {own['implementation']['ssim']} |")
         lines.extend(f"| | {problem} | | |" for problem in row["problems"])
     return "\n".join(lines) + "\n"
@@ -174,7 +177,9 @@ def main(argv: list[str] | None = None) -> int:
         done = subprocess.run(["node", str(SCRIPT)], input=json.dumps(plan), capture_output=True, text=True,
                               timeout=120 + 20 * shots, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"held: the pages could not be captured: {exc}", file=sys.stderr)
+        said = getattr(exc, "stderr", None) or b""
+        text = said.decode(errors="replace") if isinstance(said, bytes) else said
+        print(f"held: the pages could not be captured: {exc}", *text.strip().splitlines()[-4:], sep="\n  ", file=sys.stderr)
         return 1
     if done.returncode:
         print(f"held: the pages could not be captured: {done.stderr.strip()[-1500:]}", file=sys.stderr)
