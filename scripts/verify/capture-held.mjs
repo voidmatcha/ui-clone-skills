@@ -37,7 +37,9 @@ const holdMedia = async () => {
   const inView = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight; };
   for (let i = 0; i < 80 && [...document.images].some((e) => inView(e) && !e.complete); i++) await pauseReal(100);
   window.__holdFilms = true;
-  const films = [...document.querySelectorAll('video')].filter(inView);
+  // A lazy film that has no address yet shows nothing and cannot be moved to a time.
+  const hasSource = (film) => Boolean(film.currentSrc || film.srcObject || film.getAttribute('src') || [...film.querySelectorAll('source')].some((source) => source.getAttribute('src')));
+  const films = [...document.querySelectorAll('video')].filter((film) => inView(film) && hasSource(film));
   const wanted = films.map((film) => (Number.isFinite(film.duration) ? Math.min(2, film.duration / 2) : null));
   films.forEach((film, i) => { film.pause(); if (wanted[i] !== null) film.currentTime = wanted[i]; });
   const there = (film, i) => wanted[i] !== null && !film.seeking && film.readyState >= 2 && Math.abs(film.currentTime - wanted[i]) < 0.05;

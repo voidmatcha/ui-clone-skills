@@ -2016,6 +2016,17 @@ def _hover_prepare_js(
         }
       }
       if(!el || !visible(el)){const prepared=prepareOwner(nodes[0]);if(prepared)return prepared;}
+      // A custom cursor follows the pointer in a fixed layer that the pointer passes through, so no hover can start on it.
+      // A closed menu can be such a layer too, but it holds controls.
+      const passesThrough = node => {
+        const controls='a[href],button,[role="button"],summary';
+        if(node.closest(controls))return false;
+        for(let n=node;n && getComputedStyle(n).pointerEvents==='none';n=n.parentElement)
+          if(getComputedStyle(n).position==='fixed')return !n.querySelector(controls);
+        return false;
+      };
+      if(!reference && !el && nodes.length && nodes.every(passesThrough))
+        return {status:'not-applicable',reason:'every match lies in a fixed layer that the pointer passes through'};
       if(!el || !visible(el)) return {status:'unmeasurable',reason:'no visible hittable hover target',
         candidates:nodes.slice(0,12).map(node=>{
           const r=node.getBoundingClientRect(),s=getComputedStyle(node);

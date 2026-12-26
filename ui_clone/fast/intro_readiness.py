@@ -53,6 +53,25 @@ def _names(row: dict[str, Any]) -> tuple[Any, ...] | None:
     return identity.get("tag"), identity.get("id"), tuple(sorted(classes)), tuple(sorted(attributes.items()))
 
 
+def _covers(names: tuple[Any, ...], other: tuple[Any, ...]) -> bool:
+    """The other layer answers to these names and has at least one class more."""
+    tag, identifier, classes, attributes = names
+    return bool(other[0] == tag and other[1] == identifier and set(classes) < set(other[2]) and set(attributes) <= set(other[3]))
+
+
+def _stayed_twins(row: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Layers that recon saw stay although the names of this gone row describe them too.
+
+    A site builder puts one class on many wrappers: `w-embed` inside the loader
+    left, and `video-background w-embed` behind the hero never does.
+    """
+    names = _names(row)
+    if names is None:
+        return []
+    return [other["identity"] for other in rows
+            if other.get("exitMs") is None and (twin := _names(other)) is not None and _covers(names, twin)]
+
+
 def _stacked_layers(rows: list[dict[str, Any]]) -> set[int]:
     """Rows of a slide stack: equal layers hidden in one step while a like layer stayed.
 
@@ -68,11 +87,9 @@ def _stacked_layers(rows: list[dict[str, Any]]) -> set[int]:
             exits.setdefault(names, []).append(index)
     stayed = [names for row in rows if row.get("exitMs") is None and (names := _names(row)) is not None]
     for names, members in exits.items():
-        tag, identifier, classes, attributes = names
         times = [float(rows[index]["exitMs"]) for index in members]
         if (len(members) > 1 and max(times) - min(times) <= STACK_STEP_MS
-                and any(other[0] == tag and other[1] == identifier and set(classes) < set(other[2])
-                        and set(attributes) <= set(other[3]) for other in stayed)):
+                and any(_covers(names, other) for other in stayed)):
             found.update(members)
     return found
 
@@ -89,7 +106,7 @@ def probe(tmp_dir: Path) -> str:
             rows = data.get("overlays", []) if isinstance(data, dict) else []
             rows = [row for row in rows[:24] if isinstance(row, dict)]
             stacked = _stacked_layers(rows)
-            selectors = [{"selector": row["selector"], "identity": row.get("identity"),
+            selectors = [{"selector": row["selector"], "identity": row.get("identity"), "stayed": _stayed_twins(row, rows),
                           "reconHistory": _history(data, row)}
                          for index, row in enumerate(rows) if index not in stacked
                          and isinstance(row.get("selector"), str)
@@ -130,6 +147,7 @@ PROBE = r"""(() => {
         // Lifecycle only records positioned overlays. A removed loader's path
         // can be occupied by ordinary content after reload or hydration.
         if (!['fixed', 'absolute'].includes(getComputedStyle(el).position)) continue;
+        if (row.stayed.some(identity => identityMatches(el, identity) === true)) continue;
         const matchesIdentity = identityMatches(el, row.identity);
         if (matchesIdentity === true) {
           observed.add(el);

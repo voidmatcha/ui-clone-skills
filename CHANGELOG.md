@@ -127,6 +127,21 @@
 
 - Tell the builder to install the exact library version that recon reports.
 
+- Do not wait for a layer that recon saw stay when it shares a class with a
+  loader that left. Webflow puts `w-embed` on both, so `qa` stopped before
+  the first picture on productionportugal.com, on the reference too.
+
+- Accept a label that one sample caught cut by the window edge, and list the
+  text that only one page showed when the scroll texts differ.
+
+- Leave parts of a custom cursor out of the hover targets. They lie in a
+  fixed layer that the pointer passes through.
+
+- Ignore a lazy film without an address in `held`. It made every row
+  `not-held` and blamed the server or the browser.
+
+- List a tall `footer` among the recon sections.
+
 ## [0.9.2] - 2026-12-25
 
 - Rewrite the README in four languages around what a new visitor needs first,

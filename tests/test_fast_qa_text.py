@@ -184,7 +184,7 @@ def test_matching_endpoints_cannot_hide_changed_intermediate_cards(
         capture["phaseSampleStartIndex"] = 1
     result = qa_text.compare_text(ref, impl)
     assert result["status"] == "fail"
-    assert {"kind": kind} in result["violations"]
+    assert kind in {violation["kind"] for violation in result["violations"]}
 
 
 def test_unproven_entry_cannot_replay_or_certify_visible_text(
@@ -245,6 +245,22 @@ def test_a_clock_whose_colon_blinks_is_one_text() -> None:
     # Letters and digits are never excused.
     late = _slots({"a": ["09:31", "09 31", "09:31", "09 31"]}, ["09:31"])
     assert qa_text.compare_text(ref, late)["status"] == "fail"
+
+
+def test_a_label_cut_by_the_window_edge_is_not_other_text() -> None:
+    whole, cut = "[Work]", "]"
+
+    def page(label: list[str], other: str = "x") -> dict[str, Any]:
+        capture = _slots({"a": [*label, *[whole] * 4], "b": [other, *["x"] * (len(label) + 3)]}, [whole, "x"])
+        capture["phaseSampleStartIndex"] = len(label)
+        return capture
+
+    ref = page([whole] * 4)
+    assert qa_text.compare_text(ref, page([whole, whole, cut, whole]))["status"] == "pass"
+    stays = qa_text.compare_text(ref, page([whole, cut, cut, whole]))
+    assert stays["violations"] == [{"kind": "scroll-window-text-catalog-mismatch", "onlyReference": [], "onlyImplementation": [cut]}]
+    # Another element shows it, and that one never shows the whole label.
+    assert qa_text.compare_text(ref, page([whole] * 4, other=cut))["status"] == "fail"
 
 
 def _scramble(noise: str, slots: str = "abcd") -> dict[str, Any]:

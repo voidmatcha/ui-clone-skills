@@ -151,7 +151,7 @@ function tokensProbe(options) {
   const pageHeight = D.documentElement.scrollHeight;
   // Builders such as Webflow use plain div blocks, so names alone can miss most of a page.
   const sectionElements = () => {
-    const named = Array.from(D.querySelectorAll('main > *, body > section, section, [class*=section]')).filter(tall);
+    const named = Array.from(D.querySelectorAll('main > *, body > section, section, [class*=section], footer')).filter((element) => tall(element) && !(element.tagName === 'FOOTER' && element.closest('article')));
     if (pageHeight <= W.innerHeight * 1.5) return named;
     let end = 0;
     let covered = 0;

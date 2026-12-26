@@ -344,3 +344,21 @@ def test_a_slide_stack_is_not_waited_for_as_a_loader(tmp_path: Path, rows: list[
     assert intro_readiness._stacked_layers(rows) == stacked
     (tmp_path / "load-lifecycle-summary.json").write_text(json.dumps({"overlays": rows}))
     assert ("div.slide" in intro_readiness.probe(tmp_path)) is not bool(stacked)
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node unavailable")
+@pytest.mark.parametrize(("shown", "ready"), [(["embed", "video"], True), (["embed"], False), (["embed", "other"], False)])
+def test_a_layer_that_recon_saw_stay_is_not_the_loader_that_shares_its_class(tmp_path: Path, shown: list[str], ready: bool) -> None:
+    rows = [_layer(["embed"], 4503.8), _layer(["embed", "video"], None)]
+    (tmp_path / "load-lifecycle-summary.json").write_text(json.dumps({"overlays": rows}))
+    harness = r"""
+const {names,probe}=JSON.parse(require('fs').readFileSync(0,'utf8'));global.innerWidth=1440;global.innerHeight=900;global.CSS={escape:s=>s};
+const node={id:'',className:names.join(' '),classList:names,tagName:'DIV',attributes:[],parentElement:null,getAttribute:()=>null,
+ children:[{tagName:'PICTURE'}],getBoundingClientRect:()=>({left:0,top:0,right:1440,bottom:900,width:1440,height:900})};
+global.getComputedStyle=()=>({display:'block',visibility:'visible',opacity:'1',position:'absolute'});
+global.document={body:{},readyState:'complete',fonts:{status:'loaded'},querySelectorAll:s=>s==='div.embed'?[node]:[]};
+console.log(JSON.stringify(eval(probe)));
+"""
+    (tmp_path / "harness.js").write_text(harness, encoding="utf-8")
+    result = subprocess.run(["node", str(tmp_path / "harness.js")], capture_output=True,
+                            input=json.dumps({"names": shown, "probe": intro_readiness.probe(tmp_path)}), text=True, check=True, timeout=10)
+    assert json.loads(result.stdout)["ready"] is ready

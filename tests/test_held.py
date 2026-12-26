@@ -398,3 +398,14 @@ def test_a_press_is_compared_while_a_menu_opens_and_closes(tmp_path: Path) -> No
     assert all(causes[moment].startswith("clone") for moment in moments if not moment.endswith("1000 ms"))
     with Image.open(tmp_path / "same" / "ref-1-2.png") as opened, Image.open(tmp_path / "same" / "ref-1-5.png") as closed:
         assert opened.convert("RGB").getpixel((300, 500)) == (0, 0, 128) and closed.convert("RGB").getpixel((300, 500)) == (255, 255, 255)
+
+
+@pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_a_lazy_film_without_an_address_is_nothing_to_hold(tmp_path: Path) -> None:
+    file = tmp_path / "page.html"
+    file.write_text('<video width="400" height="300"><source src=""></video><video width="400" height="300" data-src="later.mp4"></video>', encoding="utf-8")
+    out = tmp_path / "out"
+    assert held.main([file.as_uri(), file.as_uri(), "--offsets", "0", "--intro-ms", "100", "--settle-ms", "100", "--out", str(out)]) == 0
+    broken = tmp_path / "broken.html"
+    broken.write_text('<video width="400" height="300" src="missing.mp4"></video>', encoding="utf-8")
+    assert held.main([broken.as_uri(), broken.as_uri(), "--offsets", "0", "--intro-ms", "100", "--settle-ms", "100", "--out", str(tmp_path / "bad")]) == 2

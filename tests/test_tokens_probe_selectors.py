@@ -71,7 +71,7 @@ const document = {
   },
   querySelectorAll(selector) {
     if (selector === "*") return sections;
-    if (selector === "main > *, body > section, section, [class*=section]") return sections;
+    if (selector === "main > *, body > section, section, [class*=section], footer") return sections;
     return [];
   },
 };

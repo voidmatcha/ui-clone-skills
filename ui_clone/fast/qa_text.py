@@ -568,6 +568,27 @@ def _growing_texts(capture: dict[str, Any]) -> set[str]:
     return seen - kept
 
 
+def _cut_texts(capture: dict[str, Any]) -> set[str]:
+    """Texts seen only while their element was partly outside the window, such as `]` of `[X/Twitter]`.
+
+    Every slot that showed one did so in a single sample, and showed a longer text
+    that starts or ends with it in more samples. A text that stays is not one.
+    """
+    seen: set[str] = set()
+    kept: set[str] = set()
+    counts: dict[str, dict[str, int]] = {}
+    for sample in capture["samples"]:
+        for record in sample:
+            shown = counts.setdefault(record["slot"], {})
+            shown[record["text"]] = shown.get(record["text"], 0) + 1
+    for shown in counts.values():
+        for text, count in shown.items():
+            whole = any(other > count and len(longer) > len(text) and (longer.startswith(text) or longer.endswith(text))
+                        for longer, other in shown.items())
+            (seen if count == 1 and whole else kept).add(text)
+    return seen - kept
+
+
 def _slot_runs(capture: dict[str, Any]) -> dict[str, list[tuple[str, int]]]:
     """Per slot, the texts it showed in order and for how many samples each stayed."""
     runs: dict[str, list[tuple[str, int]]] = {}
@@ -716,10 +737,11 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
         ref_catalog, impl_catalog = _catalog(ref), _catalog(impl)
         ref_peak, ref_orders = _scroll_catalog(ref)
         impl_peak, impl_orders = _scroll_catalog(impl)
-        only_ref_text = set(ref_peak - impl_peak) - _growing_texts(ref)
-        only_impl_text = set(impl_peak - ref_peak) - _growing_texts(impl)
+        only_ref_text = set(ref_peak - impl_peak) - _growing_texts(ref) - _cut_texts(ref)
+        only_impl_text = set(impl_peak - ref_peak) - _growing_texts(impl) - _cut_texts(impl)
         if only_ref_text or only_impl_text:
-            violations.append({"kind": "scroll-window-text-catalog-mismatch"})
+            violations.append({"kind": "scroll-window-text-catalog-mismatch", "onlyReference": sorted(only_ref_text)[:8],
+                               "onlyImplementation": sorted(only_impl_text)[:8]})
         if any(ref_orders[key] != impl_orders[key] for key in ref_orders.keys() & impl_orders.keys()):
             violations.append({"kind": "scroll-window-text-order-mismatch"})
         if ref_blocks == impl_blocks:
