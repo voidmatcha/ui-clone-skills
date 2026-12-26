@@ -24,6 +24,27 @@
 - Name a full-viewport loader in the teardown when it left after the overlay
   probe had stopped, instead of saying that none was seen.
 
+- End the text sweep of `qa` where the page can scroll. A body pulled up by a
+  negative margin is taller than that, so the sweep never finished and the
+  text check stayed unmeasurable on both pages.
+
+- Accept a text state that `qa` caught once in the middle of a slide change,
+  when the samples before and after it show every one of its texts.
+
+- Say in the `qa` report why script-driven videos could not be shown at one
+  time, such as durations of 5.143 s and 5.009 s.
+
+- Tell the agent in the stop message to deliver as `INCOMPLETE` when motion
+  recordings were not run and the user did not ask for them. The message
+  used to demand recordings that the skill says to run only on request.
+
+- Record `finalUrl` in `recon.json` when the site redirects to another host.
+
+- Say in the `held` output that a held clock can change load order, so
+  positions come from ordinary visits.
+
+- Keep Python bytecode out of the plugin folder in the documented setup.
+
 ## [0.9.2] - 2026-12-25
 
 - Rewrite the README in four languages around what a new visitor needs first,

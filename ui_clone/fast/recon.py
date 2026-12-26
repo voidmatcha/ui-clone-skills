@@ -925,6 +925,11 @@ def _run_recon_with_browser(
         return manifest  # fatal per contract: page could not be opened at all
     if guard.blocked:
         return finish_blocked()
+    # Assets and bundles live on the host that answered, not on the one asked for.
+    final_url = str((guard.last_state or {}).get("url") or "")
+    if final_url and urlparse(final_url).netloc not in ("", urlparse(url).netloc):
+        manifest["finalUrl"] = final_url
+        steps.append(StepResult("redirect", True, f"{url} redirected to {final_url}"))
 
     first_observation = entry_survey.sample(browser, initial_width, "open")
     # Step: intro settle.

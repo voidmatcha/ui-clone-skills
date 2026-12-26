@@ -137,6 +137,9 @@ user wants a maintainable rebuild or a specific stack.
    breakpoint. With separate Tailwind v4 imports, apply the same unused
    `prefix(ucs)` to both theme and utilities and use the prefix only for
    authored classes. Keep the captured selectors intact.
+   When the preserved stylesheet is itself compiled Tailwind, reuse its classes.
+   Report that your own Tailwind build generates nothing until you author
+   prefixed utilities.
    For a fresh v4 entry, call `capturedUtilityEntry(document.documentElement,
    './motion.ts')` from the same helper. Write the returned `css` into the new
    entry and use its `prefix` on authored utilities. Do not replace an

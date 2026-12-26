@@ -663,6 +663,26 @@ def test_run_recon_happy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r
     assert {"build-bundle", "open", "intro-settle", "settle-scroll", "surface-map", "motion-probe", "section-specs", "close"} <= step_names
 
 
+@pytest.mark.parametrize(("landed", "recorded"), [
+    ("https://www.example.org/", "https://www.example.org/"), ("https://example.com/home", None)])
+def test_recon_records_a_redirect_to_another_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, landed: str, recorded: str | None,
+) -> None:
+    monkeypatch.setattr(recon, "build_bundle", lambda path: path.write_text("// fixture"))
+    monkeypatch.setattr(recon, "measure_intro_settle", lambda browser: 0)
+    monkeypatch.setattr(recon, "detect_reference_variants", lambda *args: {"distinct": 1})
+
+    class RedirectedBrowser(FakeBrowser):
+        def eval_json(self, script: str) -> Any:
+            if script == recon.capture_block.PAGE_STATE_SCRIPT:
+                return {"url": landed, "status": 200, "title": "Home", "text": "x" * 300}
+            return super().eval_json(script)
+
+    manifest = recon.run_recon("https://example.com", "redirected", "redirect-session", ref_root=tmp_path,
+                               widths=[1440], timeout_ms=5000, browser_factory=RedirectedBrowser)
+    assert manifest.get("finalUrl") == recorded
+
+
 def test_persistent_cover_with_no_sections_records_gate_notice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:

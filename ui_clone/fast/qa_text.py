@@ -372,6 +372,16 @@ _SWEEP_JS = r"""(async () => {
   const maxMs = 12000;
   const stableNeeded = 3;
   const started = performance.now();
+  // A body pulled up by a negative margin is taller than the page can scroll.
+  // Its height counts only when the body scrolls by itself, which this sweep
+  // cannot do, so that such a page stays incomplete.
+  const pageHeight = () => {
+    const root = document.scrollingElement || document.documentElement;
+    const body = document.body;
+    const ownScroller = body !== root && /auto|scroll/.test(getComputedStyle(body).overflowY) &&
+      getComputedStyle(document.documentElement).overflowY !== "visible";
+    return ownScroller ? Math.max(root.scrollHeight, body.scrollHeight) : root.scrollHeight;
+  };
   const stepPx = Math.max(320, Math.floor(innerHeight * 0.7));
   let mutations = 0;
   let stable = 0;
@@ -387,10 +397,7 @@ _SWEEP_JS = r"""(async () => {
   try {
     window.__uiCloneCollectRuntimeText?.();
     while (steps < maxSteps && performance.now() - started < maxMs) {
-      const height = Math.max(
-        document.body.scrollHeight,
-        document.documentElement.scrollHeight,
-      );
+      const height = pageHeight();
       const maxY = Math.max(0, height - innerHeight);
       const nextY = Math.min(maxY, scrollY + stepPx);
       window.scrollTo(0, nextY);
@@ -398,10 +405,7 @@ _SWEEP_JS = r"""(async () => {
       await sleep(180);
       await nextFrame();
       window.__uiCloneCollectRuntimeText?.();
-      const currentHeight = Math.max(
-        document.body.scrollHeight,
-        document.documentElement.scrollHeight,
-      );
+      const currentHeight = pageHeight();
       const signature = [
         currentHeight,
         (document.body.innerText || "").length,
@@ -418,7 +422,7 @@ _SWEEP_JS = r"""(async () => {
   } finally {
     observer.disconnect();
   }
-  const reachedEnd = scrollY >= Math.max(0, Math.max(document.body.scrollHeight, document.documentElement.scrollHeight) - innerHeight) - 2;
+  const reachedEnd = scrollY >= Math.max(0, pageHeight() - innerHeight) - 2;
   window.__uiCloneCollectRuntimeText?.();
   // Phase comparison must start from a settled top-of-page state. Captured
   // pages commonly set `scroll-behavior: smooth`; a single 250 ms wait then
@@ -499,7 +503,7 @@ _SWEEP_JS = r"""(async () => {
     phaseSamples,
     quiescent: stable >= stableNeeded,
     reachedEnd,
-    finalHeight: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight),
+    finalHeight: pageHeight(),
   });
 })()"""
 
@@ -524,6 +528,22 @@ def capture_text(session: str) -> dict[str, Any]:
 def _catalog(capture: dict[str, Any]) -> set[tuple[str, ...]]:
     start = capture["phaseSampleStartIndex"]
     return {tuple(r["text"] for r in sample) for sample in capture["samples"][start:]}
+
+
+def _handover_catalogs(capture: dict[str, Any]) -> set[tuple[str, ...]]:
+    """Find states caught once while the page changed from one state to the next.
+
+    Every text in such a sample stands at the same slot in the sample before or
+    after it, and those two differ. A text of its own is never a handover.
+    """
+    samples = capture["samples"][capture["phaseSampleStartIndex"]:]
+    rows = [[(r["slot"], r["text"]) for r in sample] for sample in samples]
+    catalogs = [tuple(r["text"] for r in sample) for sample in samples]
+    return {
+        catalogs[i] for i in range(1, len(rows) - 1)
+        if catalogs.count(catalogs[i]) == 1 and catalogs[i - 1] != catalogs[i + 1]
+        and set(rows[i]) <= set(rows[i - 1]) | set(rows[i + 1])
+    }
 
 
 def _scroll_catalog(
@@ -608,7 +628,9 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
         if any(ref_orders[key] != impl_orders[key] for key in ref_orders.keys() & impl_orders.keys()):
             violations.append({"kind": "scroll-window-text-order-mismatch"})
         if ref_blocks == impl_blocks:
-            if ref_catalog != impl_catalog:
+            # Only one page may have been sampled in the middle of a change.
+            only_ref, only_impl = ref_catalog - impl_catalog, impl_catalog - ref_catalog
+            if not (only_ref <= _handover_catalogs(ref) and only_impl <= _handover_catalogs(impl)):
                 violations.append({"kind": "phase-window-text-catalog-mismatch"})
         else:
             phase["reason"] = "unproven-variance"

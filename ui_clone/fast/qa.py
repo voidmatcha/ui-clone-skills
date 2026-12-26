@@ -1636,14 +1636,21 @@ def _scripted_reels(observed: dict[str, Any]) -> list[dict[str, Any]]:
             if video.get("loop") and not video.get("autoplay") and video.get("paused") is False]
 
 
-def _scripted_reels_pair(refs: list[dict[str, Any]], impls: list[dict[str, Any]]) -> bool:
+def _scripted_reels_mismatch(refs: list[dict[str, Any]], impls: list[dict[str, Any]]) -> str | None:
+    """Say why the reels cannot be shown at one time, or None when they can."""
     def seconds(video: dict[str, Any]) -> float:
         value = video.get("duration")
         return float(value) if isinstance(value, int | float) and math.isfinite(value) else 0.0
 
-    return bool(refs) and len(refs) == len(impls) and all(
-        seconds(a) > 0 and seconds(b) > 0 and abs(seconds(a) - seconds(b)) <= 1 / 30
-        for a, b in zip(refs, impls))
+    if len(refs) != len(impls):
+        return f"the reference plays {len(refs)} looping video(s) here and the implementation {len(impls)}"
+    for a, b in zip(refs, impls):
+        if seconds(a) <= 0 or seconds(b) <= 0:
+            return "the duration of a looping video is unknown"
+        if abs(seconds(a) - seconds(b)) > 1 / 30:
+            return (f"looping video durations differ: reference {seconds(a):.3f} s, "
+                    f"implementation {seconds(b):.3f} s, limit {1 / 30:.3f} s")
+    return None
 
 
 # Sessions whose script-driven reels are held for the current slice.
@@ -1816,7 +1823,11 @@ def sync_looping_video_phase(
     """
     if ref_state.get("status") == impl_state.get("status") == "captured":
         scripted = (_scripted_reels(ref_state), _scripted_reels(impl_state))
-        if _scripted_reels_pair(*scripted):
+        mismatch = _scripted_reels_mismatch(*scripted)
+        if mismatch:
+            plain = _sync_reels(ref_session, impl_session, ref_state, impl_state, ([], []))
+            return {**plain, "scriptedReelsNotPaired": mismatch}
+        if scripted[0]:
             for session, reels in zip((ref_session, impl_session), scripted):
                 _hold_scripted_reels(session, [int(reel["index"]) for reel in reels])
             receipt = _sync_reels(ref_session, impl_session, ref_state, impl_state, scripted)
@@ -3962,8 +3973,11 @@ def build_markdown(report: dict[str, Any]) -> str:
                     f"{uniform_frame_text(row)}"
                 )
             elif not row.get("pass") and (row.get("mediaPhase") or {}).get("status") == "visible-video-phase-unverified":
+                sync = row.get("videoPhaseSync") or {}
+                cause = sync.get("scriptedReelsNotPaired") or sync.get("scriptedReelsNotHeld")
                 lines.append(
-                    f"  - slice offset={row.get('offset')}: FAIL — visible video phase unverified; "
+                    f"  - slice offset={row.get('offset')}: FAIL — visible video phase unverified"
+                    f"{f' ({cause})' if cause else ''}; "
                     "raw pixel metrics remain failures, and a synchronized static-media comparison "
                     "is separate from playback/visibility verification"
                 )

@@ -303,6 +303,17 @@ def test_reels_without_an_equal_partner_are_compared_as_before(
 ) -> None:
     receipt, calls = _sync_reels(monkeypatch, [_reel()], impl)
     assert (receipt["status"], calls) == ("no-paired-looping-video", [])
+    assert receipt["scriptedReelsNotPaired"]
+
+
+def test_a_reel_of_another_length_is_named_in_the_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    receipt, _ = _sync_reels(monkeypatch, [_reel(duration=5.143)], [_reel(duration=5.009)])
+    row = {"offset": 1800, "pass": False, "status": "fail", "diffFraction": 0.2, "ssim": 0.8, "videoPhaseSync": receipt,
+           "mediaPhase": {"status": "visible-video-phase-unverified"}}
+    text = qa.build_markdown({"component": "site", "refUrl": "r", "implUrl": "i", "pass": False,
+                              "widths": {"1440": {"width": 1440, "pass": False, "docHeightRef": 900,
+                                                  "docHeightImpl": 900, "slices": [row]}}})
+    assert "reference 5.143 s, implementation 5.009 s, limit 0.033 s" in text
 
 
 def test_reels_that_cannot_be_held_play_on_and_are_compared_as_before(monkeypatch: pytest.MonkeyPatch) -> None:

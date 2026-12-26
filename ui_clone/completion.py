@@ -229,19 +229,25 @@ def _completion_problem(
         )
     )
     if not accepted:
+        # Recordings run only on request, so a build without them can still be delivered.
+        unrun = any(isinstance(f, dict) and f.get("status") == "not-run" for f in derived["motionFamilies"].values())
+        deliver = (
+            " Run motion recordings only if the user asked for them. Otherwise deliver as INCOMPLETE and list them as not checked."
+            if unrun else ""
+        )
         reasons = "; ".join(derived["incompleteReasons"][:3])
         if report.get("pass") is True and derived["fastQaTier"] == TIER_PASS:
             return (
                 f"'{component}': fast QA passed, motion verification incomplete "
                 f"(tier={derived['tier']}, {derived['coverageText']}) at {qa_path}"
                 + (f": {reasons}" if reasons else "")
-                + ". Re-run the unresolved motion checks and refresh completion."
+                + ". Re-run the unresolved motion checks and refresh completion." + deliver
             )
         return (
             f"'{component}': fast QA did not pass (pass={report.get('pass')!r}, tier={derived['tier']}, "
             f"covers: {derived['coverageText']}) at {qa_path}"
             + (f": {reasons}" if reasons else "")
-            + ". Fix the reported diffs, then re-run fast qa and the applicable motion checks."
+            + ". Fix the reported diffs, then re-run fast qa and the applicable motion checks." + deliver
         )
     if not acceptance_scope_eligible(report):
         return (

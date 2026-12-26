@@ -25,6 +25,7 @@ if [ -n "$miss" ]; then
   exit 1
 fi
 export UI_CLONE_ROOT
+export PYTHONPYCACHEPREFIX="${XDG_CACHE_HOME:-$HOME/.cache}/ui-clone-skills/pycache"
 if [ "$PWD" != "$UI_CLONE_ROOT" ]; then
   export PYTHONPATH="$UI_CLONE_ROOT${PYTHONPATH:+:$PYTHONPATH}"
   export UV_PROJECT_ENVIRONMENT="${UI_CLONE_HOOK_VENV:-${XDG_CACHE_HOME:-$HOME/.cache}/ui-clone-skills/hook-venv}"

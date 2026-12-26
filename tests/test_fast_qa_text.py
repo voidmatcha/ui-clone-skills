@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -199,3 +201,58 @@ def test_unproven_entry_cannot_replay_or_certify_visible_text(
     row = qa_text.check_urls("https://ref.test/", "https://impl.test/", tmp_path, width=390, entry=entry)
     assert row["status"] == "unmeasurable"
     assert row["pass"] is False
+
+
+def _slides(states: list[tuple[str, str]]) -> dict[str, Any]:
+    """A slide number and its caption, sampled once per entry."""
+    capture = _capture(["1", "First"])
+    capture["samples"] = [
+        [_record(number, slot="i::run(1)"), _record(caption, slot="p::run(1)")] for number, caption in states]
+    capture["records"] = capture["samples"][-1]
+    capture["blocks"] = [r["text"] for r in capture["records"]]
+    return capture
+
+
+@pytest.mark.parametrize(("extra", "status"), [
+    ([("2", "First")], "pass"),  # The number changed before the caption.
+    ([("2", "First"), ("2", "First")], "fail"),  # It stayed that way.
+    ([("2", "Wrong")], "fail"),  # A text that no neighbor shows.
+])
+def test_a_sample_taken_during_a_change_is_not_a_difference(extra: list[tuple[str, str]], status: str) -> None:
+    before, after = [("1", "First")] * 3, [("2", "Second")] * 3
+    ref, impl = _slides(before + extra + after), _slides(before + after)
+    assert qa_text.compare_text(ref, impl)["status"] == status
+    assert qa_text.compare_text(impl, ref)["status"] == status
+
+
+@pytest.mark.parametrize(("style", "reached"), [
+    # The body is 60 px taller than the page can scroll.
+    ("main{margin-top:-60px}", True),
+    # The body scrolls by itself, so moving the window shows nothing new.
+    ("html,body{height:100%;overflow:auto}html{overflow:hidden}", False),
+])
+def test_sweep_ends_where_the_page_can_scroll(style: str, reached: bool) -> None:
+    if not os.getenv("UI_CLONE_CHROMIUM_PATH"):
+        pytest.skip("Set UI_CLONE_CHROMIUM_PATH for the text sweep browser test")
+    program = r"""
+import fs from 'node:fs';
+import {loadMotionRuntime} from './scripts/extract/motion-runtime.mjs';
+const {style, collect, sweep} = JSON.parse(fs.readFileSync(0, 'utf8'));
+const browser = await loadMotionRuntime().chromium.launch({executablePath: process.env.UI_CLONE_CHROMIUM_PATH});
+try {
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  await page.setContent(`<!doctype html><style>body{margin:0}main{height:3000px}${style}</style><main><p>Copy</p></main>`);
+  const heights = await page.evaluate(() => [document.body.scrollHeight, document.documentElement.scrollHeight]);
+  await page.evaluate(collect);
+  console.log(JSON.stringify({heights, ...JSON.parse(await page.evaluate(sweep))}));
+} finally { await browser.close(); }
+"""
+    done = subprocess.run(
+        ["node", "--input-type=module", "-e", program], cwd=Path(__file__).resolve().parents[1],
+        input=json.dumps({"style": style, "collect": qa_text._COLLECT_JS, "sweep": qa_text._SWEEP_JS}),
+        capture_output=True, text=True, timeout=90, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    result = json.loads(done.stdout)
+    assert result["heights"][0] > result["heights"][1]
+    assert result["reachedEnd"] is reached

@@ -119,7 +119,8 @@ def scroll_steps(offsets: list[int], height: int) -> list[dict[str, Any]]:
 
 def markdown(report: dict[str, Any]) -> str:
     lines = ["# Failed slices with the clock and films held", "",
-             "Diagnostic only. The QA scores and verdicts are unchanged.", "",
+             "Diagnostic only. The QA scores and verdicts are unchanged. A held clock can change the order in which",
+             "a page loads and measures itself, so take positions from ordinary visits.", "",
              *(["Both pages were given the same random numbers. Without that, no two visits are equal.", ""] if report["sameRandom"] else []),
              "| Offset or moment | Cause | Pages compared (ssim, changed pixels) | Same page twice (ssim) |", "| --- | --- | --- | --- |"]
     for row in report["slices"]:

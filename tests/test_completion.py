@@ -550,6 +550,7 @@ def test_refresh_separates_static_pass_from_missing_motion(tmp_path: Path) -> No
     assert updated["pass"] is True and updated["acceptance"]["accepted"] is False
     assert updated["completion"]["tier"] == "INCOMPLETE"
     assert "fast QA passed, motion verification incomplete" in updated["acceptance"]["reason"]
+    assert "only if the user asked for them" in updated["acceptance"]["reason"]
     motion = updated["fidelity"]["motion"]["families"]
     assert motion["counts"]["unknown"] == 1 and motion["counts"]["pass"] == 0
     assert "Motion families" in (ref / "fast-qa.md").read_text()
