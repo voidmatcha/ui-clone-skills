@@ -19,6 +19,11 @@
 
 - Let `readHeld` run a callback after each read while the page stands still.
 
+- Intro readiness no longer waits for a recorded overlay whose selector names
+  several elements now. Autoplaying full-screen slides that share one class
+  kept a real page, the original included, from ever being ready, so QA gave
+  no scores. Such rows are listed under `sharedSelectorMatches`.
+
 - In the `held` diagnosis, wait only for images that the browser itself counts
   as on screen, and name an image that is late. A lazy image clipped by an
   ancestor is never fetched, and it made every row of a real page `not-held`.
@@ -26,6 +31,10 @@
 - Lint the JavaScript with oxlint in the local CI, with only the rules for code
   that is certainly wrong, plus an undefined name and an import that the other
   file does not export. Remove the unused imports and variables it found.
+
+- Name every GitHub action by its commit, give the CI read-only access, keep
+  the checkout token off disk, and check the workflow files with actionlint
+  and zizmor in CI. Add `.gitattributes` so that text files keep LF endings.
 
 - Test the npm archive itself: unpack it and run each Node command from
   outside the checkout, so a script missing from the `files` list fails here.

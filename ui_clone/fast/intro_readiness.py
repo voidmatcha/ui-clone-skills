@@ -69,6 +69,7 @@ PROBE = r"""(() => {
   const observed = new Set();
   const history = new Map();
   const ambiguous = new Map();
+  const shared = new Map();
   function identityMatches(el, identity) {
     if (!identity || identity.schemaVersion !== 1 || identity.truncated ||
         !Array.isArray(identity.classes) || !Array.isArray(identity.childTags) ||
@@ -94,10 +95,12 @@ PROBE = r"""(() => {
         if (!['fixed', 'absolute'].includes(getComputedStyle(el).position)) continue;
         const matchesIdentity = identityMatches(el, row.identity);
         if (matchesIdentity === true) {
+          // A selector that now names several elements cannot say which one was the
+          // overlay that left: slides and cards share one class. Such a row is listed
+          // and decides nothing. A loader named as one is still found below.
+          if (matches.length > 1) { shared.set(selector, matches.length); continue; }
           observed.add(el);
-          // An identity can describe several cards sharing one class selector.
-          history.set(el, matches.length === 1 && !history.has(el)
-            ? row.reconHistory : 'selector-ambiguous');
+          history.set(el, history.has(el) ? 'selector-ambiguous' : row.reconHistory);
         }
         else ambiguous.set(el, {selector, reason: matchesIdentity === false ?
           'captured-identity-mismatch' : 'captured-identity-unavailable'});
@@ -145,6 +148,7 @@ PROBE = r"""(() => {
   const readyState = document.readyState;
   const fontsReady = !document.fonts || document.fonts.status === 'loaded';
   return {schemaVersion:1, readyState, fontsReady, scanLimited, overlays, ambiguousMatches,
+    sharedSelectorMatches: [...shared].map(([selector, matches]) => ({selector, matches})),
     unmeasurable: scanLimited || !!ambiguousMatches.length,
     ready: !!document.body && readyState === 'complete' && fontsReady && !scanLimited &&
       !overlays.length && !ambiguousMatches.length};

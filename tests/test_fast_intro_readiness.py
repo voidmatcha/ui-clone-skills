@@ -310,11 +310,16 @@ console.log(JSON.stringify(eval(process.argv[3])));
     result = subprocess.run(["node", "-e", harness, kind, selector, intro_readiness.probe(tmp_path)],
                             capture_output=True, text=True, check=True, timeout=10)
     sample = json.loads(result.stdout)
-    assert sample["ready"] is False
-    if kind in {"anonymous-loader", "progress-update", "returned", "duplicate", "partial"}:
+    if kind == "duplicate":
+        # Two elements answer to the recorded selector, so the row cannot name the overlay that left.
+        assert sample["ready"] is True and sample["overlays"] == [] and sample["ambiguousMatches"] == []
+        assert sample["sharedSelectorMatches"] == [{"selector": selector, "matches": 2}]
+        return
+    assert sample["ready"] is False and sample["sharedSelectorMatches"] == []
+    if kind in {"anonymous-loader", "progress-update", "returned", "partial"}:
         assert sample["overlays"][0]["observedTransient"] is True
         assert sample["overlays"][0]["reconHistory"] == {
-            "returned": "returned-visible", "duplicate": "selector-ambiguous", "partial": "partial",
+            "returned": "returned-visible", "partial": "partial",
         }.get(kind, "not-recorded")
         assert sample["ambiguousMatches"] == []
     else:

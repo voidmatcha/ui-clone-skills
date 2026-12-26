@@ -230,6 +230,10 @@ with measured slow asset loading, set `UI_CLONE_INTRO_READY_TIMEOUT_MS=90000`
 to allow bounded observation (default 15000, maximum 120000 ms). The check exits
 when readiness is observed; this does not replace splash timing verification.
 Retain the attempt's `intro-readiness.json` evidence when diagnosing failures.
+A recorded overlay whose selector now names several elements, such as slides
+that share one class, cannot say which element left. It is listed under
+`sharedSelectorMatches` and does not decide readiness. A loader named as one
+(`loader`, `preloader`, `loading`, `splash`) still does.
 
 An overlay's `exitMs` records its first disappearance. Check `postExit`
 in `load-lifecycle-summary.json` for subsequent observations of the same
