@@ -70,6 +70,7 @@ from ui_clone.fast.qa_browser import (
     GPU_TOGGLE_LOSSES,
     NAVIGATION_EVENTS,
     _align_pointer,
+    _color_scheme,
     _doc_height,
     _element_height,
     _eval_text,
@@ -409,10 +410,13 @@ def repeated_slice_issue(slices: list[dict[str, Any]], ref_height: float) -> tup
 def _keep_progress(slice_dir: Path, width: int, offsets: list[int], rows: list[dict[str, Any]]) -> None:
     """Keep measured rows on disk, so a stopped run does not lose them. This is never a verdict."""
     last = rows[-1]
-    ssim = last.get("ssim")
+    ssim, layer = last.get("ssim"), ""
+    rendered = last.get("rendered") or {}
+    if not last.get("pass") and last.get("domPass") and isinstance(rendered.get("ssim"), float):
+        ssim, layer = rendered["ssim"], "rendered "  # the layer that failed
     print(f"qa {width}px: screen {len(rows)}/{len(offsets)} at {last['offset']} "
           f"{'pass' if last.get('pass') else last.get('status') or 'fail'}"
-          f"{f' ssim {ssim:.3f}' if isinstance(ssim, float) else ''}", file=sys.stderr, flush=True)
+          f"{f' {layer}ssim {ssim:.3f}' if isinstance(ssim, float) else ''}", file=sys.stderr, flush=True)
     slice_dir.mkdir(parents=True, exist_ok=True)
     (slice_dir / "progress.json").write_text(json.dumps({
         "status": "incomplete", "note": "Rows measured so far, before reload calibration. Not a verdict.",
@@ -534,6 +538,18 @@ def run_width(
         source_root=source_root,
         primary_width=primary_width, entry=entry,
     )
+    # Those checks send each page to different places. A scene that remembers how
+    # it was reached would then be captured in two states, so start both again.
+    # An entry step or an aligned random theme would not survive a new visit.
+    fresh_visit: str | None = None
+    if checks and entry is None and variant is None:
+        fresh_visit = "settled"
+        for label, session_name in (("ref", ref_session), ("impl", impl_session)):
+            _reload(session_name)
+            if wait_intro_settle(session_name, ref_root / "_settle" / str(width) / f"{label}-slices",
+                                 intro_settle_ms) is False:
+                fresh_visit = "not-settled"
+                measurement_issues.append(f"{label} intro did not settle again before the slices")
     if entry is not None:
         checks.append(entry)
     total_h = max(ref_h, impl_h)
@@ -792,6 +808,8 @@ def run_width(
         },
         "envelope": envelope,
         "width": width,
+        "colorScheme": _color_scheme(impl_session),
+        "sliceVisit": fresh_visit or "after-page-checks" if checks else "first",
         "docHeightRef": ref_h,
         "docHeightImpl": impl_h,
         "heightPass": height_ok,

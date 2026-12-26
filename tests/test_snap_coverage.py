@@ -84,6 +84,7 @@ def test_run_width_keeps_snap_diagnostics_out_of_official_slices(
     monkeypatch.setattr(qa, '_open_at_width', lambda *_a: None)
     monkeypatch.setattr(qa, '_align_pointer', lambda *_a: True)
     monkeypatch.setattr(qa, '_inner_width', lambda *_a: 1440)
+    monkeypatch.setattr(qa, '_color_scheme', lambda *_a: 'light')
     monkeypatch.setattr(qa, 'wait_intro_settle', lambda *_a: True)
     monkeypatch.setattr(qa, '_doc_height', lambda *_a: 16722.0)
     monkeypatch.setattr(qa, '_scroll_driver', lambda *_a: {'driver': 'element', 'via': 'dominant'})

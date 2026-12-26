@@ -83,6 +83,25 @@ def test_hover_observation_gaps_are_unmeasurable(defect: str) -> None:
     assert result[1]["_hover"]["reason"]
 
 
+@pytest.mark.parametrize(("owner", "color", "measured"), [
+    ({"hover": True, "hit": True}, "red", True),
+    ({"hover": False, "hit": False}, "red", False),
+    ({"hover": True, "hit": False}, "red", False),
+    ({"hover": True, "hit": True}, "black", False),
+    (None, "red", False),
+])
+def test_label_that_clips_itself_out_is_held_by_its_hovered_owner(
+    owner: dict[str, bool] | None, color: str, measured: bool,
+) -> None:
+    after = sample(color=color)
+    after["_probe"].update(hit=False, owner=owner)
+    result = qa_hover._measure_hover_delta("owned", ".label", Browser([sample(), sample(), after, sample()]))
+    assert result is not None and result[0] is measured
+    receipt = result[1]["_hover"]
+    assert receipt["status"] == ("measured" if measured else "unmeasurable")
+    assert receipt.get("heldBy") == ("owner" if measured else None)
+
+
 def test_failed_hover_command_is_not_a_missing_animation() -> None:
     qa = Browser([sample(), sample()], failed_action="hover")
     result = qa_hover._measure_hover_delta("owned", ".dot", qa)

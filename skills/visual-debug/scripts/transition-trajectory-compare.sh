@@ -711,6 +711,10 @@ done
   else
     echo "❌ $FAIL_COUNT/$((PASS_COUNT + FAIL_COUNT)) sample point(s) exceeded ceiling — trajectory diverges"
     echo "Inspect diffs in $OUT_DIR/diff/ and tighten the scrub/easing parameters."
+    RANGE_GAP=$((REF_HEIGHT - IMPL_HEIGHT))
+    if [ "${RANGE_GAP#-}" -ge 1 ] && [ "${RANGE_GAP#-}" -le 4 ]; then
+      echo "The scroll ranges differ by ${RANGE_GAP#-}px, so some points were taken ${RANGE_GAP#-}px apart. Fix the document height first: hidden text or a spacer at the end of the page is a common cause."
+    fi
   fi
 } >> "$REPORT"
 

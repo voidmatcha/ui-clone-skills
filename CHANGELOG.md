@@ -2,6 +2,18 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Measure hover on a label that clips or slides itself away, if its link or
+  button stays hovered at the same point. Record the browser's colour scheme in
+  Fast QA and mention a dark one in `repair-plan`. Open both pages again after
+  the page checks, so a scene that depends on its scroll history is captured in
+  the same state on both. Show the score of the composited layer when only that
+  layer fails. Drop a section name that scrolling put in the address before a
+  text capture. Scroll the text capture to the end of pages up to about
+  58,000 px, once the first copy has stopped appearing, and list the words that
+  differ. Give `held` more time for a long intro. When scroll ranges differ by
+  a few pixels, the trajectory report names that first. Name the address that was
+  read when a text capture ends on another page. When a preloader locks
+  scrolling, `find-motion` suggests a longer `--lead-ms`.
 - Report `NO_TARGETS` when recon identified no WebGL or WebGPU surfaces.
   Preserve the composite gate and expose how many entries it did not check.
 - Compare final QA eligibility changes backed by reference variability.

@@ -160,6 +160,7 @@ def _patch_run_width(monkeypatch: pytest.MonkeyPatch, *, height: float, inner: i
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _s: inner)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)

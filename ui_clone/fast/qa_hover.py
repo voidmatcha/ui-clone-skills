@@ -521,6 +521,8 @@ def _hover_style_js(
         " const hits=valid.filter(p=>{const h=document.elementFromPoint(p.x,p.y);return h===el||el.contains(h);});"
         f" const [u,v]={json.dumps(anchor or [0.5, 0.5])};"
         " const x=Math.floor(r.x+r.width*u),y=Math.floor(r.y+r.height*v),hit=document.elementFromPoint(x,y);"
+        " const owner=el.closest?.('a[href],button,[role=\"button\"],summary');"
+        " const ownerState=owner&&owner!==el?{hover:owner.matches(':hover'),hit:owner===hit||owner.contains(hit)}:null;"
         " const transitioning=!framed || [el,input].some(node=>node.getAnimations().some(a=>"
         " a instanceof CSSTransition && (a.pending || a.playState==='running')));"
         + _hover_response_scope_js()
@@ -555,7 +557,7 @@ def _hover_style_js(
         "  .map(p=>[p,cs.getPropertyValue(p)]));"
         f" return JSON.stringify({{ {fields}, _response:{{samples:responseSamples,truncated:responseTruncated,events:observer.responseEvents,eventsTruncated:observer.responseEventsTruncated}}, _transitionValues:transitionValues, _timing:{{enter:observer.enter,exit:observer.exit}}, _subject:{{pointerEvents:cs.pointerEvents,hover:el.matches(':hover'),"
         "sampleCount:valid.length,hitCount:hits.length}, _probe:{scrollY,hover:input.matches(':hover'),"
-        "hit:input===hit||input.contains(hit),point:[x,y],transitioning,rect:[r.x,r.y,r.width,r.height]}}); })()"
+        "hit:input===hit||input.contains(hit),owner:ownerState,point:[x,y],transitioning,rect:[r.x,r.y,r.width,r.height]}}); })()"
     )
 
 
@@ -613,6 +615,18 @@ def _response_classification(ref: dict[str, Any], impl: dict[str, Any]) -> str:
 
 def _hover_unmeasurable(reason: str, receipts: dict[str, Any]) -> tuple[bool, dict[str, Any], dict[str, Any]]:
     return False, {"_hover": {"status": "unmeasurable", "reason": reason, **receipts}}, {}
+
+
+def _held_by_owner(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """True when the hover response itself moved the target away from the pointer.
+
+    A label that clips or slides out on hover stops being hit, but its link or
+    button is still hovered at the same point. A pointer that never arrived
+    leaves the owner unhovered or the target unchanged.
+    """
+    owner = after["_probe"].get("owner")
+    return (isinstance(owner, dict) and owner.get("hover") is True and owner.get("hit") is True
+            and hover_style_changed(before, after))
 
 
 def _measure_hover_delta(
@@ -705,7 +719,9 @@ def _measure_hover_delta(
             return _hover_unmeasurable("missing hover receipt", receipts)
         after_probe = after["_probe"]
         if not after_probe.get("hover") or not after_probe.get("hit"):
-            return _hover_unmeasurable("pointer did not reach target", receipts)
+            if route or target.get("passive") or not _held_by_owner(before, after):
+                return _hover_unmeasurable("pointer did not reach target", receipts)
+            receipts["heldBy"] = "owner"
         if probe["scrollY"] != after_probe.get("scrollY"):
             return _hover_unmeasurable("scroll changed during hover", receipts)
         if not action("mouse", "move", "-1", "-1"):

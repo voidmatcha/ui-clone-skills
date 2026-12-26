@@ -1117,6 +1117,7 @@ def test_run_width_repeated_slices_guard(
     monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _s: 390)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
     monkeypatch.setattr(qa, "_doc_height", lambda _s: 900.0 if mode == "flat_short" else
                         2700.0 if mode in ("near_same", "sparse_distinct") else 6773.0)
@@ -1192,6 +1193,7 @@ def test_run_width_without_recon_skips_sections_and_gpu(monkeypatch: pytest.Monk
     monkeypatch.setattr(qa_browser, "_open", lambda *a, **k: None)
     monkeypatch.setattr(qa_browser, "_reload", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa_slice, "live_canvas_rects", lambda session, selectors: [])
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: False)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
@@ -1237,6 +1239,7 @@ def test_run_width_stops_when_virtual_scroll_does_not_advance(
     monkeypatch.setattr(qa, "_open_at_width", lambda *a: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _session: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a: None)
     monkeypatch.setattr(qa, "_doc_height", lambda _session: 42936.0)
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda *a: False)
@@ -1325,6 +1328,7 @@ def test_run_width_marks_uncovered_virtual_content_without_erasing_top_slice(
     monkeypatch.setattr(qa, "_open_at_width", lambda *a: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _session: 390)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a: None)
     monkeypatch.setattr(qa, "_doc_height", lambda _session: 900.0)
     monkeypatch.setattr(qa, "observed_section_extent", lambda *a: {
@@ -1358,6 +1362,7 @@ def test_scroll_coverage_lists_only_captured_offsets_after_driver_stalls(
     monkeypatch.setattr(qa, "_open_at_width", lambda *a: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _session: 390)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a: None)
     monkeypatch.setattr(qa, "_doc_height", lambda _session: 2700.0)
     monkeypatch.setattr(qa, "observed_section_extent", lambda *a: {
@@ -1493,6 +1498,7 @@ def test_missing_section_selector_does_not_fail_width(monkeypatch: pytest.Monkey
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa_slice, "live_canvas_rects", lambda session, selectors: [])
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: False)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
@@ -1580,6 +1586,7 @@ def test_unaligned_variant_makes_palette_inconclusive(monkeypatch: pytest.Monkey
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
@@ -2066,6 +2073,7 @@ def test_band_width_checks_dom_layer_only(monkeypatch: pytest.MonkeyPatch, tmp_p
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1280)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
@@ -2105,10 +2113,55 @@ def test_band_widths_parse_and_disable() -> None:
     assert parser.parse_args(["https://ref", "http://impl", "c", "s", "--band-widths", "none"]).band_widths == "none"
 
 
+@pytest.mark.parametrize(("settles", "passes"), [(True, True), (False, False)])
+def test_slices_start_from_a_new_visit_when_checks_scrolled_the_pages(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settles: bool, passes: bool,
+) -> None:
+    """A scene that remembers its scroll history looks different after unequal check scrolling."""
+    history: dict[str, list[int]] = {"ref": [], "impl": []}
+    captured: list[dict[str, list[int]]] = []
+
+    def checks(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        history["ref"].append(9000)  # only the reference was searched for a hover target
+        return [{"name": "transition-fires", "pass": True, "detail": ""}]
+
+    def settle(_session: str, out: Path, *_a: Any) -> bool:
+        return settles or not out.name.endswith("-slices")
+
+    def capture(*_a: Any, **_k: Any) -> dict[str, Any]:
+        captured.append(json.loads(json.dumps(history)))
+        return {"diffFraction": 0.0, "ssim": 1.0, "pass": True}
+
+    monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "_reload", lambda session: history[session].clear())
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
+    monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
+    monkeypatch.setattr(qa, "wait_intro_settle", settle)
+    monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: True)
+    monkeypatch.setattr(qa, "_scroll_to", lambda session, y: history[session].append(y))
+    monkeypatch.setattr(qa, "_doc_height", lambda session: 900.0)
+    monkeypatch.setattr(qa, "_scroll_position", lambda session: 0.0)
+    monkeypatch.setattr(qa, "run_page_checks", checks)
+    monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
+    monkeypatch.setattr(qa, "capture_and_compare_slice", capture)
+    report = qa.run_width(
+        "ref", "impl", 1440, ref_url="https://ref", impl_url="http://impl", ref_root=tmp_path,
+        recon=None, intro_settle_ms=None, slice_threshold=qa.DEFAULT_SLICE_THRESHOLD,
+        ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD,
+    )
+    if settles:
+        assert captured[0]["ref"] == captured[0]["impl"] == [0]
+    assert report["pass"] is passes
+    assert report["sliceVisit"] == ("settled" if settles else "not-settled")
+
+
 def test_failing_page_check_fails_the_width(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(qa, "_reload", lambda _session: None)
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: True)
     monkeypatch.setattr(qa, "_scroll_to", lambda *a, **k: None)

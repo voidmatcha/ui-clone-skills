@@ -210,6 +210,7 @@ def test_sparse_capture_reuses_canonical_capture_in_visit_order(
     monkeypatch.setattr(qa, "_open_at_width", lambda session, *a: opened.append(session))
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "_doc_height", lambda session: 12000)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: True)
     monkeypatch.setattr(qa, "_scroll_driver", lambda session: {"kind": "native"})
@@ -265,3 +266,6 @@ def test_a_stopped_run_keeps_its_measured_rows_without_a_verdict(
     assert (kept["status"], kept["notMeasured"], len(kept["slices"])) == ("incomplete", [900, 1800], 1)
     assert "pass" not in kept
     assert "screen 1/3 at 0 pass ssim 0.990" in capsys.readouterr().err
+    qa._keep_progress(tmp_path, 1440, [0], [
+        {"offset": 0, "pass": False, "ssim": 1.0, "domPass": True, "rendered": {"pass": False, "ssim": 0.034}}])
+    assert "at 0 fail rendered ssim 0.034" in capsys.readouterr().err

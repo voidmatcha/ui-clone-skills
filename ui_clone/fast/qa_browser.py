@@ -124,6 +124,14 @@ def _inner_width(session: str) -> int:
         return 0
 
 
+def _color_scheme(session: str) -> str | None:
+    """Colour scheme the page sees. Unless pinned, it follows the host's appearance setting."""
+    value = _unwrap_eval_json(_eval_text(
+        session, "(() => JSON.stringify({dark: matchMedia('(prefers-color-scheme: dark)').matches}))()"))
+    dark = value.get("dark") if isinstance(value, dict) else None
+    return None if not isinstance(dark, bool) else "dark" if dark else "light"
+
+
 def _set_viewport(session: str, width: int, height: int = DEFAULT_VIEWPORT_HEIGHT) -> None:
     _run_agent_browser(["agent-browser", "--session", session, "set", "viewport", str(width), str(height)])
 

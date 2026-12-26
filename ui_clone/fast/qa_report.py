@@ -309,6 +309,10 @@ def build_markdown(report: dict[str, Any]) -> str:
     machine_line = machine.markdown_line(report.get("machine"))
     if machine_line:
         lines.append(machine_line)
+    rows = [row for row in (report.get("widths") or {}).values() if isinstance(row, dict)]
+    schemes = {str(row["colorScheme"]) for row in rows if row.get("colorScheme")}
+    if schemes:
+        lines.append(f"browser colour scheme (follows this machine unless pinned): {', '.join(sorted(schemes))}")
     noise = report.get("noiseBound") or {}
     if report.get("widenedSlices"):
         lines.append(f"{report['widenedSlices']} slices passed under widened thresholds")

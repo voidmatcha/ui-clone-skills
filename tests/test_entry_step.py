@@ -117,6 +117,7 @@ def test_confirmed_cover_requires_body_evidence_before_scoring(
     monkeypatch.setattr(qa, "_open_at_width", lambda *_: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda *_: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *_: True)
     row = qa.run_width("ref", "impl", 1440, ref_url="https://ref/", impl_url="http://impl/",
                        ref_root=tmp_path, recon={"entrySurvey": {"blockingWidths": [1440]}},

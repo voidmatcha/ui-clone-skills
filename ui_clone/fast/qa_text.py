@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -371,11 +372,14 @@ _COLLECT_JS = r"""(() => {
 _SWEEP_JS = r"""(async () => {
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-  const maxSteps = 48;
-  const maxMs = 12000;
   const stableNeeded = 3;
   const started = performance.now();
   const stepPx = Math.max(320, Math.floor(innerHeight * 0.7));
+  // 48 steps reach about 30,000 px on a desktop. Give a longer page the steps
+  // it needs, within one bounded call; past that it still reports "incomplete".
+  const pageHeight = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
+  const maxSteps = Math.min(96, Math.max(48, Math.ceil(pageHeight / stepPx) + stableNeeded + 1));
+  const maxMs = 250 * maxSteps;
   let mutations = 0;
   let stable = 0;
   let previous = "";
@@ -507,12 +511,30 @@ _SWEEP_JS = r"""(async () => {
 })()"""
 
 
+START_STABLE_S = 2.0
+START_CAP_S = 8.0
+
+
 def capture_text(session: str) -> dict[str, Any]:
     """Capture one already-open page and retain all measured text states."""
     from ui_clone.fast import qa
 
-    qa._eval_text(session, "(() => { delete window.__uiCloneRuntimeTextState; })()")
-    initial = qa._unwrap_eval_json(qa._eval_text(session, _COLLECT_JS))
+    # Copy can still be fading in after the loader is gone. Whichever page is read
+    # first would then lack it, so start once the visible text has stopped changing.
+    # A rotating headline never stops; it starts at the cap with one sample, as before.
+    began = time.monotonic()
+    shown: list[str] | None = None
+    since = began
+    while True:
+        qa._eval_text(session, "(() => { delete window.__uiCloneRuntimeTextState; })()")
+        initial = qa._unwrap_eval_json(qa._eval_text(session, _COLLECT_JS))
+        now = time.monotonic()
+        texts = initial.get("blocks") if isinstance(initial, dict) else None
+        if texts != shown:
+            shown, since = texts, now
+        if texts is None or now - since >= START_STABLE_S or now - began >= START_CAP_S:
+            break
+        time.sleep(0.25)
     if not isinstance(initial, dict):
         raise ValueError("initial runtime text capture failed")
     sweep = qa._unwrap_eval_json(qa._eval_text(session, _SWEEP_JS))
@@ -607,7 +629,11 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
         ref_peak, ref_orders = _scroll_catalog(ref)
         impl_peak, impl_orders = _scroll_catalog(impl)
         if ref_peak != impl_peak:
-            violations.append({"kind": "scroll-window-text-catalog-mismatch"})
+            violations.append({
+                "kind": "scroll-window-text-catalog-mismatch",
+                "refOnly": sorted((ref_peak - impl_peak).elements())[:20],
+                "implOnly": sorted((impl_peak - ref_peak).elements())[:20],
+            })
         if any(ref_orders[key] != impl_orders[key] for key in ref_orders.keys() & impl_orders.keys()):
             violations.append({"kind": "scroll-window-text-order-mismatch"})
         if ref_blocks == impl_blocks:
@@ -675,6 +701,7 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
 
 def _capture_url(
     url: str, width: int, side: str, out_dir: Path, entry: dict[str, Any] | None,
+    intro_settle_ms: int | None = None,
 ) -> dict[str, Any]:
     from ui_clone.fast import qa, scroll_entry
 
@@ -683,7 +710,7 @@ def _capture_url(
         qa._open_at_width(session, url, width)
         if qa._inner_width(session) != width:
             raise ValueError(f"{side} text capture viewport differs from QA")
-        if not qa.wait_intro_settle(session, out_dir / side / "intro", None):
+        if not qa.wait_intro_settle(session, out_dir / side / "intro", intro_settle_ms):
             raise ValueError(f"{side} text capture did not settle")
         if entry is not None:
             before = entry["before"][side]
@@ -695,7 +722,7 @@ def _capture_url(
                                 {side: url, "state": expected})
         result = capture_text(session)
         if result.get("actualUrl") != url:
-            raise ValueError(f"{side} text capture changed destination")
+            raise ValueError(f"{side} text capture changed destination: opened {url}, read {result.get('actualUrl')!r}")
         return result
     finally:
         qa._run_agent_browser(["agent-browser", "--session", session, "close"])
@@ -712,13 +739,13 @@ def _failure(exc: Exception) -> dict[str, Any]:
 
 def check_urls(
     ref_url: str, impl_url: str, out_dir: Path, *, width: int = 1440,
-    entry: dict[str, Any] | None = None,
+    entry: dict[str, Any] | None = None, intro_settle_ms: int | None = None,
 ) -> dict[str, Any]:
     """Capture fresh, uniquely owned sessions without altering QA measurement pages."""
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            ref_future = pool.submit(_capture_url, ref_url, width, "ref", out_dir, entry)
-            impl_future = pool.submit(_capture_url, impl_url, width, "impl", out_dir, entry)
+            ref_future = pool.submit(_capture_url, ref_url, width, "ref", out_dir, entry, intro_settle_ms)
+            impl_future = pool.submit(_capture_url, impl_url, width, "impl", out_dir, entry, intro_settle_ms)
             artifact = compare_text(ref_future.result(), impl_future.result())
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "runtime-text-sequence.json").write_text(
@@ -745,6 +772,7 @@ def check_urls(
 
 def check_text(
     ref_session: str, impl_session: str, out_dir: Path, *, entry: dict[str, Any] | None = None,
+    intro_settle_ms: int | None = None,
 ) -> dict[str, Any]:
     """Resolve observed URLs, then delegate to independently captured pages."""
     from ui_clone.fast import qa
@@ -760,11 +788,17 @@ def check_text(
         url = page.get("url") if isinstance(page, dict) else None
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             return _failure(ValueError("missing observed HTTP(S) page URL"))
+        if entry is None:
+            # Earlier checks scroll the page, and many sites put the section they
+            # reach in the address. A new visit starts from the page itself; a
+            # "#/path" is a route and stays.
+            base, mark, fragment = url.partition("#")
+            url = url if fragment.startswith(("/", "!")) else base
         urls.append(url)
     width = qa._inner_width(ref_session)
     if width <= 0:
         return _failure(ValueError("missing observed viewport width"))
-    return check_urls(urls[0], urls[1], out_dir, width=width, entry=entry)
+    return check_urls(urls[0], urls[1], out_dir, width=width, entry=entry, intro_settle_ms=intro_settle_ms)
 
 
 def main() -> int:
@@ -774,8 +808,9 @@ def main() -> int:
     parser.add_argument("impl_url")
     parser.add_argument("out_dir", type=Path)
     parser.add_argument("--width", type=int, default=1440)
+    parser.add_argument("--intro-settle-ms", type=int, help="introSettleMs from recon.json, for a page with a loader")
     args = parser.parse_args()
-    row = check_urls(args.ref_url, args.impl_url, args.out_dir, width=args.width)
+    row = check_urls(args.ref_url, args.impl_url, args.out_dir, width=args.width, intro_settle_ms=args.intro_settle_ms)
     print(json.dumps(row))
     return 0 if row["pass"] else 1
 

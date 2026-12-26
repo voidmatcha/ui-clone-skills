@@ -226,6 +226,11 @@ def markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _budget_s(shots: int, intro_ms: int, settle_ms: int) -> int:
+    """Seconds to allow. A heavy page can need ten real seconds for one on the held clock."""
+    return 120 + 20 * shots + len(VISITS) * (intro_ms + shots * settle_ms) // 100
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m ui_clone.fast held", description=__doc__)
     parser.add_argument("ref_url")
@@ -290,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
             "width": args.width, "height": args.height, "intro": args.intro, "hovers": args.hover, "hoverMs": [100, 300, 1000], "introMs": args.intro_ms, "settleMs": args.settle_ms, "frameMs": 16, "click": args.click, "sameRandom": args.same_random}
     try:
         done = subprocess.run(["node", str(SCRIPT)], input=json.dumps(plan), capture_output=True, text=True,
-                              timeout=120 + 20 * shots, check=False)
+                              timeout=_budget_s(shots, args.intro_ms, args.settle_ms), check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         print(f"held: the pages could not be captured: {exc}", file=sys.stderr)
         return 1

@@ -276,6 +276,10 @@ reference and clone slices are all pixel-identical or perceptually identical
 has `scrollStatus: unmeasurable` and cannot pass the width; a fixed overlay can
 otherwise hide the page beneath it.
 
+Page checks scroll the two pages differently, so a full run opens both again
+before the slices (`sliceVisit: settled`). With an entry step or an aligned
+random theme it keeps the first visit (`after-page-checks`).
+
 After an unreachable offset in a full sweep, `reachableDiagnostics` can sample
 the remaining positions, up to 24 within 150 seconds, four spread ones first.
 `notSampled` lists the rest and `repair-plan` lists what fell below the limits. Inspect requested vs actual offsets on both

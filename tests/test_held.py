@@ -358,3 +358,9 @@ section{flex:0 0 300px;scroll-snap-align:start;height:100px;background:teal}</st
     assert first["cause"] == "not-held" and second["cause"] == "conditions"
     assert {v["reached"] for v in first["visits"].values()} == {300}
     assert {v["reached"] for v in second["visits"].values()} == {600}
+
+
+def test_time_budget_grows_with_the_intro_and_the_settles() -> None:
+    assert held._budget_s(3, 0, 0) == 180
+    assert held._budget_s(3, 12000, 1000) >= 600
+    assert held._budget_s(1, 100, 0) < 160

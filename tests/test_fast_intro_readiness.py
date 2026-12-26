@@ -115,6 +115,7 @@ def test_width_stops_before_measurements_if_either_intro_unready(
     monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda *_a: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda session, *_a: session != blocked)
     monkeypatch.setattr(qa, "_doc_height", lambda *_a: pytest.fail("unready height must not be measured"))
     row = qa.run_width("ref", "impl", 1440, ref_url="https://ref", impl_url="http://impl", ref_root=tmp_path,

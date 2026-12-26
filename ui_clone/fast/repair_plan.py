@@ -509,10 +509,19 @@ def _failed_fast_qa(
             "evidence": str(qa_path),
             "rerunCommand": rerun,
         }
+        if report.get("colorScheme") == "dark" and measurable_slices:
+            issue["colorScheme"] = (
+                "Both pages were measured with a dark OS appearance, which the visual-debug scripts and a plain "
+                "Playwright page do not use. If the pages differ in theme, check how each one picks it on a first load."
+            )
         if measurable_slices:
             # One cause can fail many offsets, and the worst one alone hides a second cause.
             issue["failingSlices"] = [
-                {key: row.get(key) for key in ("offset", "diffFraction", "ssim", "diffPath")}
+                {**{key: row.get(key) for key in ("offset", "diffFraction", "ssim", "diffPath")},
+                 # The DOM layer can match while the page with its canvases does not.
+                 **({"rendered": {key: row["rendered"].get(key)
+                                  for key in ("ssim", "paletteDistance", "refPath", "implPath")}}
+                    if row.get("domPass") and isinstance(row.get("rendered"), dict) else {})}
                 for row in measurable_slices
             ]
         if report.get("scrollIssue"):
