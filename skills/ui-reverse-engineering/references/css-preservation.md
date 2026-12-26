@@ -137,6 +137,10 @@ user wants a maintainable rebuild or a specific stack.
    breakpoint. With separate Tailwind v4 imports, apply the same unused
    `prefix(ucs)` to both theme and utilities and use the prefix only for
    authored classes. Keep the captured selectors intact.
+   Set `build.cssMinify: false` in Vite and keep the preserved stylesheet out of
+   the file that imports Tailwind. Lightning CSS drops `rotate`, `scale` and
+   `translate` when `transform` follows in the same rule. Hover motion then
+   disappears without an error.
    When the preserved stylesheet is itself compiled Tailwind, reuse its classes.
    Report that your own Tailwind build generates nothing until you author
    prefixed utilities.

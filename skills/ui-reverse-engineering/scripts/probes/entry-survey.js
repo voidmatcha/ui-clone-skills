@@ -61,12 +61,13 @@
     const text = (caption.slice(0, 240) + ' ' + (el.getAttribute('aria-label') || '').slice(0, 120))
       .replace(/\s+/g, ' ').trim();
     let context = '', overlay = false, opacity = 1, centralCover = false;
-    let centralPanel = false, lockedPanel = false;
+    let centralPanel = false, lockedPanel = false, consentPanel = false;
     for (let n = el; n && n !== root; n = n.parentElement) {
       const css = getComputedStyle(n);
       opacity *= Number(css.opacity);
       const floating = css.position === 'fixed' || n.matches(dialog);
       overlay ||= floating;
+      consentPanel ||= floating && n !== body && /cookie|consent/i.test(n.id + ' ' + n.getAttribute('class'));
       if (n !== body && n.contains(center) && !n.matches('main,[role="main"]')) {
         if (floating) {
           centralPanel = true;
@@ -83,6 +84,8 @@
     const entry = /^(?:enter\b|start (the )?(experience|tour)\b|click to (enter|begin)\b|입장|들어가기)/i;
     const choice = /^(?:accept|decline|deny|reject|allow|manage preferences|거절|동의|허용)/i;
     const privacy = consent.test(context + ' ' + text);
+    // Any language: a control of the consent panel itself, but not its links to other pages.
+    const panelControl = control && consentPanel && !/^(?!#)./.test(el.getAttribute('href') || '');
     let kind;
     if (el.matches('iframe,object,embed')) {
       kind = 'embedded';
@@ -93,7 +96,7 @@
     } else if (control && /^(?:sound|audio|mute|unmute)\b/i.test(label.trim()) && (locked || overlay)) {
       kind = 'audio';
     } else if (privacy && (overlay || locked || (control && choice.test(label.trim()))) &&
-        (control ? choice.test(label.trim()) || consent.test(text) : el.matches(dialog) ||
+        (control ? panelControl || choice.test(label.trim()) || consent.test(text) : el.matches(dialog) ||
          /cookie|consent/i.test(el.id + ' ' + el.className) && clipped(el) > 0.025)) {
       kind = 'consent';
     } else if (!control && /(?:need|require|support|enable|unavailable|disabled).{0,36}web(?:gl|gpu)|web(?:gl|gpu).{0,36}(?:unavailable|unsupported|disabled|not supported|required)/i.test(text)

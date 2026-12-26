@@ -1734,6 +1734,8 @@ def test_dom_strategy_does_not_treat_large_motion_json_as_markup(tmp_path: Path)
     assert qa.detect_dom_strategy(tmp_path) == {
         "strategy": "unknown", "injectedBy": ["src/App.tsx"],
     }
+    report = qa.build_markdown({"component": "c", "domStrategy": qa.detect_dom_strategy(tmp_path), "widths": {}})
+    assert "unknown — src/App.tsx sets HTML from a string" in report
 
 
 def test_dom_strategy_components_and_unknown(tmp_path: Path) -> None:

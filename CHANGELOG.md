@@ -45,6 +45,22 @@
 
 - Keep Python bytecode out of the plugin folder in the documented setup.
 
+- Judge a `held --hover` moment also on the hovered target with a small
+  margin. A button that had lost its tilt used to match, because the rest
+  of the window was equal.
+
+- Follow a page that reloads after `held --click`, as consent buttons often
+  do. The command used to stop with an error and lose the finished visits.
+
+- List the controls of a consent panel in the entry survey whatever their
+  language, and say when no decline option was recognized by its label.
+
+- Name the files behind an `unknown` DOM strategy in the `qa` report.
+
+- Warn in the CSS preservation guide that Vite's CSS minifier can drop
+  `rotate`, `scale` and `translate`, and say that a build without requested
+  recordings is delivered as `INCOMPLETE`.
+
 ## [0.9.2] - 2026-12-25
 
 - Rewrite the README in four languages around what a new visitor needs first,

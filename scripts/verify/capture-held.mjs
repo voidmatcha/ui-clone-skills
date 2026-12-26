@@ -99,11 +99,15 @@ try {
       await page.addInitScript(installPageClock);
       const response = await page.goto(url, { waitUntil: 'load', timeout: 60000 });
       if (response && response.status() >= 400) throw Error(`${url} answered with HTTP ${response.status()}.`);
-      // A font that arrives after the clock has moved changes line breaks, and so every height below it.
-      await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {}); // a streaming film never goes idle
-      const fontsReady = await page.evaluate(() => Promise.race([document.fonts.ready.then(() => document.fonts.status === 'loaded'),
-        new Promise((done) => window.__realTimeout(() => done(false), 15000))]));
-      await page.waitForTimeout(1000); // scripts that start once the fonts are there
+      const loaded = async () => {
+        // A font that arrives after the clock has moved changes line breaks, and so every height below it.
+        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {}); // a streaming film never goes idle
+        const ready = await page.evaluate(() => Promise.race([document.fonts.ready.then(() => document.fonts.status === 'loaded'),
+          new Promise((done) => window.__realTimeout(() => done(false), 15000))]));
+        await page.waitForTimeout(1000); // scripts that start once the fonts are there
+        return ready;
+      };
+      let fontsReady = await loaded();
       const shots = [];
       const shoot = async (id, extra = {}) => {
         const media = await page.evaluate(holdMedia), file = join(plan.out, `${name}-${shots.length}.png`);
@@ -121,8 +125,18 @@ try {
       }
       await page.evaluate(run, [Math.max(0, plan.introMs - introAt), plan.frameMs]);
       if (plan.click) {
-        await page.locator(plan.click).first().dispatchEvent('click');
-        await page.evaluate(run, [1500, plan.frameMs]);
+        // A consent button often reloads the page. The new page starts its own held clock.
+        await page.evaluate(() => { window.__beforeClick = true; });
+        const left = (error) => { if (!/context was destroyed|navigat/i.test(error.message)) throw error; };
+        await page.locator(plan.click).first().dispatchEvent('click').catch(left);
+        await page.evaluate(run, [1500, plan.frameMs]).catch(left);
+        await page.waitForTimeout(500);
+        await page.waitForLoadState('load', { timeout: 60000 });
+        if (await page.evaluate(() => window.__beforeClick !== true)) {
+          progress(`${name}: the click loaded ${page.url()}`);
+          fontsReady = await loaded();
+          await page.evaluate(run, [plan.introMs, plan.frameMs]);
+        }
       }
       for (const { y, steps } of plan.offsets) {
         // Scroll inside a frame of the held clock. Before it, a page's timer would let the
@@ -151,7 +165,7 @@ try {
         for (const ms of plan.hoverMs) {
           await page.evaluate(run, [ms - at, plan.frameMs]);
           at = ms;
-          await shoot(`hover ${selector} ${ms} ms`, { hoverFound: box !== null, hoverInView: inView });
+          await shoot(`hover ${selector} ${ms} ms`, { hoverFound: box !== null, hoverInView: inView, hoverBox: inView ? edges : null });
         }
       }
       return { name, url, shots };

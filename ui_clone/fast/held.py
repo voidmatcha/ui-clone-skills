@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
@@ -27,12 +29,45 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "verify" / "capture-h
 # Two visits to one page must come out almost the same before the pages are compared.
 HELD_DIFF = 0.005
 HELD_SSIM = 0.99
+# A button is a small part of the window, so a hover is also judged on the target alone.
+HOVER_MARGIN = 24
 VISITS = ("ref-1", "ref-2", "impl-1", "impl-2")
 EXPLANATION = {
     "conditions": "the pages match within the QA limits once the clock and films are held",
     "clone": "the pages still differ with the clock and films held",
     "not-held": "the conditions could not be made equal, so the cause is open",
 }
+
+
+def compare_area(a: Path, b: Path, area: list[int]) -> dict[str, Any]:
+    """Compare one part of two pictures. The box is still given in the whole picture."""
+    with TemporaryDirectory() as folder:
+        parts = []
+        for name, file in (("a", a), ("b", b)):
+            parts.append(Path(folder) / f"{name}.png")
+            with Image.open(file) as image:
+                image.convert("RGB").crop((area[0], area[1], area[2], area[3])).save(parts[-1])
+        pair = compare(parts[0], parts[1])
+    if pair["box"]:
+        pair["box"] = [pair["box"][0] + area[0], pair["box"][1] + area[1], pair["box"][2] + area[0], pair["box"][3] + area[1]]
+    return pair
+
+
+def hover_area(shots: dict[str, dict[str, Any]]) -> list[int] | None:
+    """The hovered target on both pages with a margin, or None when it was not recorded."""
+    boxes = [shots[name].get("hoverBox") for name in VISITS]
+    if any(not isinstance(box, list) or len(box) != 4 for box in boxes):
+        return None
+    with Image.open(shots["ref-1"]["file"]) as image:
+        width, height = image.size
+    edges = [(min if side < 2 else max)(float(box[side]) for box in boxes if box) for side in range(4)]
+    area = [max(0, math.floor(edges[0]) - HOVER_MARGIN), max(0, math.floor(edges[1]) - HOVER_MARGIN),
+            min(width, math.ceil(edges[2]) + HOVER_MARGIN), min(height, math.ceil(edges[3]) + HOVER_MARGIN)]
+    return area if area[2] > area[0] and area[3] > area[1] else None
+
+
+def within_limits(pair: dict[str, Any]) -> bool:
+    return bool(pair["ssim"] >= DEFAULT_SSIM_THRESHOLD and pair["diffFraction"] <= DEFAULT_SLICE_THRESHOLD)
 
 
 def compare(a: Path, b: Path) -> dict[str, Any]:
@@ -80,9 +115,18 @@ def explain(shots: dict[str, dict[str, Any]]) -> dict[str, Any]:
             first = shots["ref-1" if side == "reference" else "impl-1"]
             random = f"; the page drew {first['randomCalls']} random numbers, see --same-random" if first.get("randomCalls") else ""
             problems.append(f"two visits to the {side} differ (ssim {pair['ssim']}, diff {pair['diffFraction']}){random}")
+    area = hover_area(shots)
+    target: dict[str, Any] | None = None
+    if area:
+        for side, (a, b) in (("reference", VISITS[:2]), ("implementation", VISITS[2:])):
+            if not within_limits(compare_area(files[a], files[b], area)):
+                problems.append(f"two visits to the {side} differ around the hovered target")
+        around = [compare_area(files[a], files[b], area) for a in VISITS[:2] for b in VISITS[2:]]
+        poorest = min(around, key=lambda pair: (within_limits(pair), pair["ssim"], -pair["diffFraction"]))
+        target = {"area": area, **poorest}
     if problems:
         cause = "not-held"
-    elif all(p["ssim"] >= DEFAULT_SSIM_THRESHOLD and p["diffFraction"] <= DEFAULT_SLICE_THRESHOLD for p in pairs):
+    elif all(within_limits(pair) for pair in pairs) and (target is None or within_limits(target)):
         cause = "conditions"
     else:
         cause = "clone"
@@ -91,7 +135,9 @@ def explain(shots: dict[str, dict[str, Any]]) -> dict[str, Any]:
     remains = left["diffFraction"] > max(pair["diffFraction"] for pair in itself.values())
     if cause == "conditions" and remains:
         explanation += f", but {left['diffFraction']:.2%} of the pixels still clearly differ: look inside {left['box']}"
-    return {"cause": cause, "explanation": explanation, "differenceRemains": remains, "problems": sorted(set(problems)),
+    if cause == "clone" and target and not within_limits(target):
+        explanation += f": around the hovered target ssim {target['ssim']}, {target['diffFraction']:.2%} of the pixels clearly differ in {target['box']}"
+    return {"cause": cause, "explanation": explanation, "hoverTarget": target, "differenceRemains": remains, "problems": sorted(set(problems)),
             "heldPair": worst, "samePage": itself}
 
 

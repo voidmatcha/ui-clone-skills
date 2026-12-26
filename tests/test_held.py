@@ -336,3 +336,39 @@ let x=0,seen=false;new IntersectionObserver(e=>{{seen=e.at(-1).isIntersecting}})
     assert held.main([*urls, "--offsets", "1800", "--intro-ms", "100", "--out", str(out)]) == 0
     row = json.loads((out / "held.json").read_text(encoding="utf-8"))["slices"][0]
     assert (row["cause"], row["heldPair"]["changedPixels"]) == ("conditions", 0)
+
+
+def test_a_small_wrong_target_is_not_hidden_by_the_equal_rest_of_the_window(tmp_path: Path) -> None:
+    def hovered(folder: str, tilt: int) -> dict[str, dict[str, Any]]:
+        (tmp_path / folder).mkdir()
+        taken = {}
+        for name in held.VISITS:
+            pixels = np.full((900, 1440, 3), 240, dtype=np.uint8)
+            top = 400 + (tilt if name.startswith("impl") else 0)
+            pixels[top:top + 40, 600:760] = (240, 110, 200)
+            file = tmp_path / folder / f"{name}.png"
+            Image.fromarray(pixels).save(file)
+            taken[name] = {"file": str(file), "reached": 0, "imagesReady": True, "fontsReady": True, "films": [],
+                           "hoverFound": True, "hoverInView": True, "hoverBox": [600, 400, 760, 440]}
+        return taken
+
+    wrong = held.explain(hovered("wrong", 12))
+    assert held.within_limits(wrong["heldPair"]) and wrong["cause"] == "clone"
+    assert "around the hovered target" in wrong["explanation"]
+    assert wrong["hoverTarget"]["box"] == [600, 400, 760, 452]
+    assert held.explain(hovered("same", 0))["cause"] == "conditions"
+
+
+@pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_a_click_that_reloads_the_page_is_followed(tmp_path: Path) -> None:
+    file = tmp_path / "page.html"
+    file.write_text("""<body style="margin:0;background:teal"><button onclick="setTimeout(() => {
+location.search = 'done'; }, 100)">Weiger</button><script>if (location.search) document.body.innerHTML = '<p>Welcome</p>';</script>""",
+                    encoding="utf-8")
+    out = tmp_path / "out"
+    assert held.main([file.as_uri(), file.as_uri(), "--click", "button", "--offsets", "0", "--intro-ms", "100",
+                      "--settle-ms", "100", "--out", str(out)]) == 0
+    row = json.loads((out / "held.json").read_text(encoding="utf-8"))["slices"][0]
+    with Image.open(row["visits"]["ref-1"]["file"]) as image:
+        # Teal everywhere in the button's corner: the picture shows the page after the reload.
+        assert image.convert("RGB").getpixel((4, 4)) == (0, 128, 128)

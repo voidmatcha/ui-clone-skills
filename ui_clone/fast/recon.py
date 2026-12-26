@@ -1448,6 +1448,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Wrote {manifest_path}")
     if manifest.get("entrySurvey", {}).get("reviewRequired"):
         print(f"Entry survey: {manifest['entrySurvey']['action']}. Review entry-survey.json before building.")
+        if manifest["entrySurvey"]["action"] == "review-controls" and not manifest["entrySurvey"].get("reviewCandidates"):
+            print("Entry survey: no decline or entry option was recognized by its label. Read the controls in observations[].findings.")
     if manifest.get("gateSuspect"):
         print("recon notice: Fast QA covers only the landing state; declare the gate click in transition-spec.json")
     if manifest.get("captureStatus") == "blocked":

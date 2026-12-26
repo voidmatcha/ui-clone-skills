@@ -3871,6 +3871,9 @@ def build_markdown(report: dict[str, Any]) -> str:
         lines.append(f"DOM strategy: captured markup{detail}")
     elif strategy.get("strategy") == "unknown" and strategy.get("builtMarkup"):
         lines.append("DOM strategy: unknown — rendered HTML in the build alone cannot establish its source.")
+    elif strategy.get("strategy") == "unknown" and strategy.get("injectedBy"):
+        lines.append(f"DOM strategy: unknown — {', '.join(strategy['injectedBy'])} sets HTML from a string. "
+                     "Create those nodes as elements, or declare captured markup in the file's first comment.")
     elif strategy.get("strategy") == "components":
         lines.append("DOM strategy: components — no page markup is stored or injected. "
                      "Components converted from captured markup are found only when a source comment says so.")

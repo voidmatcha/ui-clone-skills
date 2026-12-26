@@ -71,6 +71,7 @@ endpoints, CSS timing and trajectory.
 
 When the user asks for recorded motion follow [recordings](motion-recordings.md).
 Otherwise list recorded motion as not checked, never passed or `NOT_APPLICABLE`.
+The tier then stays `INCOMPLETE`, which is a valid delivery.
 
 ## 3. Repair loop
 
