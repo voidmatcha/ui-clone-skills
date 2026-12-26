@@ -63,6 +63,22 @@ def test_observer_and_listener_hints_do_not_prove_a_trigger() -> None:
     assert all("trigger" not in candidate for candidate in result["candidates"])
 
 
+def test_an_element_seen_by_several_sources_takes_one_place() -> None:
+    tabs = [{"target": f"#tab{n}", "ms": 10, "id": n + 1, "kind": "transitionrun", "name": "color"} for n in range(3)]
+    motion = {"starts": {"events": tabs, "writes": [], "dropped": 0, "writesLimited": False},
+              "waapi": [{"target": f"#tab{n}"} for n in range(3)],
+              "transitions": [{"target": f"#tab{n}", "property": "all"} for n in range(3)] + [{"target": "#menu"}]}
+    inventory = motion_inventory.collect("ref", motion, {})
+    result = motion_draft.draft(inventory, motion, [], limit=4)
+    rows = {row["selector"]: row for row in result["candidates"]}
+    assert set(rows) == {"#tab0", "#tab1", "#tab2", "#menu"} and result["omittedGroups"] == 0
+    seen = {rows["#tab0"]["source"], *rows["#tab0"]["alsoIn"]}
+    assert seen == {"waapi", "transitions", "load"} and "alsoIn" not in rows["#menu"]
+    short = motion_draft.draft(inventory, motion, [], limit=2)
+    assert len(short["candidates"]) == 2 and short["omittedGroups"] == 2
+    assert len({row["selector"] for row in short["candidates"]}) == 2
+
+
 def test_repair_routes_unmeasured_owners_separately_from_measured_differences() -> None:
     entries = [
         {"selector": ".card", "outcome": "unmeasurable", "implementation": {"before": {"_hover": {

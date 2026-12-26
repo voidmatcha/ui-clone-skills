@@ -94,6 +94,20 @@
 - Test the npm archive itself: unpack it and run each Node command from
   outside the checkout, so a script missing from the `files` list fails here.
 
+- Give each selector one place in `motion-targets.draft.json`. An element seen
+  by several sources took several places, so on one page 64 leads named 31
+  elements and left 111 groups out. Capture a sticky canvas while the box it
+  sticks inside is on screen, not at the top of its section. Read a `box-shadow` keyframe
+  the same with or without its zero blur and spread. When only the time shown by
+  a clock differs, the text check says so and still fails. Scroll the reveal
+  check to the document end, which the cap of 12 steps left out on a tall page.
+  In `find-motion`, leave a `<style>` or `<script>` kept inside an element out of
+  its text, and pair a clock that shows another time. Before each capture of the
+  scroll trajectory, wait until both pages stay at one place. A page that snaps
+  was read on its way to the stop. Begin the scroll positions 8 seconds after
+  the page opens, or after the measured intro when that is longer. A local copy
+  loads sooner and was read inside its intro.
+
 ## [0.9.2] - 2026-12-25
 
 - Rewrite the README in four languages around what a new visitor needs first,

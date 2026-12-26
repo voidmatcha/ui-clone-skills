@@ -901,9 +901,10 @@ a different edge even when its text follows the same trajectory. Inspect
 siblings at the reported bounds when the viewport differs outside a
 matching crop.
 
-Recon writes `motion-targets.draft.json` with up to 64 candidate groups drawn
-in turn from observed families. Inspect omitted groups, partial windows,
-observer targets and repeated selectors. A listener can exist without visible
+Recon writes `motion-targets.draft.json` with up to 64 candidate selectors drawn
+in turn from observed families. A selector seen by several families takes one
+place, and `alsoIn` names the others. Inspect `omittedGroups`, partial windows,
+observer targets and selectors that match several elements. A listener can exist without visible
 motion. The draft never replaces the reviewed plan or sets its denominator.
 Before building, identify interactions on the reference. Save a local
 `motion-targets.json` beside the inventory. Keep a copy with the run inputs.

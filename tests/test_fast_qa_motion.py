@@ -85,10 +85,12 @@ def test_scroll_offsets_short_page_is_single_step() -> None:
     assert qa_reveal_match.scroll_offsets(500, 900) == [0]
 
 
-def test_scroll_offsets_caps_at_max_steps() -> None:
-    offsets = qa_reveal_match.scroll_offsets(50_000, 900, max_steps=12)
-    assert len(offsets) <= 12
-    assert offsets[0] == 0
+@pytest.mark.parametrize("height", [901, 5_000, 21_572, 50_000])
+def test_scroll_offsets_are_capped_and_reach_the_document_end(height: int) -> None:
+    offsets = qa_reveal_match.scroll_offsets(height, 900, max_steps=12)
+    assert len(offsets) <= 13
+    assert offsets[0] == 0 and offsets[-1] == height
+    assert offsets == sorted(set(offsets))
 
 
 def test_match_reveal_by_text_exact_match() -> None:

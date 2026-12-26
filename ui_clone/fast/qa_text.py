@@ -16,7 +16,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
-from ui_clone.fast.text_phase import diagnose_phase
+from ui_clone.fast.text_phase import clock_reading_only, diagnose_phase
 
 _COLLECT_JS = r"""(() => {
   const root = document.body || document.documentElement;
@@ -629,10 +629,13 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
         ref_peak, ref_orders = _scroll_catalog(ref)
         impl_peak, impl_orders = _scroll_catalog(impl)
         if ref_peak != impl_peak:
+            ref_only, impl_only = sorted((ref_peak - impl_peak).elements()), sorted((impl_peak - ref_peak).elements())
             violations.append({
                 "kind": "scroll-window-text-catalog-mismatch",
-                "refOnly": sorted((ref_peak - impl_peak).elements())[:20],
-                "implOnly": sorted((impl_peak - ref_peak).elements())[:20],
+                "refOnly": ref_only[:20],
+                "implOnly": impl_only[:20],
+                **({"note": "only the time shown by a clock differs; the pages were read at different moments"}
+                   if clock_reading_only(ref_only, impl_only) else {}),
             })
         if any(ref_orders[key] != impl_orders[key] for key in ref_orders.keys() & impl_orders.keys()):
             violations.append({"kind": "scroll-window-text-order-mismatch"})

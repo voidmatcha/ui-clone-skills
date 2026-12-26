@@ -16,6 +16,8 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from ui_clone.fast import motion_receipts
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -199,6 +201,29 @@ def test_splash_names_the_strict_temporal_ssim_cause(tmp_path: Path) -> None:
     assert ("❌ Splash / intro UNMEASURABLE (splash structure resembles the reference, but strict temporal SSIM failed; "
             "exit 2) — this is never a pass") in result
     assert "setup/extraction/window error" not in result and "must be re-run" not in result
+
+
+@pytest.mark.parametrize(("intro_ms", "pinned", "scroll_wait"), [
+    (None, None, "8"), (4227, None, "8"), (11200, None, "12"), (11200, "2", "2"),
+])
+def test_scroll_positions_start_after_the_intro(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, intro_ms: int | None, pinned: str | None, scroll_wait: str,
+) -> None:
+    ref = tmp_path / "ref" / "demo"
+    ref.mkdir(parents=True)
+    (ref / "recon.json").write_text(json.dumps({"introSettleMs": intro_ms}), encoding="utf-8")
+    (ref / "motion.json").write_text(json.dumps({"loadLifecycle": {"hasTransientOverlay": True}, "scrollTrigger": [{}],
+                                                 "intersectionObservers": [], "waapi": []}), encoding="utf-8")
+    passed = _stub(tmp_path / "trajectory.sh", "exit 0\n")
+    stub = _stub(tmp_path / "compare.sh", f'echo "$5=$PRE_ACTION_WAIT" >> "{tmp_path}/waits"\necho "Pass: 1"\n')
+    monkeypatch.delenv("PRE_ACTION_WAIT", raising=False)
+    monkeypatch.delenv("UI_CLONE_INTRO_SETTLE_MS", raising=False)
+    if pinned:
+        monkeypatch.setenv("PRE_ACTION_WAIT", pinned)
+    env = dict(os.environ, UI_CLONE_VMC_COMPARE_SCRIPT=str(stub), UI_CLONE_VMC_TRAJECTORY_SCRIPT=str(passed))
+    subprocess.run(["bash", str(VIDEO), "https://r.test", "http://i.test", "s", str(ref)],
+                   capture_output=True, text=True, timeout=60, env=env)
+    assert (tmp_path / "waits").read_text().split() == [f"splash={pinned or ''}", f"scroll={scroll_wait}"]
 
 
 def test_splash_colon_cause_and_generic_fallback(tmp_path: Path) -> None:

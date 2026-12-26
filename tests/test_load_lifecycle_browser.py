@@ -79,3 +79,44 @@ const fs=require('fs'),{chromium}=require(process.argv[1]);
     assert evidence["layoutShiftStatus"] in {"captured", "unsupported"}
     if evidence["layoutShiftStatus"] == "captured":
         assert any(row["sources"] for row in evidence["layoutShifts"])
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_a_sticky_canvas_is_visible_inside_the_box_it_sticks_to() -> None:
+    """A tall section can hold other content above the box, where the canvas is still below the screen."""
+    from ui_clone.fast import recon
+
+    executable = browser_path()
+    if executable is None or not (ROOT / "node_modules/playwright-core").exists():
+        pytest.skip("installed Chromium and playwright-core are required")
+    runner = r"""
+const {chromium}=require(process.argv[1]);
+(async()=>{const browser=await chromium.launch({executablePath:process.argv[2]});try{
+ const page=await browser.newPage({viewport:{width:1440,height:900}});
+ await page.setContent(`<!doctype html><style>body{margin:0}canvas{display:block;width:1440px;height:900px}
+ .hold{position:sticky;top:0;height:900px}.pin{position:fixed;inset:0}</style>
+ <section style="height:5400px"><div style="height:1000px">Copy</div>
+ <div style="height:4400px"><div class="hold"><canvas id="sticky"></canvas></div></div></section>
+ <section style="height:2000px"><div class="pin"><canvas id="fixed"></canvas></div></section>`);
+ console.log(JSON.stringify(await page.evaluate(process.argv[3])));
+}finally{await browser.close()}})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+
+    command = ["node", "-e", runner, str(ROOT / "node_modules/playwright-core"), executable]
+
+    class Page:
+        def eval_json(self, script: str) -> object:
+            if "const sels = " not in script:
+                return 0
+            done = subprocess.run([*command, script],
+                                  capture_output=True, text=True, check=True, timeout=20)
+            return json.loads(done.stdout)
+
+        def eval_text(self, _script: str) -> str:
+            return "0"
+
+    surfaces = [{"id": name, "surface": "CANVAS2D", "selector": f"#{name}", "rect": {"x": 0, "y": 0, "w": 1440, "h": 900}}
+                for name in ("sticky", "fixed")]
+    held, pinned = recon.describe_gpu_surfaces(Page(), surfaces)  # type: ignore[arg-type]
+    assert held["fixed"] and held["range"] == {"top": 1000, "bottom": 5400}
+    assert pinned["fixed"] and pinned["range"] == {"top": 5400, "bottom": 7400}

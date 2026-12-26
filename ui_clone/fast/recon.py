@@ -519,8 +519,8 @@ def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str
     Each entry: id, selector, contextType, driver, bbox {x, y, width, height} in
     1440px document coordinates (viewport coordinates when fixed), `fixed` (the canvas or an ancestor is
     fixed/sticky, so it stays on screen while its section scrolls), and
-    `range` {top, bottom}: the document span of the enclosing section, where a
-    fixed surface is visible. Canvases whose area is under GPU_MIN_COVERAGE_PCT
+    `range` {top, bottom}: the document span where a fixed surface is visible: the
+    enclosing section, or for a sticky surface the box it sticks inside. Canvases whose area is under GPU_MIN_COVERAGE_PCT
     of a 1440x900 viewport are dropped; they are icons, not effects to mask.
     """
     if not isinstance(surfaces, list):
@@ -545,11 +545,13 @@ def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str
         " let el = null; try { const matches = document.querySelectorAll(sel);"
         " if (matches.length === 1) el = matches[0]; } catch (_) {}"
         " if (!el) return { id, selector: sel, found: false };"
-        " const r = el.getBoundingClientRect(); let fixed = false;"
+        " const r = el.getBoundingClientRect(); let fixed = false; let hold = null;"
         " for (let a = el; a && a !== document.documentElement; a = a.parentElement) {"
-        "   const p = getComputedStyle(a).position; if (p === 'fixed' || p === 'sticky') { fixed = true; break; } }"
+        "   const p = getComputedStyle(a).position; if (p === 'fixed' || p === 'sticky') { fixed = true;"
+        "   if (p === 'sticky') hold = a.parentElement; break; } }"
         " const sec = el.closest('section, footer, header, main > *') || document.body;"
-        " const sr = sec.getBoundingClientRect();"
+        " let sr = sec.getBoundingClientRect();"
+        " if (hold) { const h = hold.getBoundingClientRect(); if (h.height >= r.height) sr = h; }"
         " return { id, selector: sel, found: true, fixed,"
         "   bbox: { x: r.left + scrollX, y: fixed ? r.top : r.top + scrollY, width: r.width, height: r.height },"
         "   range: { top: sr.top + scrollY, bottom: sr.bottom + scrollY } }; }); })()"

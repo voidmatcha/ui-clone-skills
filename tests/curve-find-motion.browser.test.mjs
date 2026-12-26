@@ -142,6 +142,28 @@ test('one command finds what moves and compares each element with a copy', async
   assert.deepEqual([still.code, still.verdict], [2, 'not-measured'], still.stderr);
 });
 
+test('a style kept inside an element and a running clock do not hide its counterpart', { timeout: 60000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'find-motion-text-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const html = (inner, clock, word = 'Open for work') => `<!doctype html><style>
+div{position:absolute;left:0;width:200px;height:40px;animation:rise .3s linear both}@keyframes rise{from{transform:translateY(90px)}}</style>
+<div style="top:40px">${inner}<p>${word}</p></div><div style="top:200px">Local time ${clock} (GMT+1)</div>`;
+  const pages = {
+    original: html('<style>.dot{color:red}</style><script>/* player */</script>', '23:12:48'),
+    same: html('', '23:12:44'),
+    other: html('', '23:12:44', 'Closed'),
+  };
+  for (const [name, text] of Object.entries(pages)) writeFileSync(join(dir, name + '.html'), text);
+  const url = (name) => pathToFileURL(join(dir, name + '.html')).href;
+  const [same, other] = await Promise.all(
+    ['same', 'other'].map((name) => call(['--url', url('original'), '--copy', url(name), '--watch-ms', '480'], join(dir, 'out-' + name))),
+  );
+  assert.equal(same.code, 0, same.err || same.reason);
+  assert.deepEqual([same.verdict, same.paired], ['match', 2]);
+  assert.equal(other.code, 3);
+  assert.match(other.reason, /in one page only/);
+});
+
 test('wrong input is refused before a browser starts', async () => {
   for (const args of [
     [],

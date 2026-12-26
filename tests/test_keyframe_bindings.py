@@ -155,9 +155,16 @@ def test_scroll_timeline_without_range_evidence_stays_unmeasurable() -> None:
         ("content", r'"a\",b"', r'"a\", b"', False),
         ("background-image", "url(a,b.png)", "url(a, b.png)", False),
         ("--fx", "1px,2px", "1px, 2px", False),
+        ("box-shadow", "rgba(207, 24, 48, 0.55) 0px 0px 0px 0px", "rgba(207, 24, 48, 0.55) 0px 0px", True),
+        ("box-shadow", "red 1px 2px, blue 0px 3px 4px", "red 1px 2px 0px, blue 0px 3px 4px 0px", True),
+        ("box-shadow", "red 0px 0px 0px 4px", "red 0px 0px", False),
+        ("box-shadow", "red 0px 0px 5px 0px", "red 0px 0px", False),
+        ("box-shadow", "red 0px 0px inset", "red 0px 0px", False),
+        ("box-shadow", "red 0px 0px var(--b)", "red 0px 0px 0px var(--b)", False),
+        ("--shadow", "red 0px 0px 0px", "red 0px 0px", False),
     ],
 )
-def test_only_space_around_a_comma_is_ignored(prop: str, ref: str, impl: str, same: bool) -> None:
+def test_only_an_equal_spelling_is_ignored(prop: str, ref: str, impl: str, same: bool) -> None:
     assert values_equivalent(ref, impl, prop, 0) is same
     assert values_equivalent(impl, ref, prop, 0) is same
 

@@ -53,15 +53,15 @@ def normalize_text(text: str | None) -> str:
 
 def scroll_offsets(doc_height: float, viewport_height: int, max_steps: int = MAX_SCROLL_STEPS) -> list[int]:
     """Evenly spaced scroll offsets covering the document, capped to
-    ``max_steps`` so a very tall page does not blow the QA time budget."""
+    ``max_steps`` so a very tall page does not blow the QA time budget. The
+    document end is always the last one, past the cap when needed: text near the
+    bottom can start its reveal only there."""
     total = max(int(doc_height), 0)
     if total <= viewport_height:
         return [0]
     step = max(viewport_height, -(-total // max_steps))  # ceil division
     offsets = list(range(0, total, step))
-    if offsets[-1] != total:
-        offsets.append(total)
-    return offsets[:max_steps]
+    return [*offsets, total]
 
 
 def _candidate_size(candidate: dict[str, Any]) -> tuple[float, float]:

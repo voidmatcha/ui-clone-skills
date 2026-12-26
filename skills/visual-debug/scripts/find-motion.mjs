@@ -59,7 +59,15 @@ const probe = `(() => {
   };
   const scroll = [];
   const one = (selector) => { try { return document.querySelectorAll(selector).length === 1; } catch { return false; } };
-  const text = (el) => (el.textContent || el.getAttribute('alt') || el.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 60);
+  // A <style> or <script> kept inside an element is not text on the page, and a copy seldom keeps it there.
+  const unseen = 'style,script,noscript,template';
+  const words = (el) => {
+    if (!el.querySelector(unseen)) return el.textContent;
+    const seen = el.cloneNode(true);
+    for (const n of seen.querySelectorAll(unseen)) n.remove();
+    return seen.textContent;
+  };
+  const text = (el) => (words(el).trim() || el.getAttribute('alt') || el.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 60);
   return {
     // top: where a scroll is about to end. What is in view there is read from the start, so that it does not seem to appear.
     scroll,
@@ -188,12 +196,14 @@ export function describe(track, times) {
 }
 
 const rest = (track) => track.rows.findLast(Boolean);
+// The two pages are opened at different moments, so a clock reads another time in each.
+const timeless = (text) => text?.replace(/(?<!\d)\d{1,2}:\d{2}(:\d{2})?(?!\d)/g, '0:00');
 /** Pair the tracks of two pages: the same text first, else the same tag at nearly the same resting place. */
 export function matchTracks(a, b) {
   const pairs = [];
   a.forEach((ta, i) =>
     b.forEach((tb, j) => {
-      const byText = Boolean(ta.text) && ta.text === tb.text;
+      const byText = Boolean(ta.text) && timeless(ta.text) === timeless(tb.text);
       if (!byText && (ta.text || tb.text || ta.tag !== tb.tag)) return;
       const [p, q] = [rest(ta), rest(tb)],
         apart =

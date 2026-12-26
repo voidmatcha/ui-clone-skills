@@ -60,14 +60,25 @@ def draft(inventory: Row, motion: Any, surfaces: Any, *, limit: int) -> Row:
         queues[family].append({"source": family, "selector": selector,
                                "distinctObservedNodes": len(nodes) or None, **info})
     candidates: list[Row] = []
-    while len(candidates) < min(limit, len(groups)):
-        for queue in queues.values():
-            if queue and len(candidates) < limit:
-                candidates.append({"id": f"lead-{len(candidates)+1}", **queue.popleft()})
+    listed: dict[str, Row] = {}
+    # An element seen by several sources is one lead: the later sources are noted on it, and the
+    # freed places go to elements that would otherwise be left out.
+    while any(queues.values()):
+        for family, queue in queues.items():
+            while queue:
+                row = queue.popleft()
+                if first := listed.get(row["selector"]):
+                    first.setdefault("alsoIn", {})[family] = row["hints"]
+                    continue
+                if len(candidates) < limit:
+                    candidates.append({"id": f"lead-{len(candidates) + 1}"} | row)
+                    listed[row["selector"]] = candidates[-1]
+                    break
+    elements = {selector for _, selector in groups}
     return {
         "schemaVersion": 1, "diagnosticOnly": True, "acceptanceEligible": False,
         "reference": inventory["reference"], "candidates": candidates,
-        "omittedGroups": len(groups) - len(candidates), "missingOrLongSelectors": ignored,
+        "omittedGroups": len(elements) - len(candidates), "missingOrLongSelectors": ignored,
         "windows": {w["window"]: w["status"] for w in inventory["windows"]},
         "review": "Verify each selector, trigger and input path on the reference. A sweep includes load events. "
                   "Record reviewed targets in motion-targets.json. Check other interactions separately.",

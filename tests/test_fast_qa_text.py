@@ -147,6 +147,19 @@ def test_transient_scroll_text_cannot_disappear_from_the_observation_set() -> No
     assert artifact["violations"][0]["implOnly"] == []
 
 
+def test_a_clock_that_moved_on_is_named_and_still_fails() -> None:
+    def scrolled(text: str) -> dict[str, Any]:
+        side = _capture(["Heading"])
+        side["samples"] = [[*side["records"], _record(text)], *side["samples"]]
+        side["phaseSampleStartIndex"] = 1
+        return side
+
+    late = qa_text.compare_text(scrolled("local time22:55:08 (GMT+1)"), scrolled("local time22:55:04 (GMT+1)"))
+    assert late["status"] == "fail" and "only the time" in late["violations"][0]["note"]
+    zone = qa_text.compare_text(scrolled("local time22:55:08 (GMT+1)"), scrolled("local time22:55:04 (GMT+2)"))
+    assert zone["status"] == "fail" and "note" not in zone["violations"][0]
+
+
 def test_text_check_uses_fresh_sessions_and_observed_viewport(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

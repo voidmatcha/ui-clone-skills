@@ -15,6 +15,12 @@ MAX_EXAMPLES = 12
 _CLOCK = re.compile(r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*[AP]M)?(?!\d)", re.I)
 
 
+def clock_reading_only(ref: list[str], impl: list[str]) -> bool:
+    """Whether two lists hold the same copy apart from the time each one shows. It excuses nothing."""
+    plain = [sorted(_CLOCK.sub("<time>", text) for text in side) for side in (ref, impl)]
+    return plain[0] == plain[1] and bool(ref) and all(_CLOCK.search(text) for text in ref)
+
+
 def _window(capture: dict[str, Any]) -> dict[str, Any]:
     start, samples = capture.get("phaseSampleStartIndex"), capture.get("samples")
     if type(start) is not int or start < 0 or not isinstance(samples, list) or start >= len(samples):
