@@ -68,6 +68,23 @@
 - Find the decline button of a consent notice when an icon-font glyph stands
   before its label, and canvases inside open shadow roots.
 
+- Record the plain `div` blocks of a page as sections in `recon` when the named
+  sections cover less than half of it. Pages from builders such as Webflow used
+  to get one section and a coverage called complete. Sections that share their
+  classes now each get a selector of their own.
+
+- Link Webflow events to their actions when the minified configuration holds
+  `!0`, `!1` or hexadecimal numbers, and say so when one could not be read.
+
+- Do not count a clock with a blinking colon, or the random letters of a
+  scramble effect that both pages show, as other text in `qa`.
+
+- Say `identical` in `held` when no pixel differs, and list its exit codes in
+  `--help`.
+
+- Tell how to add inline scripts to the bundle list, and stop naming an agent
+  and a step that no longer exist.
+
 - Read `)`, `;` and `|` in a command as the shell does, so the hooks no longer
   create a folder named `tmp/diag)`.
 

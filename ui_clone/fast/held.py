@@ -37,6 +37,7 @@ EXPLANATION = {
     "clone": "the pages still differ with the clock and films held",
     "not-held": "the conditions could not be made equal, so the cause is open",
 }
+IDENTICAL = "identical: no pixel differs once the clock and films are held"
 
 
 def compare_area(a: Path, b: Path, area: list[int]) -> dict[str, Any]:
@@ -131,6 +132,8 @@ def explain(shots: dict[str, dict[str, Any]]) -> dict[str, Any]:
     else:
         cause = "clone"
     explanation = EXPLANATION[cause]
+    if cause == "conditions" and all(pair["changedPixels"] == 0 for pair in pairs):
+        explanation = IDENTICAL
     left = max(pairs, key=lambda pair: pair["diffFraction"])
     remains = left["diffFraction"] > max(pair["diffFraction"] for pair in itself.values())
     if cause == "conditions" and remains:
@@ -164,7 +167,7 @@ def scroll_steps(offsets: list[int], height: int) -> list[dict[str, Any]]:
 
 
 def markdown(report: dict[str, Any]) -> str:
-    lines = ["# Failed slices with the clock and films held", "",
+    lines = ["# Pages compared with the clock and films held", "",
              "Diagnostic only. The QA scores and verdicts are unchanged. A held clock can change the order in which",
              "a page loads and measures itself, so take positions from ordinary visits.", "",
              *(["Both pages were given the same random numbers. Without that, no two visits are equal.", ""] if report["sameRandom"] else []),
@@ -179,7 +182,8 @@ def markdown(report: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m ui_clone.fast held", description=__doc__)
+    parser = argparse.ArgumentParser(prog="python -m ui_clone.fast held", description=__doc__,
+                                     epilog="Exit code: 0 the pages match, 1 the capture failed, 2 a row could not be held equal, 3 the pages differ.")
     parser.add_argument("ref_url")
     parser.add_argument("impl_url")
     source = parser.add_mutually_exclusive_group()

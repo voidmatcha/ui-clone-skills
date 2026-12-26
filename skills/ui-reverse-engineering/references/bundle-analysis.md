@@ -50,6 +50,17 @@ curl -s --max-time 30 --max-filesize 10485760 --fail --location \
   -o "tmp/ref/<component>/bundles/<name>.js" -- "<https-url>"
 ```
 
+Many sites keep their own motion code in inline scripts, which the list
+above leaves out. Save those from the served HTML to `bundles/` as well, so
+that the extractor reads them:
+
+```bash
+curl -s --max-time 30 --fail --location -- "<page-url>" | python3 -I -c '
+import re, sys
+found = re.findall(r"<script(?![^>]*\ssrc=)[^>]*>(.*?)</script>", sys.stdin.read(), re.S | re.I)
+print("\n;\n".join(found))' > "tmp/ref/<component>/bundles/inline.js"
+```
+
 Only fetch `https://` URLs. Modern frameworks code-split aggressively — page
 logic often lives in a lazy-loaded chunk, not the main bundle, so download
 everything the eval above returns, not just the obvious one.

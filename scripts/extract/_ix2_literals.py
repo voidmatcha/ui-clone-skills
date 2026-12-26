@@ -113,6 +113,11 @@ def parse_literal(text: str) -> Any:
                 raise LiteralError("unfinished collection")
             position += 1
             return obj if is_object else array
+        # Minifiers write true and false as !0 and !1, and long whole numbers in hex.
+        short = re.match(r"!([01])(?![\w$.])|0[xX]([0-9a-fA-F]{1,13})(?![\w$.])", text[position:])
+        if short is not None:
+            position += len(short.group())
+            return short.group(1) == "0" if short.group(1) else int(short.group(2), 16)
         match = re.match(
             r"(?:true|false|null)(?![\w$])|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?",
             text[position:],

@@ -525,6 +525,11 @@ def capture_text(session: str) -> dict[str, Any]:
     return result
 
 
+# A page has a scramble effect when at least this many slots show it.
+SCRAMBLED_SLOTS = 3
+SETTLED_SAMPLES = 3
+
+
 def _catalog(capture: dict[str, Any]) -> set[tuple[str, ...]]:
     start = capture["phaseSampleStartIndex"]
     return {tuple(r["text"] for r in sample) for sample in capture["samples"][start:]}
@@ -561,6 +566,70 @@ def _growing_texts(capture: dict[str, Any]) -> set[str]:
             later = following.get(slot, "")
             (seen if len(later) > len(text) and later.startswith(text) else kept).add(text)
     return seen - kept
+
+
+def _slot_runs(capture: dict[str, Any]) -> dict[str, list[tuple[str, int]]]:
+    """Per slot, the texts it showed in order and for how many samples each stayed."""
+    runs: dict[str, list[tuple[str, int]]] = {}
+    for sample in capture["samples"]:
+        for record in sample:
+            row = runs.setdefault(record["slot"], [])
+            if row and row[-1][0] == record["text"]:
+                row[-1] = (record["text"], row[-1][1] + 1)
+            else:
+                row.append((record["text"], 1))
+    return runs
+
+
+def _without_scramble(capture: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Replace random letters of a scramble effect by the text around them, and count the slots that prove one.
+
+    Only an interlude counts: the slot shows a text for several samples, then other
+    texts that do not stay, then the first text again for several samples.
+    """
+    seen: dict[str, list[tuple[int, str]]] = {}
+    for index, sample in enumerate(capture["samples"]):
+        for record in sample:
+            seen.setdefault(record["slot"], []).append((index, record["text"]))
+    calm: dict[tuple[int, str], str] = {}
+    proven = 0
+    for slot, shown in seen.items():
+        runs: list[list[tuple[int, str]]] = []
+        for item in shown:
+            if runs and runs[-1][-1][1] == item[1]:
+                runs[-1].append(item)
+            else:
+                runs.append([item])
+        stays = [position for position, run in enumerate(runs) if len(run) >= SETTLED_SAMPLES]
+        for start, end in zip(stays, stays[1:]):
+            between = [item for run in runs[start + 1:end] for item in run]
+            if not between or runs[start][0][1] != runs[end][0][1]:
+                continue
+            proven += len({text for _, text in between}) > 1
+            calm.update({(index, slot): runs[start][0][1] for index, _ in between})
+    samples = [[{**record, "text": calm.get((index, record["slot"]), record["text"])} for record in sample]
+               for index, sample in enumerate(capture["samples"])]
+    return {**capture, "samples": samples}, proven
+
+
+def _blinking(capture: dict[str, Any]) -> set[tuple[str, str]]:
+    """Pairs of texts that one slot shows in turn and that differ in marks only, like 09:30 and 09 30."""
+    pairs: set[tuple[str, str]] = set()
+    for row in _slot_runs(capture).values():
+        for (first, _), (second, _), (third, _) in zip(row, row[1:], row[2:]):
+            if (first == third and len(first) == len(second) and any(char.isalnum() for char in first)
+                    and all(a == b or not (a.isalnum() or b.isalnum()) for a, b in zip(first, second))):
+                pairs.add((min(first, second), max(first, second)))
+    return pairs
+
+
+def _without_blinking(capture: dict[str, Any], pairs: set[tuple[str, str]]) -> dict[str, Any]:
+    one = {second: first for first, second in pairs}
+    def same(record: dict[str, Any]) -> dict[str, Any]:
+        return {**record, "text": one.get(record["text"], record["text"])}
+    return {**capture, "blocks": [one.get(text, text) for text in capture["blocks"]],
+            "records": [same(record) for record in capture["records"]],
+            "samples": [[same(record) for record in sample] for sample in capture["samples"]]}
 
 
 def _scroll_catalog(
@@ -635,12 +704,21 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
                 }
             )
     phase: dict[str, Any] = {"accepted": False, "reason": "exact-match"}
+    ref_page, impl_page = ref, impl
+    if not violations and (blinking := _blinking(ref) & _blinking(impl)):
+        ref, impl = _without_blinking(ref, blinking), _without_blinking(impl, blinking)
+    if not violations:
+        (calm_ref, ref_slots), (calm_impl, impl_slots) = _without_scramble(ref), _without_scramble(impl)
+        if min(ref_slots, impl_slots) >= SCRAMBLED_SLOTS:
+            ref, impl = calm_ref, calm_impl
     ref_blocks, impl_blocks = ref.get("blocks", []), impl.get("blocks", [])
     if not violations:
         ref_catalog, impl_catalog = _catalog(ref), _catalog(impl)
         ref_peak, ref_orders = _scroll_catalog(ref)
         impl_peak, impl_orders = _scroll_catalog(impl)
-        if (set(ref_peak - impl_peak) - _growing_texts(ref)) or (set(impl_peak - ref_peak) - _growing_texts(impl)):
+        only_ref_text = set(ref_peak - impl_peak) - _growing_texts(ref)
+        only_impl_text = set(impl_peak - ref_peak) - _growing_texts(impl)
+        if only_ref_text or only_impl_text:
             violations.append({"kind": "scroll-window-text-catalog-mismatch"})
         if any(ref_orders[key] != impl_orders[key] for key in ref_orders.keys() & impl_orders.keys()):
             violations.append({"kind": "scroll-window-text-order-mismatch"})
@@ -698,8 +776,8 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
                 violations.append({"kind": "canonical-block-sequence-mismatch"})
     return {
         "status": "fail" if violations else "pass",
-        "ref": ref,
-        "impl": impl,
+        "ref": ref_page,
+        "impl": impl_page,
         "actualRefUrl": ref.get("actualUrl"),
         "actualImplUrl": impl.get("actualUrl"),
         "captureReceipt": {"ref": ref.get("captureReceipt"), "impl": impl.get("captureReceipt")},

@@ -136,12 +136,48 @@ function tokensProbe(options) {
     out.loadedFonts = Array.from(new Set(out.loadedFonts));
   }
   out.fontLinks = Array.from(D.querySelectorAll('link[href*="fonts.googleapis"], link[href*="typekit"], link[href*="fonts.bunny"], link[as=font]')).map((link) => link.href);
+  // Repeated blocks share their classes; the first match would then be measured for all of them.
+  const exactSelector = (element) => {
+    const selector = selectorFor(element);
+    if (D.querySelector(selector) === element) return selector;
+    const path = [];
+    for (let node = element; node && node.tagName; node = node.parentElement) {
+      const peers = node.parentElement ? Array.from(node.parentElement.children).filter((peer) => peer.tagName === node.tagName) : [];
+      path.unshift(node.tagName.toLowerCase() + (peers.length > 1 ? ':nth-of-type(' + (peers.indexOf(node) + 1) + ')' : ''));
+    }
+    return path.join(' > ');
+  };
+  const tall = (element) => element.getBoundingClientRect().height > 120;
+  const pageHeight = D.documentElement.scrollHeight;
+  // Builders such as Webflow use plain div blocks, so names alone can miss most of a page.
+  const sectionElements = () => {
+    const named = Array.from(D.querySelectorAll('main > *, body > section, section, [class*=section]')).filter(tall);
+    if (pageHeight <= W.innerHeight * 1.5) return named;
+    let end = 0;
+    let covered = 0;
+    named.map((element) => element.getBoundingClientRect()).map((rect) => [rect.top + W.scrollY, rect.top + W.scrollY + rect.height])
+      .sort((left, right) => left[0] - right[0]).forEach(([top, bottom]) => {
+        covered += Math.max(0, bottom - Math.max(top, end));
+        end = Math.max(end, bottom);
+      });
+    if (covered >= pageHeight / 2) return named;
+    let blocks = [D.body];
+    for (let depth = 0; depth < 8; depth += 1) {
+      const wrapper = blocks.find((element) => element.getBoundingClientRect().height >= pageHeight * 0.8);
+      if (!wrapper) break;
+      const inner = Array.from(wrapper.children).filter((element) => tall(element) && !/^(fixed|absolute)$/.test(getComputedStyle(element).position));
+      if (!inner.length) break;
+      blocks = blocks.flatMap((element) => element === wrapper ? inner : [element]);
+    }
+    const added = blocks.filter((element) => element !== D.body && !named.some((section) => section === element || section.contains(element)));
+    return named.concat(added).sort((left, right) => left.getBoundingClientRect().top - right.getBoundingClientRect().top);
+  };
   try {
     out.page = {
-      scrollHeight: D.documentElement.scrollHeight,
-      sections: Array.from(D.querySelectorAll('main > *, body > section, section, [class*=section]')).filter((section) => section.getBoundingClientRect().height > 120).slice(0, 40).map((section) => {
+      scrollHeight: pageHeight,
+      sections: sectionElements().slice(0, 40).map((section) => {
         const rect = section.getBoundingClientRect();
-        return { selector: selectorFor(section), top: Math.round(rect.top + W.scrollY), height: Math.round(rect.height), background: getComputedStyle(section).backgroundColor };
+        return { selector: exactSelector(section), top: Math.round(rect.top + W.scrollY), height: Math.round(rect.height), background: getComputedStyle(section).backgroundColor };
       }),
       fixed: Array.from(D.querySelectorAll('*')).filter((element) => /^(fixed|sticky)$/.test(getComputedStyle(element).position)).slice(0, 20).map((element) => {
         const rect = element.getBoundingClientRect();

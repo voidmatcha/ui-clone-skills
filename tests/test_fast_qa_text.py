@@ -225,6 +225,41 @@ def test_a_sample_taken_during_a_change_is_not_a_difference(extra: list[tuple[st
     assert qa_text.compare_text(impl, ref)["status"] == status
 
 
+def _slots(rows: dict[str, list[str]], records: list[str]) -> dict[str, Any]:
+    capture = _capture(records)
+    for record, slot in zip(capture["records"], rows, strict=True):
+        record["slot"] = slot
+    capture["samples"] = [[_record(texts[index], slot=slot) for slot, texts in rows.items()]
+                          for index in range(len(next(iter(rows.values()))))]
+    capture["phaseSampleStartIndex"] = 0
+    return capture
+
+
+def test_a_clock_whose_colon_blinks_is_one_text() -> None:
+    on, off = "09:30", "09 30"
+    ref, impl = _slots({"a": [on, off, on, off]}, [on]), _slots({"a": [off, on, off, on]}, [off])
+    assert qa_text.compare_text(ref, impl)["status"] == "pass"
+    assert qa_text.compare_text(ref, impl)["ref"] is ref
+    # The same marks on a page where nothing blinks are other text.
+    assert qa_text.compare_text(ref, _slots({"a": [off] * 4}, [off]))["status"] == "fail"
+    # Letters and digits are never excused.
+    late = _slots({"a": ["09:31", "09 31", "09:31", "09 31"]}, ["09:31"])
+    assert qa_text.compare_text(ref, late)["status"] == "fail"
+
+
+def _scramble(noise: str, slots: str = "abcd") -> dict[str, Any]:
+    return _slots({slot: [slot] * 4 + list(noise) + [slot] * 4 for slot in slots}, list(slots))
+
+
+def test_random_letters_of_a_scramble_effect_are_not_other_text() -> None:
+    ref = _scramble("x?")
+    assert qa_text.compare_text(ref, _scramble("%k"))["status"] == "pass"
+    # The effect is missing, or the wrong letters stay.
+    calm = _slots({slot: [slot] * 10 for slot in "abcd"}, list("abcd"))
+    assert qa_text.compare_text(ref, calm)["status"] == "fail"
+    assert qa_text.compare_text(ref, _scramble("kkkk"))["status"] == "fail"
+
+
 def _letters(states: list[str]) -> dict[str, Any]:
     capture = _capture([states[-1]])
     capture["samples"] = [[_record(text, slot="a::run(1)")] if text else [] for text in states] + [capture["records"]] * 4

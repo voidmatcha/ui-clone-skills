@@ -939,8 +939,7 @@ def _extract_active_state_expansions(
 # deliberately does NOT extract: their parameters live in nested option objects
 # with responsive breakpoint maps (slidesPerView/perPage per breakpoint, effect,
 # autoplay, loop) that minified-brace regexes cannot parse reliably. We flag
-# PRESENCE only so Step 5d can dispatch the bundle-analyzer LLM for exactly these
-# gaps (script-first, dispatch-on-gap) instead of silently shipping a carousel
+# PRESENCE only so the agent reads exactly these call sites itself instead of silently shipping a carousel
 # with no runtime config. Markers are stable across vanilla + framework builds:
 # the `new <Lib>(` constructor and the DOM class literals the library renders.
 _UNRESOLVED_LIB_MARKERS: tuple[tuple[str, tuple[str, ...], str], ...] = (
@@ -948,13 +947,13 @@ _UNRESOLVED_LIB_MARKERS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         "swiper",
         (r"new\s+Swiper\s*\(", r"swiper-slide", r"swiper-wrapper"),
         "Swiper carousel config (slidesPerView, breakpoints, effect, autoplay, "
-        "loop) — needs bundle-analyzer LLM extraction",
+        "loop) — read the constructor call in the source file",
     ),
     (
         "splide",
         (r"new\s+Splide\s*\(", r"splide__slide", r"splide__track"),
-        "Splide carousel config (perPage, breakpoints, type, autoplay) — needs "
-        "bundle-analyzer LLM extraction",
+        "Splide carousel config (perPage, breakpoints, type, autoplay) — read "
+        "the constructor call in the source file",
     ),
 )
 
@@ -963,8 +962,7 @@ def _detect_unresolved_libraries(
     all_text: str, file_offsets: list[tuple[str, int]]
 ) -> list[dict]:
     """Flag carousel/slider libraries present in the bundle whose config the
-    regex parser does not attempt, so Step 5d dispatches the bundle-analyzer LLM
-    for just these gaps. Presence only — no config is guessed. One entry per
+    regex parser does not attempt, so the agent reads just these gaps itself. Presence only — no config is guessed. One entry per
     library, attributed to the first matching marker's source bundle."""
     out: list[dict] = []
     for library, markers, reason in _UNRESOLVED_LIB_MARKERS:
@@ -991,7 +989,7 @@ def _detect_unresolved_libraries(
             "library": "framer-motion",
             "reason": (
                 "Framer Motion scroll markers found but deterministic extraction "
-                "resolved zero scroll sites — needs bundle-analyzer LLM extraction"
+                "resolved zero scroll sites — read the constructor call in the source file"
             ),
             "source": _find_file_for_offset(file_offsets, framer_hit.start()),
         })
@@ -1067,7 +1065,9 @@ def list_calls(plan: dict) -> list[str]:
     lines: list[str] = []
     for library, found in sorted(plan["extractions"].items()):
         if not isinstance(found, list):
-            lines.append(f"{library}: see bundle-extraction.json")
+            linked, failed = len(found.get("associations") or []), found.get("unresolvedConfigs") or []
+            lines.append(f"{library}: {found.get('totalActions', '?')} actions, {linked} linked to an event target, see bundle-extraction.json"
+                         + (f"; {len(failed)} configuration(s) not read: {failed[0].get('reason')}" if failed else ""))
             continue
         groups: dict[str, tuple[str, set[str]]] = {}
         for entry in found:
@@ -1113,7 +1113,7 @@ def main(argv: list[str]) -> int:
     for u in plan.get("unresolved") or []:
         print(
             f"  ⚠ unresolved: {u['library']} ({u['source']}) — "
-            "dispatch bundle-analyzer per Step 5d"
+            f"{u['reason']}"
         )
     return 0
 

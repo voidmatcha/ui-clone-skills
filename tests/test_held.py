@@ -38,7 +38,7 @@ MOVED = {"ref-1": 20, "ref-2": 20, "impl-1": 150, "impl-2": 150}
 
 def test_equal_pages_were_only_photographed_at_different_moments(tmp_path: Path) -> None:
     row = held.explain(shots(tmp_path, SAME))
-    assert (row["cause"], row["differenceRemains"], row["explanation"]) == ("conditions", False, held.EXPLANATION["conditions"])
+    assert (row["cause"], row["differenceRemains"], row["explanation"]) == ("conditions", False, held.IDENTICAL)
 
 
 def test_a_difference_under_equal_conditions_is_the_clones(tmp_path: Path) -> None:
