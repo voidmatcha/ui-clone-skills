@@ -307,12 +307,15 @@ def test_a_reveal_without_its_delay_is_found_while_the_page_moves(tmp_path: Path
 
 
 @pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None or shutil.which("ffmpeg") is None, reason="needs Node, ffmpeg and UI_CLONE_CHROMIUM_PATH")
-def test_a_film_that_the_page_starts_again_is_still_held(tmp_path: Path) -> None:
+@pytest.mark.parametrize("shadow", [False, True])
+def test_a_film_that_the_page_starts_again_is_still_held(tmp_path: Path, shadow: bool) -> None:
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x240:r=25:d=6", "-c:v", "libvpx", "-g", "10", str(tmp_path / "film.webm")],
                    check=True, timeout=60)
     page = tmp_path / "page.html"
-    page.write_text("""<body style="margin:0"><video id="v" src="film.webm" muted autoplay loop></video>
-<script>v.addEventListener('pause',()=>v.play())</script>""", encoding="utf-8")
+    player = "const v=document.createElement('video');Object.assign(v,{src:'film.webm',muted:true,autoplay:true,loop:true});"
+    root = "p.attachShadow({mode:'open'}).append(v);" if shadow else "p.append(v);"
+    page.write_text(f"""<body style="margin:0"><div id="p"></div><script>{player}{root}
+v.addEventListener('pause',()=>v.play())</script>""", encoding="utf-8")
     out = tmp_path / "out"
     assert held.main([page.as_uri(), page.as_uri(), "--intro", "100,400", "--intro-ms", "400", "--out", str(out)]) == 0
     rows = json.loads((out / "held.json").read_text(encoding="utf-8"))["slices"]

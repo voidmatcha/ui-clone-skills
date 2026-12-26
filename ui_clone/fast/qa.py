@@ -1590,16 +1590,26 @@ def _normalized_screenshot(session: str, path: Path) -> tuple[bool, dict[str, An
     return _screenshot(session, path), normalization
 
 
+# Every video in page order, also inside the open shadow root of a player element such as <mux-video>.
+_ALL_VIDEOS_JS = """((root, out) => {
+      const walk = node => { for (const el of node.querySelectorAll('*')) {
+        if (el.tagName === 'VIDEO') out.push(el);
+        if (el.shadowRoot) walk(el.shadowRoot);
+      } };
+      walk(root); return out;
+    })(document, [])"""
+
+
 def _visible_video_state(session: str) -> dict[str, Any]:
     """Record visible video playback state; this is evidence, not a mask."""
-    script = """(() => JSON.stringify(Array.from(document.querySelectorAll('video')).filter(video => {
+    script = """(() => { const all = ALL_VIDEOS; return JSON.stringify(all.filter(video => {
       const rect = video.getBoundingClientRect(); const style = getComputedStyle(video);
       return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
         rect.left < innerWidth && rect.top < innerHeight && style.display !== 'none' &&
         style.visibility !== 'hidden' && Number(style.opacity) > 0;
     }).slice(0, 8).map(video => {
       const rect = video.getBoundingClientRect();
-      return {index: Array.prototype.indexOf.call(document.querySelectorAll('video'), video),
+      return {index: all.indexOf(video),
         src: (video.currentSrc || video.src || '').slice(0, 1024) || null, currentTime: video.currentTime,
         paused: video.paused, seeking: video.seeking, playbackRate: video.playbackRate,
         autoplay: video.autoplay, loop: video.loop,
@@ -1607,7 +1617,7 @@ def _visible_video_state(session: str) -> dict[str, Any]:
         duration: Number.isFinite(video.duration) ? video.duration : null,
         readyState: video.readyState, bounds: {x: rect.x, y: rect.y,
           width: rect.width, height: rect.height}};
-    })))()"""
+    })); })()""".replace("ALL_VIDEOS", _ALL_VIDEOS_JS)
     try:
         value = _unwrap_eval_json(_eval_text(session, script))
     except Exception as exc:  # noqa: BLE001 - diagnostic only; never change the pixel verdict
@@ -1668,10 +1678,10 @@ def _hold_scripted_reels(session: str, indexes: list[int]) -> None:
         window.__uiCloneFilmHold = {play, held};
         proto.play = function () { return held.has(this) ? Promise.resolve() : play.call(this); };
       }
-      const videos = document.querySelectorAll('video');
+      const videos = ALL_VIDEOS;
       for (const index of INDEXES) if (videos[index]) window.__uiCloneFilmHold.held.add(videos[index]);
       return true;
-    })()""".replace("INDEXES", json.dumps(indexes)))
+    })()""".replace("ALL_VIDEOS", _ALL_VIDEOS_JS).replace("INDEXES", json.dumps(indexes)))
 
 
 def _release_scripted_reels(session: str) -> None:
@@ -1689,7 +1699,7 @@ def _release_scripted_reels(session: str) -> None:
 def _seek_looping_video(session: str, index: int, phase: float) -> dict[str, Any]:
     """Pause, seek, and wait for the frame presented by the browser."""
     script = """(async () => {
-      const video = document.querySelectorAll('video')[INDEX];
+      const video = (ALL_VIDEOS)[INDEX];
       if (!video) return JSON.stringify({ok: false, reason: 'video disappeared'});
       let active = true; let timer = null; let frameCallback = null; let onSeeked = null;
       let rejectPending = null; let needsSeek = null; let playbackResumed = false;
@@ -1805,7 +1815,7 @@ def _seek_looping_video(session: str, index: int, phase: float) -> dict[str, Any
           }
         }
       }
-    })()""".replace("INDEX", str(index)).replace("PHASE", repr(phase))
+    })()""".replace("ALL_VIDEOS", _ALL_VIDEOS_JS).replace("INDEX", str(index)).replace("PHASE", repr(phase))
     try:
         value = _unwrap_eval_json(_eval_text(session, script))
     except Exception as exc:  # noqa: BLE001 - receipt carries browser failure
@@ -3445,13 +3455,15 @@ def run_width(
     # same-session calibration. Reference variants already re-roll on reload
     # and are aligned separately, so they never take this path.
     reload_stats: dict[str, Any] = {}
-    if scroll_issue is None and variant is None:
+    # One slice without a picture, such as a film that cannot be sought, does not make the others less random.
+    gradable = scroll_issue is None or scroll_issue_code == "slice-evidence-unreadable"
+    if gradable and variant is None:
         run_independent_calibration(
             ref_session, slices, stats=reload_stats, entry=entry, width=width, slice_dir=slice_dir, ref_root=ref_root,
             gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms,
             slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
         )
-    if scroll_issue is None:
+    if gradable:
         run_rendered_reload_calibration(
             ref_session, slices, width=width, slice_dir=slice_dir, ref_root=ref_root,
             gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms,
@@ -3462,7 +3474,7 @@ def run_width(
     # clone against the reference's own reload variation in aggregate.
     detection = stochastic.detect_stochastic(slices)
     envelope: dict[str, Any] | None = None
-    if scroll_issue is None and variant is None and detection["stochastic"] and envelope_enabled():
+    if gradable and variant is None and detection["stochastic"] and envelope_enabled():
         started = time.monotonic()
         extra_stats: dict[str, Any] = {"reloads": 0, "requested": 0}
         extra = envelope_candidates(slices)
@@ -3539,6 +3551,7 @@ def run_width(
         "docHeightImpl": impl_h,
         "heightPass": height_ok,
         "referenceVariant": variant,
+        "referenceImageSets": int(((recon or {}).get("referenceVariants") or {}).get("imageSets") or 0),
         "gpuLayersHidden": hidden,
         "sections": sections,
         "checks": checks,
@@ -4035,6 +4048,8 @@ def build_markdown(report: dict[str, Any]) -> str:
         lines += ["To tell a clone defect from a film, strip or frame rate that was not equal, run", "",
                   f"    python -m ui_clone.fast held {report.get('refUrl')} {report.get('implUrl')} --from fast-qa.json --out <new-dir>", "",
                   "It changes no score or verdict.", ""]
+        if any(int(width_report.get("referenceImageSets") or 0) > 1 for width_report in (report.get("widths") or {}).values()):
+            lines += ["The reference showed other images on another load, so a slice can fail on a random choice. Add `--same-random`.", ""]
     if worst:
         lines.append("## worst slices")
         for row in worst[:5]:

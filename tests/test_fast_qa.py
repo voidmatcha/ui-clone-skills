@@ -169,7 +169,7 @@ def test_visible_video_probe_parses_bounded_receipt_without_browser(
     receipt = REAL_VISIBLE_VIDEO_STATE("ref")
     assert receipt["status"] == "captured"
     assert receipt["videos"][0]["currentTime"] == 2.5
-    assert "querySelectorAll('video')" in scripts[0]
+    assert "el.tagName === 'VIDEO'" in scripts[0] and "ALL_VIDEOS" not in scripts[0]
     assert ".slice(0, 1024)" in scripts[0]
 
 
@@ -1099,7 +1099,7 @@ def test_build_report_labels_applicable_missing_splash_incomplete(tmp_path: Path
     assert "overall: INCOMPLETE" in qa.build_markdown(report)
 
 
-@pytest.mark.parametrize("mode", ["same", "near_same", "sparse_distinct", "distinct", "two_same", "flat_short"])
+@pytest.mark.parametrize("mode", ["same", "near_same", "sparse_distinct", "distinct", "two_same", "flat_short", "no_picture"])
 def test_run_width_repeated_slices_guard(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str,
 ) -> None:
@@ -1120,11 +1120,14 @@ def test_run_width_repeated_slices_guard(
     monkeypatch.setattr(qa, "_scroll_position", lambda session: positions[session])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *_a, **_k: 0.0)
     monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(qa, "run_independent_calibration", lambda *_a, **_k: None)
+    graded: list[int] = []
+    monkeypatch.setattr(qa, "run_independent_calibration", lambda _s, slices, **_k: graded.append(len(slices)))
     monkeypatch.setattr(qa, "run_rendered_reload_calibration", lambda *_a, **_k: None)
 
     def capture(_ref: str, _impl: str, offset: int, **kwargs: Any) -> dict[str, Any]:
         index = offset // 900
+        if mode == "no_picture" and index == 3:
+            return {"pass": False, "status": "unmeasurable", "reason": "looping-video duration mismatch"}
         slice_dir = kwargs["slice_dir"]
         slice_dir.mkdir(parents=True, exist_ok=True)
         ref = slice_dir / f"dom-{offset:06d}-ref.png"
@@ -1146,7 +1149,11 @@ def test_run_width_repeated_slices_guard(
                          slice_threshold=qa.DEFAULT_SLICE_THRESHOLD,
                          ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD)
     report = qa.build_report("modal", "https://ref", "http://impl", {"390": width}, [])
-    if mode == "same":
+    # A slice without a picture leaves the other slices open to the check for random content.
+    assert len(graded) == (0 if mode in ("same", "near_same") else 1)
+    if mode == "no_picture":
+        assert width["pass"] is False and width["scrollIssueCode"] == "slice-evidence-unreadable"
+    elif mode == "same":
         assert width["pass"] is False and width["scrollStatus"] == "unmeasurable"
         assert width["scrollIssueCode"] == "repeated-slices"
         assert "8 slices are pixel-identical" in width["scrollIssue"]

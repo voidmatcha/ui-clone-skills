@@ -406,6 +406,9 @@ def _clonability_section(clonability: Any, recon: Any) -> list[str]:
             rows.append(["review", f"{len(clipped)} clipped-content finding(s)", "Preserve clip bounds; hide only sections with verified ancestor evidence."])
         if isinstance(variants, dict) and int(variants.get("distinct") or 0) > 1:
             rows.append(["review", "Reference varies by load", "Align a recorded variant before visual comparison."])
+        if isinstance(variants, dict) and int(variants.get("imageSets") or 0) > 1:
+            rows.append(["review", f"{variants['imageSets']} sets of images in {variants.get('loads')} loads of the first screen",
+                         "The page may pick content at random. Find the rule in its code, and compare with `held --same-random`."])
         if failed:
             rows.append(["blocker", f"{len(failed)} failed recon step(s)", "Repair or report each failed evidence row."])
         if rows:

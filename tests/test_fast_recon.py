@@ -9,7 +9,8 @@ from typing import Any, cast
 
 import pytest
 
-from ui_clone.fast import recon
+from ui_clone import teardown
+from ui_clone.fast import qa, recon
 
 # ---------------------------------------------------------------------------
 # Pure-function unit tests (no subprocess, no browser)
@@ -1101,7 +1102,22 @@ def test_reference_variants_detects_random_per_load_themes(tmp_path: Path) -> No
 def test_reference_variants_single_theme(tmp_path: Path) -> None:
     browser = _ThemeBrowser([(20, 20, 20)])
     result = recon.detect_reference_variants(browser, tmp_path, 0)  # type: ignore[arg-type]
-    assert result["distinct"] == 1
+    assert result["distinct"] == 1 and result["imageSets"] == 0
+
+
+def test_a_random_gallery_with_one_palette_is_noticed(tmp_path: Path) -> None:
+    browser = _ThemeBrowser([(20, 20, 20)])
+    browser.eval_json = lambda _script: [["a.jpg", "b.jpg"], ["b.jpg", "a.jpg"], ["a.jpg", "b.jpg"], ["c.jpg"]][browser.load]  # type: ignore[attr-defined]
+    result = recon.detect_reference_variants(browser, tmp_path, 0)  # type: ignore[arg-type]
+    assert (result["distinct"], result["imageSets"]) == (1, 3)
+    rows = teardown._clonability_section(None, {"referenceVariants": result})
+    assert any("3 sets of images in 4 loads" in line for line in rows)
+    width = {"width": 1440, "pass": False, "heightPass": True, "docHeightRef": 900, "docHeightImpl": 900, "checks": [], "sections": [],
+             "slices": [{"offset": 0, "pass": False, "diffFraction": 0.5, "ssim": 0.2}], "referenceImageSets": 3}
+    report = qa.build_report("page", "https://ref", "http://impl", {"1440": width}, [])
+    assert "Add `--same-random`" in qa.build_markdown(report)
+    width["referenceImageSets"] = 1
+    assert "Add `--same-random`" not in qa.build_markdown(qa.build_report("page", "https://ref", "http://impl", {"1440": width}, []))
 
 
 def test_nested_clip_does_not_hide_later_siblings() -> None:

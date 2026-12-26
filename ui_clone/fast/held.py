@@ -87,7 +87,7 @@ def compare(a: Path, b: Path) -> dict[str, Any]:
             "changedPixels": int(changed.sum()), "box": box}
 
 
-def explain(shots: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def explain(shots: dict[str, dict[str, Any]], same_random: bool = False) -> dict[str, Any]:
     """Name the cause for one offset from the four visits."""
     files = {name: Path(shots[name]["file"]) for name in VISITS}
     itself = {"reference": compare(files["ref-1"], files["ref-2"]), "implementation": compare(files["impl-1"], files["impl-2"])}
@@ -116,7 +116,7 @@ def explain(shots: dict[str, dict[str, Any]]) -> dict[str, Any]:
     for side, pair in itself.items():
         if pair["ssim"] < HELD_SSIM or pair["diffFraction"] > HELD_DIFF:
             first = shots["ref-1" if side == "reference" else "impl-1"]
-            random = f"; the page drew {first['randomCalls']} random numbers, see --same-random" if first.get("randomCalls") else ""
+            random = f"; the page drew {first['randomCalls']} random numbers, see --same-random" if first.get("randomCalls") and not same_random else ""
             problems.append(f"two visits to the {side} differ (ssim {pair['ssim']}, diff {pair['diffFraction']}){random}")
     area = hover_area(shots)
     target: dict[str, Any] | None = None
@@ -243,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
     taken = [{name: visits[name][at] for name in VISITS} for at in visits["ref-1"]]
     with ThreadPoolExecutor(4) as pool:
         rows = [{"offset": int(at) if at.isdigit() else None, "moment": at, **explained, "visits": shots}
-                for at, shots, explained in zip(visits["ref-1"], taken, pool.map(explain, taken), strict=True)]
+                for at, shots, explained in zip(visits["ref-1"], taken, pool.map(lambda row: explain(row, args.same_random), taken), strict=True)]
     report = {"schemaVersion": 1, "diagnosticOnly": True, "acceptanceEligible": False, "refUrl": args.ref_url, "implUrl": args.impl_url,
               "width": args.width, "height": args.height, "sameRandom": args.same_random, "slices": rows}
     (out / "held.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

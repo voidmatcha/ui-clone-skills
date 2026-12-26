@@ -39,7 +39,10 @@ const holdMedia = async () => {
   window.__holdFilms = true;
   // A lazy film that has no address yet shows nothing and cannot be moved to a time.
   const hasSource = (film) => Boolean(film.currentSrc || film.srcObject || film.getAttribute('src') || [...film.querySelectorAll('source')].some((source) => source.getAttribute('src')));
-  const films = [...document.querySelectorAll('video')].filter((film) => inView(film) && hasSource(film));
+  // A player element such as <mux-video> keeps its film in a shadow root.
+  const all = [], walk = (root) => { for (const e of root.querySelectorAll('*')) { if (e.tagName === 'VIDEO') all.push(e); if (e.shadowRoot) walk(e.shadowRoot); } };
+  walk(document);
+  const films = all.filter((film) => inView(film) && hasSource(film));
   const wanted = films.map((film) => (Number.isFinite(film.duration) ? Math.min(2, film.duration / 2) : null));
   films.forEach((film, i) => { film.pause(); if (wanted[i] !== null) film.currentTime = wanted[i]; });
   const there = (film, i) => wanted[i] !== null && !film.seeking && film.readyState >= 2 && Math.abs(film.currentTime - wanted[i]) < 0.05;

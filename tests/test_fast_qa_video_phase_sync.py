@@ -134,7 +134,7 @@ def _captured_seek_script(monkeypatch: pytest.MonkeyPatch) -> str:
 def _run_seek_in_node(script: str, current_time: float) -> dict[str, object]:
     harness = f"""
     const video = {{
-      currentTime: {current_time}, seeking: false, readyState: 4, paused: false,
+      tagName: 'VIDEO', currentTime: {current_time}, seeking: false, readyState: 4, paused: false,
       pause() {{ this.paused = true; }},
       // A paused video at the target phase presents no frame: never fire.
       requestVideoFrameCallback(cb) {{
@@ -416,3 +416,31 @@ width:300px;height:200px;background:repeating-linear-gradient(45deg,#036 0 12px,
     finally:
         for name in sessions:
             browser(name, "close")
+
+
+@pytest.mark.skipif(not os.environ.get("UI_CLONE_CHROMIUM_PATH") or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_a_film_in_a_player_element_is_found_in_page_order(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    survey = (root / "skills/ui-reverse-engineering/scripts/probes/entry-survey.js").read_text(encoding="utf-8")
+    video = '<video width="200" height="100" loop autoplay title="{}"></video>'
+    html = (f"<mux-video id=player></mux-video>{video.format('light')}<script>player.attachShadow({{mode:'open'}}).innerHTML=`{video.format('shadow')}`;</script>")
+    script = f"import {{loadMotionRuntime}} from {json.dumps((root / 'scripts/extract/motion-runtime.mjs').as_uri())};" + """
+import {readFileSync} from 'node:fs';
+const {html, scripts} = JSON.parse(readFileSync(0, 'utf8'));
+const browser = await loadMotionRuntime().chromium.launch({executablePath: process.env.UI_CLONE_CHROMIUM_PATH});
+const page = await browser.newPage(); await page.setContent(html);
+const found = []; for (const js of scripts) found.push(await page.evaluate(js));
+process.stdout.write(JSON.stringify(found)); await browser.close();"""
+    (tmp_path / "probe.mjs").write_text(script, encoding="utf-8")
+
+    def evaluate(*scripts: str) -> list[Any]:
+        done = subprocess.run(["node", str(tmp_path / "probe.mjs")], input=json.dumps({"html": html, "scripts": scripts}),
+                              capture_output=True, text=True, timeout=60, check=True)
+        return list(json.loads(done.stdout))
+
+    monkeypatch.setattr(qa, "_eval_text", lambda _session, js: evaluate(js)[0])
+    state = qa._visible_video_state("ref")
+    assert [(video["index"], video["bounds"]["width"]) for video in state["videos"]] == [(0, 200), (1, 200)]
+    names, found = evaluate(f"({qa._ALL_VIDEOS_JS}).map(video => video.title)", survey)
+    assert names == ["shadow", "light"]
+    assert [row for row in found["findings"] if row["kind"] == "embedded"] == []

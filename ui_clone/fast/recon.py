@@ -589,18 +589,34 @@ REFERENCE_VARIANT_LOADS = 4
 REFERENCE_VARIANT_DISTANCE = 20.0
 
 
+_IMAGES_IN_VIEW_JS = """(() => [...document.images].filter(image => {
+  const r = image.getBoundingClientRect();
+  return image.currentSrc && r.width > 24 && r.height > 24 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight;
+}).slice(0, 64).map(image => image.currentSrc.slice(0, 512)))()"""
+
+
+def _images_in_view(browser: AgentBrowser) -> list[str] | None:
+    try:
+        found = browser.eval_json(_IMAGES_IN_VIEW_JS)
+    except Exception:  # noqa: BLE001 - a hint only; the palettes still decide the variants
+        return None
+    return [str(source) for source in found] if isinstance(found, list) else None
+
+
 def detect_reference_variants(browser: AgentBrowser, out_dir: Path, settle_ms: int) -> dict[str, Any]:
     """Reload the page a few times and compare first-viewport palettes.
 
     Some sites pick a random theme per load (2026.feconf.kr alternates orange,
     pink, and blue heroes). A faithful clone may then show any of them, so QA
     must compare it against the matching variant instead of whatever the
-    reference happened to render. Returns {loads, distinct, palettes, shots}.
+    reference happened to render. Returns {loads, distinct, palettes, shots, imageSets}.
+    A gallery drawn at random can keep its palette, so the images in view are listed too.
     """
     from ui_clone.canvas_motion import palette_to_json
     from ui_clone.section_palette import dominant_colors_from_path, palette_distance
 
     shots: list[Path] = []
+    images: list[list[str]] = []
     for i in range(REFERENCE_VARIANT_LOADS):
         if i:
             browser.reload()
@@ -608,6 +624,9 @@ def detect_reference_variants(browser: AgentBrowser, out_dir: Path, settle_ms: i
         shot = out_dir / "variants" / f"load-{i}.png"
         browser.screenshot(shot)
         shots.append(shot)
+        in_view = _images_in_view(browser)
+        if in_view is not None and in_view not in images:
+            images.append(in_view)
     palettes = [dominant_colors_from_path(shot) for shot in shots]
     representatives: list[int] = []
     for i, palette in enumerate(palettes):
@@ -618,6 +637,7 @@ def detect_reference_variants(browser: AgentBrowser, out_dir: Path, settle_ms: i
         "distinct": len(representatives),
         "palettes": [palette_to_json(palettes[i]) for i in representatives],
         "shots": [str(shots[i]) for i in representatives],
+        "imageSets": len(images),
     }
 
 
@@ -985,7 +1005,7 @@ def _run_recon_with_browser(
     try:
         variants = detect_reference_variants(browser, out_dir, int(manifest.get("introSettleMs") or 0))
         manifest["referenceVariants"] = variants
-        steps.append(StepResult("reference-variants", True, detail={"distinct": variants["distinct"]}))
+        steps.append(StepResult("reference-variants", True, detail={"distinct": variants["distinct"], "imageSets": variants.get("imageSets")}))
     except Exception as exc:  # noqa: BLE001 - evidence-gathering step, never fatal
         steps.append(StepResult("reference-variants", False, str(exc)))
     if guard.blocked:

@@ -142,6 +142,20 @@
 
 - List a tall `footer` among the recon sections.
 
+- Find films inside the open shadow root of a player element such as
+  `<mux-video>` in `qa` and `held`. The entry survey no longer asks to review
+  such a player, and names the element when it asks.
+
+- Check a page for random content when one slice has no picture. That single
+  slice ended the check, so vivmgmt.com, which draws a new gallery on each
+  visit, was reported as plain failures.
+
+- Notice in recon that the first screen shows other images on another load,
+  even when the colors stay alike. The teardown and the QA report then point
+  to `held --same-random`.
+
+- Stop suggesting `--same-random` in `held` when it is already on.
+
 ## [0.9.2] - 2026-12-25
 
 - Rewrite the README in four languages around what a new visitor needs first,

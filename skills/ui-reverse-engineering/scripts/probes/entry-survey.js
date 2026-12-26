@@ -136,7 +136,9 @@
   for (let i = 0; i < Math.min(all.length, 12000); i++) {
     const host = all[i];
     if (!host.shadowRoot || !clipped(host) || getComputedStyle(host).visibility !== 'visible') continue;
-    if (findings.length < 24) findings.push({kind:'embedded', selector:selector(host), control:false});
+    // A film player such as <mux-video> hides only its film there, not an entry screen.
+    if (host.shadowRoot.querySelector('video,audio') && !host.shadowRoot.querySelector('iframe,' + dialog)) continue;
+    if (findings.length < 24) findings.push({kind:'embedded', selector:selector(host), tag:host.localName, control:false});
     else scanLimited = true;
     break;
   }
