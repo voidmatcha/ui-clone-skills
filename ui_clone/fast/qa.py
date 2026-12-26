@@ -3401,6 +3401,10 @@ def run_width(
                 "reference": _scroll_position(ref_session), "implementation": _scroll_position(impl_session),
             }, min(offset, max(0.0, ref_h - DEFAULT_VIEWPORT_HEIGHT)), last_landed):
                 scroll_issue, taken_over = None, landed
+            if scroll_issue and len(landed) == 2 and all(map(math.isfinite, landed.values())) \
+                    and abs(landed["reference"] - offset) > 2 >= abs(landed["implementation"] - offset):
+                scroll_issue += (f". Only the reference moved on from {offset} to {landed['reference']:.0f}: "
+                                 "it snaps or takes over the scroll there and the clone does not")
             if scroll_issue:
                 break
             last_landed = landed["reference"]

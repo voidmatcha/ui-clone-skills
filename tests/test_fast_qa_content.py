@@ -219,6 +219,13 @@ def test_image_validity_faithful_reference_breakage_passes_with_note() -> None:
     assert "judged faithful" in row["detail"] and "a.jpg" in row["detail"]
 
 
+def test_pictures_that_no_page_received_are_not_a_pass() -> None:
+    names = ["a.jpg", "b.jpg", "c.jpg"]
+    row = qa_content.evaluate_image_validity([_bad(f"/{name}") for name in names], [_bad(f"https://r/{name}") for name in names])
+    assert (row["pass"], row["status"]) == (False, "unmeasurable")
+    assert "3 of 3 visible images did not load on either page" in row["detail"]
+
+
 def test_image_validity_clone_only_breakage_fails() -> None:
     row = qa_content.evaluate_image_validity([_bad("/a.jpg")], [_img("https://r/a.jpg")])
     assert row["pass"] is False
@@ -529,5 +536,5 @@ def test_image_check_samples_after_settling_and_records_cap(monkeypatch: pytest.
     monkeypatch.setattr(_qa, "_eval_text", fake_eval)
     monkeypatch.setattr(_qa, "_unwrap_eval_json", lambda raw: json.loads(raw))
     row = qa_content._image_check("ref", "impl")
-    assert row["pass"] is True and row["also_broken_in_reference"] == 4
+    assert row["status"] == "unmeasurable" and row["also_broken_in_reference"] == 4
     assert row["settle_capped"] is False and row["settle_waited_s"] >= 1.5

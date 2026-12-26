@@ -156,6 +156,19 @@
 
 - Stop suggesting `--same-random` in `held` when it is already on.
 
+- Wait up to 5 s for an entry gate to leave before `qa` checks what lies
+  behind it, and for its button to appear in the text check. A gate that
+  fades for two seconds failed at random, also when a site was compared
+  with itself.
+
+- Say that the clone lacks a snap or scroll takeover when only the
+  reference moved on from a scroll offset. The report blamed the driver.
+
+- Warn in recon and the teardown when most pictures and films did not load.
+  `qa` calls pictures that neither page received unmeasurable, not a pass.
+
+- Offer a selector from `aria-label` for controls in the entry survey.
+
 ## [0.9.2] - 2026-12-25
 
 - Rewrite the README in four languages around what a new visitor needs first,

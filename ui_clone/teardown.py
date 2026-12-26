@@ -409,6 +409,10 @@ def _clonability_section(clonability: Any, recon: Any) -> list[str]:
         if isinstance(variants, dict) and int(variants.get("imageSets") or 0) > 1:
             rows.append(["review", f"{variants['imageSets']} sets of images in {variants.get('loads')} loads of the first screen",
                          "The page may pick content at random. Find the rule in its code, and compare with `held --same-random`."])
+        media = recon.get("brokenMedia")
+        if isinstance(media, dict) and media.get("mostlyMissing"):
+            rows.append(["blocker", f"{media.get('broken')} of {media.get('total')} pictures and films did not load",
+                         "The site may refuse this browser. Tell the user before building."])
         if failed:
             rows.append(["blocker", f"{len(failed)} failed recon step(s)", "Repair or report each failed evidence row."])
         if rows:

@@ -66,6 +66,20 @@ def _access(session: str, probe: str, url: str) -> tuple[str, float]:
     return ("absent" if value["count"] == 0 else value["state"], value["origin"])
 
 
+# A pressed gate often fades for a second or two after its button is gone.
+GATE_LEAVE_S = 5.0
+
+
+def _access_after_leaving(session: str, probe: str, url: str, origin: float) -> tuple[str, float]:
+    """Wait a bounded time for the target. The last observation is returned either way."""
+    deadline = time.monotonic() + GATE_LEAVE_S
+    while True:
+        state, found = _access(session, probe, url)
+        if state == "reachable" or found != origin or time.monotonic() >= deadline:
+            return state, found
+        time.sleep(0.1)
+
+
 def measure(
     reference: str, implementation: str, selector: str, folder: Path,
     slice_threshold: float, ssim_threshold: float, *, target: str | None = None,
@@ -125,7 +139,9 @@ def measure(
                 if attempt:
                     time.sleep(.15)
                 for key, session in sessions.items():
-                    state, origin = _access(session, probe, before[key]["url"])
+                    url = before[key]["url"]
+                    state, origin = (_access(session, probe, url) if attempt
+                                     else _access_after_leaving(session, probe, url, origins[key]))
                     row["access"][key].append(state if origin == origins[key] else "navigation")
                     if origin != origins[key] or state != "reachable":
                         return {**row, "detail": key + " entry did not reveal the intended target"}
@@ -158,7 +174,7 @@ def resume_after_reload(session: str, entry: dict[str, Any], side: str, folder: 
             if not entry_survey.access_proven(entry):
                 return False
             probe = entry_survey.target_probe(entry["target"])
-            first = _access(session, probe, before["url"])
+            first = _access_after_leaving(session, probe, before["url"], _access(session, probe, before["url"])[1])
             time.sleep(.15)
             return first[0] == "reachable" and _access(session, probe, before["url"]) == first
         return arrived

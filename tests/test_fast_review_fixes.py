@@ -272,6 +272,7 @@ def test_renamed_scroll_elements_measure_lower_slices_and_still_require_progress
 @pytest.mark.parametrize(("impl_stop", "offsets"), [
     (2059.0, [0, 900, 1800, 2700, 3261]),  # Both pages carry the visitor to the same stop.
     (2300.0, [0, 900]),  # The clone stops somewhere else.
+    (1800.0, [0, 900]),  # The clone stays.
 ])
 def test_a_page_that_takes_over_the_scroll_is_scored_where_it_stops(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, impl_stop: float, offsets: list[int],
@@ -298,6 +299,7 @@ def test_a_page_that_takes_over_the_scroll_is_scored_where_it_stops(
         assert report["scrollIssue"] is None and taken == [{"reference": 2059.0, "implementation": 2059.0}]
     else:
         assert "did not reach requested scroll offset 1800" in report["scrollIssue"] and taken == []
+        assert ("the clone does not" in report["scrollIssue"]) is (impl_stop == 1800)
 
 
 @pytest.mark.parametrize("grown,issue,expected", [

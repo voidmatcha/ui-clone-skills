@@ -1105,6 +1105,17 @@ def test_reference_variants_single_theme(tmp_path: Path) -> None:
     assert result["distinct"] == 1 and result["imageSets"] == 0
 
 
+def test_mostly_missing_pictures_are_a_blocker() -> None:
+    browser = _ThemeBrowser([(20, 20, 20)])
+    browser.eval_json = lambda _script: {"total": 4, "broken": 3, "hosts": ["cdn.test"]}  # type: ignore[attr-defined]
+    media = recon.broken_media(browser)  # type: ignore[arg-type]
+    assert media and media["mostlyMissing"] is True
+    assert any("blocker" in line and "3 of 4 pictures" in line for line in teardown._clonability_section(None, {"brokenMedia": media}))
+    browser.eval_json = lambda _script: {"total": 20, "broken": 3, "hosts": ["cdn.test"]}  # type: ignore[attr-defined]
+    few = recon.broken_media(browser)  # type: ignore[arg-type]
+    assert few and few["mostlyMissing"] is False
+
+
 def test_a_random_gallery_with_one_palette_is_noticed(tmp_path: Path) -> None:
     browser = _ThemeBrowser([(20, 20, 20)])
     browser.eval_json = lambda _script: [["a.jpg", "b.jpg"], ["b.jpg", "a.jpg"], ["a.jpg", "b.jpg"], ["c.jpg"]][browser.load]  # type: ignore[attr-defined]

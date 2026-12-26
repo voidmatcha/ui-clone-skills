@@ -595,6 +595,23 @@ _IMAGES_IN_VIEW_JS = """(() => [...document.images].filter(image => {
 }).slice(0, 64).map(image => image.currentSrc.slice(0, 512)))()"""
 
 
+_BROKEN_MEDIA_JS = """(() => {
+  const images = [...document.images].filter(image => image.currentSrc && image.complete);
+  const films = [...document.querySelectorAll('video')].filter(film => film.currentSrc);
+  const broken = [...images.filter(image => !image.naturalWidth), ...films.filter(film => film.error)];
+  const hosts = [...new Set(broken.map(node => { try { return new URL(node.currentSrc).host; } catch (_) { return ''; } }))].filter(Boolean);
+  return {total: images.length + films.length, broken: broken.length, hosts: hosts.slice(0, 8)};
+})()"""
+
+
+def broken_media(browser: AgentBrowser) -> dict[str, Any] | None:
+    """Count pictures and films that did not arrive. Most of them missing means the clone cannot be right."""
+    found = browser.eval_json(_BROKEN_MEDIA_JS)
+    if not isinstance(found, dict) or any(type(found.get(key)) is not int for key in ("total", "broken")):
+        return None
+    return {**found, "mostlyMissing": found["broken"] >= 3 and found["broken"] * 2 > found["total"]}
+
+
 def _images_in_view(browser: AgentBrowser) -> list[str] | None:
     try:
         found = browser.eval_json(_IMAGES_IN_VIEW_JS)
@@ -1320,6 +1337,12 @@ def _run_recon_with_browser(
         except Exception as exc:  # noqa: BLE001 - unknown ancestry cannot hide sections
             steps.append(StepResult("clip-section-ancestry", False, str(exc)))
     manifest["sections"] = build_manifest_sections(spec_tokens or {}, specs_written, clip_ancestry)
+    try:
+        media = broken_media(browser)
+    except Exception:  # noqa: BLE001 - a warning only
+        media = None
+    if media:
+        manifest["brokenMedia"] = media
     suspect = gate_suspect(load_lifecycle, len(manifest["sections"]))
     if suspect:
         manifest["gateSuspect"] = suspect
@@ -1470,6 +1493,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Entry survey: {manifest['entrySurvey']['action']}. Review entry-survey.json before building.")
         if manifest["entrySurvey"]["action"] == "review-controls" and not manifest["entrySurvey"].get("reviewCandidates"):
             print("Entry survey: no decline or entry option was recognized by its label. Read the controls in observations[].findings.")
+    media = manifest.get("brokenMedia") or {}
+    if media.get("mostlyMissing"):
+        print(f"recon warning: {media['broken']} of {media['total']} pictures and films did not load ({', '.join(media['hosts'])}). "
+              "The site may refuse this browser. Tell the user before building: a clone can only show what was received.")
     if manifest.get("gateSuspect"):
         print("recon notice: Fast QA covers only the landing state; declare the gate click in transition-spec.json")
     if manifest.get("captureStatus") == "blocked":
