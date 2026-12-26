@@ -1646,6 +1646,20 @@ def test_dom_strategy_labels_captured_root_index_without_injector(tmp_path: Path
     }
 
 
+@pytest.mark.parametrize(("case", "strategy"), [("authored", "components"), ("other-words", "unknown"), ("stored-markup", "unknown")])
+def test_dom_strategy_of_a_prerendered_page_follows_its_source(tmp_path: Path, case: str, strategy: str) -> None:
+    words = [first + second for first in ("river", "lodge", "stone", "cloud", "amber") for second in ("light", "field", "house", "waters", "grove")]
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "src").mkdir()
+    rows = "".join(f"<section><p>{word}</p></section>" for word in words)
+    (tmp_path / "dist" / "index.html").write_text("<html><body>" + rows * 20 + "</body></html>")
+    written = rows if case == "authored" else "<section><p>nothing</p></section>" * 25
+    (tmp_path / "src" / "App.tsx").write_text(f"export default () => <main>{written}</main>")
+    if case == "stored-markup":
+        (tmp_path / "src" / "page.ts").write_text("export const page = `" + rows + "`")
+    assert qa.detect_dom_strategy(tmp_path)["strategy"] == strategy
+
+
 def test_dom_strategy_distinguishes_built_html_from_authored_source(tmp_path: Path) -> None:
     (tmp_path / "dist").mkdir()
     (tmp_path / "src").mkdir()

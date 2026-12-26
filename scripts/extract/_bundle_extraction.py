@@ -123,13 +123,30 @@ def _object_after(text: str, index: int) -> tuple[str | None, int]:
     return literal, index + len(literal)
 
 
+# Bundlers rename the class too, as in `new x.default({...})`. These option names belong to Lenis.
+_LENIS_ONLY_KEYS = ("smoothWheel", "touchMultiplier", "wheelMultiplier", "gestureOrientation",
+                    "syncTouch", "autoRaf", "smoothTouch")
+
+
+def _lenis_sites(all_text: str) -> list[int]:
+    """Offsets just past the opening parenthesis of every Lenis constructor call."""
+    named = [m.end() for m in re.finditer(r"new\s+Lenis\s*\(", all_text)]
+    if not any(key in all_text for key in _LENIS_ONLY_KEYS):
+        return named
+    found = set(named)
+    for m in re.finditer(r"\bnew\s+[\w$]+(?:\.[\w$]+)*\s*\(\s*(?=\{)", all_text):
+        literal = _balanced_object(all_text, m.end(), limit=2000)
+        # The library passes its own options on as `this.options.lerp`.
+        if literal and "this.options" not in literal and sum(bool(re.search(rf"[{{,]\s*{key}\s*:", literal)) for key in _LENIS_ONLY_KEYS) >= 2:
+            found.add(m.end())
+    return sorted(found)
+
+
 def _extract_lenis(all_text: str, file_offsets: list[tuple[str, int]]) -> list[dict]:
     """Find `new Lenis({...})` constructor sites and parse their options."""
     extracts: list[dict] = []
-    if not (detect_in_text(all_text, "new Lenis(") or detect_in_text(all_text, "lerp:")):
-        return extracts
-    for m in re.finditer(r"new\s+Lenis\s*\(", all_text):
-        opts_raw, _ = _object_after(all_text, m.end())
+    for site in _lenis_sites(all_text):
+        opts_raw, _ = _object_after(all_text, site)
         if opts_raw is None:
             continue
         opts: dict = {}
@@ -140,7 +157,7 @@ def _extract_lenis(all_text: str, file_offsets: list[tuple[str, int]]) -> list[d
             if km:
                 opts[key] = km.group(1).strip()
         extracts.append({
-            "source": _find_file_for_offset(file_offsets, m.start()),
+            "source": _find_file_for_offset(file_offsets, site),
             "options": opts,
             "confidence": "high" if opts else "low",
         })

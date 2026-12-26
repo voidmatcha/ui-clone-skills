@@ -14,7 +14,7 @@ python -m ui_clone.fast qa <url> <impl-url> <component> <session> --impl-root im
 `held` compares both pages at equal times on one clock, so a busy computer does
 not matter. Holding the clock can change the load order: when fresh ordinary visits
 agree with each other but not with `held`, match the visits and report the row. Choose intro times and offsets inside each measured effect, and one
-`--hover` per kind of control. `--moving` catches wrong reveal delays. Repair `clone` rows and
+`--hover` per kind of control. Hovers run after the last offset, so a header that hides on scroll needs its own run without offsets. `--moving` catches wrong reveal delays. Repair `clone` rows and
 rows whose pixels still differ; rerun only those.
 When QA cannot find a target or canvas on the clone, add the reference class it names
 to the element you rebuilt for it, then rerun QA. The class identifies; it proves nothing.

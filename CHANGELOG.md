@@ -79,6 +79,14 @@
 - Do not count a clock with a blinking colon, or the random letters of a
   scramble effect that both pages show, as other text in `qa`.
 
+- Read the Lenis options of a minified call such as `new x.default({...})`.
+
+- Label a prerendered build `components` in `qa` when authored JSX accounts for
+  its words. It was `unknown` before.
+
+- Set the engine root from the loaded skill first, so that a session cannot pick
+  another copy on the same computer.
+
 - Say `identical` in `held` when no pixel differs, and list its exit codes in
   `--help`.
 

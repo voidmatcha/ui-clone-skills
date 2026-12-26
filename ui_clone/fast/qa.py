@@ -45,6 +45,7 @@ import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
+from html import unescape
 from pathlib import Path
 from typing import Any, TypeVar
 from uuid import uuid4
@@ -4243,6 +4244,31 @@ def _substantial_html_body(path: Path) -> bool:
     return bool(body and len(_HTML_TAG_RE.findall(body.group(1))) >= 20)
 
 
+def _prerendered_from_source(src: Path, page: Path) -> bool:
+    """True when authored JSX accounts for the prerendered page.
+
+    Nine of ten words of the built page stand in the source, the source has JSX of
+    its own, and no other source file stores markup that a parser could render.
+    """
+    html = re.sub(r"<!--.*?-->|<(script|style|svg)\b[^>]*>.*?</\1\s*>", " ",
+                  page.read_text(encoding="utf-8", errors="replace"), flags=re.IGNORECASE | re.DOTALL)
+    body = html[html.lower().find("<body"):]
+    words = set(re.findall(r"[^\W\d_]{4,}", unescape(re.sub(r"<[^>]*>", " ", body))))
+    source: set[str] = set()
+    jsx = 0
+    for path in src.rglob("*"):
+        if path.suffix not in (*_SOURCE_SUFFIXES, ".json", ".html") or "node_modules" in path.parts or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        tags = len(_HTML_TAG_RE.findall(text))
+        if path.suffix in (".tsx", ".jsx"):
+            jsx += tags
+        elif tags >= 20:
+            return False
+        source.update(re.findall(r"[^\W\d_]{4,}", unescape(text)))
+    return jsx >= 20 and len(words) >= 20 and len(words & source) >= 0.9 * len(words)
+
+
 _DECLARED_CAPTURE = re.compile(r"\s*(?://|/\*+)\s*captured markup\b", re.IGNORECASE)
 
 
@@ -4285,8 +4311,11 @@ def detect_dom_strategy(impl_root: Path | None) -> dict[str, Any]:
         return found
     if not injectors and not root_markup:
         # A bundler can prerender components or attach behavior to a capture.
-        # The output alone cannot distinguish those cases.
-        if _substantial_html_body(impl_root / "dist" / "index.html"):
+        # The output alone cannot distinguish those cases, so its words must stand in the source.
+        built = impl_root / "dist" / "index.html"
+        if _substantial_html_body(built):
+            if _prerendered_from_source(src, built):
+                return {"strategy": "components", "prerendered": ["dist/index.html"]}
             return {"strategy": "unknown", "builtMarkup": ["dist/index.html"]}
         return {"strategy": "components"}
     large_html = [

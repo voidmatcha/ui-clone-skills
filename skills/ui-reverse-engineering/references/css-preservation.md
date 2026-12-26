@@ -188,7 +188,8 @@ user wants a maintainable rebuild or a specific stack.
    emits one TSX file per measured section. Capturing CSS first lets the
    transpiler release responsive and stateful properties back to the original
    cascade instead of baking the 1440px computed value inline. Treat the output
-   as generated source: preserve its text and structure while wiring state and
+   as generated source: many computed values and 1440px sizes can remain inline, so
+   on a page with few sections, writing the components by hand is often quicker. Preserve its text and structure while wiring state and
    motion in authored code. Compare section order, tops and document height with
    recon: preserve scroller ancestors and pinned containers. Reset proven
    animation-owned transforms/opacity through rebuilt state, including labels;

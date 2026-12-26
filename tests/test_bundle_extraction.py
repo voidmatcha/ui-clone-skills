@@ -578,6 +578,19 @@ def test_parse_bundles_integration(fixture_ref_dir: Path) -> None:
     assert plan["unresolved"] == []
 
 
+@pytest.mark.parametrize(("call", "found"), [
+    ("new x.default({easing:a=>Math.min(1,1-Math.pow(2,-10*a)),autoRaf:!0,duration:1.2,smoothWheel:!0,touchMultiplier:2})", True),
+    ("new Foo({duration:1.2,easing:b})", False),
+    ("new Foo({duration:1.2,smoothWheel:!0})", False),
+])
+def test_a_renamed_lenis_class_is_known_by_its_options(tmp_path: Path, call: str, found: bool) -> None:
+    mod = _load_module()
+    (tmp_path / "bundles").mkdir()
+    (tmp_path / "bundles" / "app.js").write_text(f"let a={call};")
+    sites = mod.parse_bundles(tmp_path)["extractions"].get("lenis", [])
+    assert [(row["options"]["duration"], row["options"]["touchMultiplier"]) for row in sites] == ([("1.2", "2")] if found else [])
+
+
 def test_webflow_config_with_minified_values_is_linked(tmp_path: Path) -> None:
     mod = _load_module()
     bundles = tmp_path / "bundles"
