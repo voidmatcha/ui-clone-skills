@@ -158,6 +158,8 @@ def _hover_prepare_js(
         if(!landing.slice(-4).every(y=>y===scrollY))
           return {status:'unmeasurable',reason:'scroll still moving before target selection',landing};
       }
+      if(reference?._diagnosticNoScroll && (reference.centered || reference.ownerCentered || Math.abs(scrollY-reference.scrollY)>1))
+        return {status:'unmeasurable',reason:'diagnostic replay would require scrolling'};
       const marker = 'data-ui-clone-hover-probe';
       const inputMarker = 'data-ui-clone-hover-input';
       for (const attr of [marker,inputMarker]) document.querySelectorAll('['+attr+']').forEach(el => el.removeAttribute(attr));
@@ -215,11 +217,14 @@ def _hover_prepare_js(
       // can persist at window.scrollY=0 and corrupt later hero screenshots.
       // Preserve each clipped axis while allowing real scroll panels to move.
       const restoredOverflow=[];
+      const changedScroll=new Set();
       const centerForHover = async node => {
         const clips=[];
+        const before=[];
         for(let p=node.parentElement;p && p!==document.scrollingElement;p=p.parentElement){
+          before.push({p,left:p.scrollLeft ?? 0,top:p.scrollTop ?? 0});
           const cs=getComputedStyle(p);
-          const x=cs.overflowX==='hidden', y=cs.overflowY==='hidden';
+          const x=['hidden','clip'].includes(cs.overflowX), y=['hidden','clip'].includes(cs.overflowY);
           if(x||y)clips.push({p,x,y,left:p.scrollLeft,top:p.scrollTop});
         }
         node.scrollIntoView({block:'center',behavior:'instant'});
@@ -231,15 +236,70 @@ def _hover_prepare_js(
           if((x && p.scrollLeft!==left)||(y && p.scrollTop!==top))
             throw Error('clipped ancestor moved during hover preparation');
         }
+        // Retain only offsets changed synchronously by this preparation.
+        // Other matching targets may live inside independently moving rails.
+        for(const {p,left,top} of before)
+          if((p.scrollLeft ?? 0)!==left || (p.scrollTop ?? 0)!==top)changedScroll.add(p);
         await settle();
       };
       const align = async top => {
+        if(reference?._diagnosticNoScroll)return Math.abs(scrollY-top)<=1;
         for(let attempt=0;attempt<3;attempt++){
           scrollTo({top,behavior:'instant'});await settle();
           if(Math.abs(scrollY-top)<=1) return true;
         }
         return false;
       };
+      const scrollSnapshot = () => {
+        const elements=new Set();
+        for(const node of nodes)for(let p=node.parentElement;p;p=p.parentElement)elements.add(p);
+        if(document.scrollingElement)elements.add(document.scrollingElement);
+        return {x:globalThis.scrollX ?? 0,y:scrollY,overflowCount:restoredOverflow.length,
+          elements:Array.from(elements,p=>({p,left:p.scrollLeft ?? 0,top:p.scrollTop ?? 0}))};
+      };
+      const restoreScroll = async state => {
+        const affected=state.elements.filter(({p})=>changedScroll.has(p));
+        const unchanged=()=>(globalThis.scrollX ?? 0)===state.x && scrollY===state.y &&
+          affected.every(({p,left,top})=>(p.scrollLeft ?? 0)===left && (p.scrollTop ?? 0)===top);
+        if(unchanged()){restoredOverflow.length=state.overflowCount;changedScroll.clear();return true;}
+        for(const {p,left,top} of affected){
+          if((p.scrollLeft ?? 0)===left && (p.scrollTop ?? 0)===top)continue;
+          if(typeof p.scrollTo==='function')p.scrollTo({left,top,behavior:'instant'});
+          else {p.scrollLeft=left;p.scrollTop=top;}
+        }
+        if((globalThis.scrollX ?? 0)!==state.x || scrollY!==state.y)
+          scrollTo({left:state.x,top:state.y,behavior:'instant'});
+        await settle();
+        restoredOverflow.length=state.overflowCount;
+        const restored=unchanged();
+        if(restored)changedScroll.clear();
+        return restored;
+      };
+      const ownerScroll = input => {
+        const nested=[];
+        for(let p=input.parentElement;p && p!==document.scrollingElement;p=p.parentElement){
+          const cs=getComputedStyle(p);
+          if(!['auto','scroll','hidden','clip'].includes(cs.overflowX) &&
+             !['auto','scroll','hidden','clip'].includes(cs.overflowY) &&
+             !(p.scrollLeft || p.scrollTop))continue;
+          nested.push({tag:p.tagName ?? '',id:p.id ?? '',left:p.scrollLeft ?? 0,top:p.scrollTop ?? 0});
+        }
+        return {x:globalThis.scrollX ?? 0,y:scrollY,nested};
+      };
+      const sameScroll = (actual,expected) => {
+        const moved=state=>state.nested.filter(p=>p.left!==0 || p.top!==0);
+        const a=moved(actual),b=moved(expected);
+        // Window alignment already permits one pixel. Nested movement keeps
+        // its exact offset requirement while ignoring zero-offset wrappers.
+        return actual.x===expected.x && Math.abs(actual.y-expected.y)<=1 && a.length===b.length &&
+          a.every((p,i)=>p.left===b[i].left && p.top===b[i].top);
+      };
+      const hasBox = node => {
+        if(!node || displayHidden(node))return false;
+        const r=node.getBoundingClientRect();return r.width>=2 && r.height>=2;
+      };
+      const ownerFor = node => node.closest('a[href],button,[role="button"]');
+      const sameIdentity = (a,b) => ['tag','owner','name'].every(k=>a?.[k]===b?.[k]);
       if(route?.foreground){
         const el=nodes[reference?.index ?? 0];
         if(el && !displayHidden(el)){
@@ -278,21 +338,48 @@ def _hover_prepare_js(
         }
         return {status:'unmeasurable',reason:'no matching visible hover trigger for subject'};
       }
-      const prepareOwner = subject => {
-        if(route || !subject || nodes.length!==1 || displayHidden(subject))return null;
+      const prepareOwner = async subject => {
+        if(route || !subject || displayHidden(subject))return null;
         const input=subject.closest('a[href],button,[role="button"]');
-        if(!input || input===subject || !visible(input))return null;
-        const identity=semantic(subject),inputIdentity=semantic(input),point=anchor(input);
+        if(!input || input===subject)return null;
+        const identity=semantic(subject),inputIdentity=semantic(input);
+        // Repeated selectors may name distinct cards. Require a unique semantic
+        // owner on each page before sending native input to one of them.
+        const sameOwner=nodes.filter(node=>{
+          const owner=node.closest('a[href],button,[role="button"]');
+          return !displayHidden(node) && owner && ['tag','owner','name'].every(k=>semantic(node)[k]===identity[k] &&
+            semantic(owner)[k]===inputIdentity[k]);
+        });
+        if(sameOwner.length!==1)return null;
         if(reference && (!reference.automaticOwner || ['tag','owner','name'].some(k=>
             identity[k]!==reference.identity?.[k] || inputIdentity[k]!==reference.inputIdentity?.[k])))return null;
+        if(reference && !reference.ownerCentered && !visible(input))return null;
+        let ownerCentered=null;
+        if(reference?.ownerCentered || !visible(input)){
+          await centerForHover(input);
+          const r=input.getBoundingClientRect();ownerCentered=[r.x,r.y];
+        }
+        const point=anchor(input);
+        if(!point)return null;
+        if(reference?.ownerCentered && reference.ownerCentered.some((v,i)=>Math.abs(v-ownerCentered[i])>2))return null;
+        const scrollState=ownerScroll(input);
+        if(reference?.ownerScroll && !sameScroll(scrollState,reference.ownerScroll))return null;
         subject.setAttribute(marker,'1');input.setAttribute(inputMarker,'1');
         return {status:'ready',automaticOwner:true,index:nodes.indexOf(subject),identity,inputIdentity,
-          anchor:point,scrollY,selector:'['+marker+'="1"]',inputSelector:'['+inputMarker+'="1"]'};
+          anchor:point,scrollY,ownerCentered,ownerScroll:scrollState,restoredOverflow:[...restoredOverflow],selector:'['+marker+'="1"]',inputSelector:'['+inputMarker+'="1"]'};
       };
       if(reference?.automaticOwner){
-        await align(reference.scrollY);
-        return prepareOwner(nodes[reference.index]) || {status:'unmeasurable',reason:'enclosing hover owner does not match reference'};
+        if(!await align(reference.scrollY))return {status:'unmeasurable',reason:'enclosing hover owner scroll does not match reference'};
+        const state=scrollSnapshot();
+        const matches=nodes.filter(node=>!displayHidden(node) && ownerFor(node) &&
+          sameIdentity(semantic(node),reference.identity) &&
+          sameIdentity(semantic(ownerFor(node)),reference.inputIdentity));
+        const prepared=matches.length===1 ? await prepareOwner(matches[0]) : null;
+        if(prepared)return prepared;
+        if(!await restoreScroll(state))return {status:'unmeasurable',reason:'hover candidate scroll restoration failed'};
+        return {status:'unmeasurable',reason:'enclosing hover owner does not match reference'};
       }
+      const searchState=scrollSnapshot();
       let el, centered=null;
       if(reference){
         el=nodes[reference.index];
@@ -310,11 +397,31 @@ def _hover_prepare_js(
       } else {
         el=nodes.find(visible);
         if(!el){
-          const candidate=nodes.find(n=>{const r=n.getBoundingClientRect();return r.width>=2&&r.height>=2;});
-          if(candidate){
-            await centerForHover(candidate);el=nodes.find(visible);
-            if(el===candidate)centered=candidate;
-            if(!el){for(const node of nodes){const prepared=passive(node);if(prepared)return prepared;}}}
+          // The window sweep below already checks every matching document target.
+          // Repeated document jumps can advance visible-only autoplay before QA
+          // captures its slices. Reserve extra attempts for nested scroll panels.
+          const needsPanel = node => {
+            for(let p=node.parentElement;p && p!==document.scrollingElement;p=p.parentElement){
+              const cs=getComputedStyle(p);
+              if((['scroll','auto','overlay'].includes(cs.overflowY) && p.scrollHeight>p.clientHeight) ||
+                 (['scroll','auto','overlay'].includes(cs.overflowX) && p.scrollWidth>p.clientWidth))return true;
+            }
+            return false;
+          };
+          const candidates=nodes.filter(hasBox).filter((node,i)=>i===0 || needsPanel(node)).slice(0,4);
+          for(const candidate of candidates){
+            if(!await restoreScroll(searchState))return {status:'unmeasurable',reason:'hover candidate scroll restoration failed'};
+            const r=candidate.getBoundingClientRect();
+            if(r.width<2||r.height<2)continue;
+            await centerForHover(candidate);
+            if(visible(candidate)){el=candidate;centered=candidate;break;}
+            if(!needsPanel(candidate)){
+              el=nodes.find(visible);
+              if(el)break;
+            }
+            const prepared=passive(candidate);if(prepared)return prepared;
+          }
+          if(!el && !await restoreScroll(searchState))return {status:'unmeasurable',reason:'hover candidate scroll restoration failed'};
         }
         if(!el){
           const end=Math.max(0,document.documentElement.scrollHeight-innerHeight);
@@ -323,7 +430,14 @@ def _hover_prepare_js(
           }
         }
       }
-      if(!el || !visible(el)){const prepared=prepareOwner(nodes[0]);if(prepared)return prepared;}
+      if(!reference && (!el || !visible(el))){
+        // Bound layout work even on repeated selectors with hundreds of hidden children.
+        for(const node of nodes.filter(n=>!displayHidden(n) && hasBox(ownerFor(n))).slice(0,4)){
+          if(!await restoreScroll(searchState))return {status:'unmeasurable',reason:'hover candidate scroll restoration failed'};
+          const prepared=await prepareOwner(node);if(prepared)return prepared;
+        }
+        if(!await restoreScroll(searchState))return {status:'unmeasurable',reason:'hover candidate scroll restoration failed'};
+      }
       if(!el || !visible(el)) return {status:'unmeasurable',reason:'no visible hittable hover target',
         candidates:nodes.slice(0,12).map(node=>{
           const r=node.getBoundingClientRect(),s=getComputedStyle(node);
@@ -345,6 +459,45 @@ def _hover_prepare_js(
         centered:locationAfterCentering,restoredOverflow,
         selector:'['+marker+'="1"]'};
     })()""".replace("ARGS", json.dumps([selector, reference, route]), 1)
+
+
+def _hover_response_scope_js() -> str:
+    """Read a bounded local neighborhood; these observations never grade fidelity."""
+    return r"""
+      const responseScope=()=>{
+        const responseNodes=[],responseSeen=new Set();let responseTruncated=false;
+        const responseAdd=(node,key)=>{
+          if(!node||responseSeen.has(node))return;
+          if(responseNodes.length>=16){responseTruncated=true;return;}
+          responseSeen.add(node);responseNodes.push({node,key});
+        };
+        responseAdd(el,'subject');responseAdd(input,'input');
+        responseAdd(input.parentElement,'input-parent');
+        for(const [node,key] of [[el,'subject'],[input,'input']]){
+          responseAdd(node.previousElementSibling,key+'-previous');
+          responseAdd(node.nextElementSibling,key+'-next');
+        }
+        const responseQueue=[el];
+        for(let i=0;i<responseQueue.length&&i<16;i++){
+          const node=responseQueue[i];
+          for(let j=0;j<(node.children||[]).length;j++){
+            if(responseNodes.length>=16){responseTruncated=true;break;}
+            const child=node.children[j];responseAdd(child,'descendant-'+i+'-'+j);responseQueue.push(child);
+          }
+        }
+        return {responseNodes,responseTruncated};
+      };
+      const {responseNodes,responseTruncated}=responseScope();
+      const responseSamples=[];
+      for(const {node,key} of responseNodes)for(const pseudo of ['', '::before','::after']){
+        const style=getComputedStyle(node,pseudo||null);
+        if(pseudo&&(!style.content||['none','normal'].includes(style.content)))continue;
+        const values={};
+        for(const field of RESPONSE_FIELDS)values[field]=style[field];
+        responseSamples.push({key:key+pseudo,values});
+      }
+    """.replace("RESPONSE_FIELDS", json.dumps([*HOVER_STYLE_FIELDS, "width", "height", "display", "visibility",
+                                                "clipPath", "translate", "scale", "rotate", "fill", "stroke", "content"]))
 
 
 def _hover_style_js(
@@ -370,17 +523,29 @@ def _hover_style_js(
         " const x=Math.floor(r.x+r.width*u),y=Math.floor(r.y+r.height*v),hit=document.elementFromPoint(x,y);"
         " const transitioning=!framed || [el,input].some(node=>node.getAnimations().some(a=>"
         " a instanceof CSSTransition && (a.pending || a.playState==='running')));"
-        " let observer=window.__uiCloneHoverTiming;"
+        + _hover_response_scope_js()
+        + " let observer=window.__uiCloneHoverTiming;"
         " if(!observer || observer.el!==el){"
         "  if(observer)document.removeEventListener('transitionrun',observer.handler,true);"
-        "  observer={el,stage:'baseline',enter:[],exit:[]};"
-        "  observer.handler=e=>{if(e.target!==el || e.pseudoElement || !['enter','exit'].includes(observer.stage))return;"
+        "  observer={el,stage:'baseline',enter:[],exit:[],responseEvents:[],responseEventsTruncated:false};"
+        "  observer.handler=e=>{"
+        "   if(!['baseline','enter','exit'].includes(observer.stage))return;"
+        "   const scope=observer.responseScope();"
+        "   if(scope.responseTruncated)observer.responseEventsTruncated=true;"
+        "   const local=scope.responseNodes.find(item=>item.node===e.target);"
+        "   if(local){"
+        "    if(observer.responseEvents.length<32)observer.responseEvents.push({stage:observer.stage,key:local.key,"
+        "     pseudo:e.pseudoElement||'',property:e.propertyName});else observer.responseEventsTruncated=true;}"
+        "   if(e.target!==el || e.pseudoElement || !['enter','exit'].includes(observer.stage))return;"
         "   for(const a of e.animation?[e.animation]:el.getAnimations())if(a instanceof CSSTransition && a.transitionProperty===e.propertyName){"
         "    const t=a.effect.getTiming();observer[observer.stage].push({property:a.transitionProperty,"
         "     duration:t.duration,delay:t.delay,easing:t.easing,keyframeEasing:a.effect.getKeyframes().map(k=>k.easing)});"
         "   }};window.__uiCloneHoverTiming=observer;document.addEventListener('transitionrun',observer.handler,true);"
         " }"
-        f" if(!transitioning)observer.stage={json.dumps(timing_phase)};"
+        " observer.responseScope=responseScope;"
+        f" const nextPhase={json.dumps(timing_phase)};"
+        " if(nextPhase==='baseline'){observer.responseEvents=[];observer.responseEventsTruncated=false;}"
+        " if(!transitioning)observer.stage=nextPhase;"
         " const declared=typeof cs.transitionProperty==='string'?cs.transitionProperty.split(',').map(p=>p.trim()):[];"
         # Bound the extra reads for transition:all. The initial CSS duration is zero.
         " if(declared.includes('all') && cs.transitionDuration.split(',').some(d=>parseFloat(d)>0))"
@@ -388,10 +553,62 @@ def _hover_style_js(
         "   'fill','stroke','stroke-width','border-radius','clip-path','translate','scale','rotate');"
         " const transitionValues=Object.fromEntries(declared.filter(p=>p && p!=='all' && p!=='none')"
         "  .map(p=>[p,cs.getPropertyValue(p)]));"
-        f" return JSON.stringify({{ {fields}, _transitionValues:transitionValues, _timing:{{enter:observer.enter,exit:observer.exit}}, _subject:{{pointerEvents:cs.pointerEvents,hover:el.matches(':hover'),"
+        f" return JSON.stringify({{ {fields}, _response:{{samples:responseSamples,truncated:responseTruncated,events:observer.responseEvents,eventsTruncated:observer.responseEventsTruncated}}, _transitionValues:transitionValues, _timing:{{enter:observer.enter,exit:observer.exit}}, _subject:{{pointerEvents:cs.pointerEvents,hover:el.matches(':hover'),"
         "sampleCount:valid.length,hitCount:hits.length}, _probe:{scrollY,hover:input.matches(':hover'),"
         "hit:input===hit||input.contains(hit),point:[x,y],transitioning,rect:[r.x,r.y,r.width,r.height]}}); })()"
     )
+
+
+def _hover_response_diagnostic(receipt: dict[str, Any]) -> dict[str, Any]:
+    """Separate bounded response evidence from the official subject endpoint gate."""
+    raw_states = [receipt.get(name) for name in ("initial", "before", "after", "reset")]
+    if any(not isinstance(state, dict) or not isinstance(state.get("_response"), dict) for state in raw_states):
+        return {"status": "not-measured", "scope": "bounded local styles and CSS transition events"}
+
+    states = [state for state in raw_states if isinstance(state, dict)]
+
+    def samples(state: Any) -> dict[str, Any]:
+        return {sample["key"]: sample["values"] for sample in state["_response"].get("samples", [])
+                if isinstance(sample, dict) and isinstance(sample.get("key"), str)
+                and isinstance(sample.get("values"), dict)}
+
+    initial, before, after, reset = (samples(state) for state in states)
+
+    def changed(first: dict[str, Any], last: dict[str, Any]) -> list[str]:
+        return sorted(key for key in first.keys() | last.keys()
+                      if key not in first or key not in last
+                      or hover_style_changed(first[key], last[key], tuple(first[key].keys() | last[key].keys())))
+
+    baseline_drift, return_drift = changed(initial, before), changed(before, reset)
+    endpoint = changed(before, after)
+    intermediate: set[str] = set()
+    for state in receipt.get("inFlight", []):
+        if isinstance(state, dict) and state.get("_probe", {}).get("hover") and isinstance(state.get("_response"), dict):
+            intermediate.update(changed(before, samples(state)))
+    recorded_events = states[-1]["_response"].get("events", [])
+    events = [event for event in recorded_events if event.get("stage") in ("enter", "exit")]
+    no_input_events = [event for event in recorded_events if event.get("stage") == "baseline"]
+    stable = not baseline_drift and not return_drift and not no_input_events
+    return {"status": "observed-response" if stable and (endpoint or intermediate or events)
+            else "unstable-neighborhood" if not stable else "no-observed-response",
+            "endpointChanges": endpoint, "intermediateChanges": sorted(intermediate), "transitionEvents": events,
+            "baselineDrift": baseline_drift, "returnDrift": return_drift, "noInputTransitionEvents": no_input_events,
+            "truncated": any(state["_response"].get("truncated", False) or state["_response"].get("eventsTruncated", False)
+                             for state in states),
+            "scope": "bounded local styles and CSS transition events; diagnostic only"}
+
+
+def _response_classification(ref: dict[str, Any], impl: dict[str, Any]) -> str:
+    if ref.get("status") == "observed-response":
+        return "reference-response-outside-subject-endpoints"
+    if (ref.get("status") != "no-observed-response" or ref.get("truncated")
+            or impl.get("measurementStatus") != "measured" or impl.get("truncated")):
+        return "inconclusive"
+    if impl.get("status") == "observed-response":
+        return "clone-only-observed-response"
+    if impl.get("status") == "no-observed-response" and not impl.get("subjectEndpointChanged"):
+        return "paired-no-observed-response"
+    return "inconclusive"
 
 
 def _hover_unmeasurable(reason: str, receipts: dict[str, Any]) -> tuple[bool, dict[str, Any], dict[str, Any]]:
@@ -505,6 +722,7 @@ def _measure_hover_delta(
                 if subject != {"pointerEvents": "none", "hover": False, "sampleCount": 9, "hitCount": 0}:
                     return _hover_unmeasurable("passive media hit-test evidence is incomplete", receipts)
         receipts["timing"] = reset.get("_timing", {"enter": [], "exit": []})
+        receipts["response"] = _hover_response_diagnostic(receipts)
         before = dict(before)
         before["_hover"] = {**target, **receipts, "status": "measured"}
         return hover_style_changed(before, after), before, after
@@ -716,6 +934,33 @@ def _observe_transition(entry: dict[str, Any], ref_session: str, impl_session: s
         return
     if not ref_fired and not ref_options and not (isinstance(ref_receipt, dict) and ref_receipt.get("passive")):
         entry.update(outcome="skip", reason="no measurable ref-side hover delta")
+        # Paired diagnostic replay exposes clone-only/local responses without
+        # converting absence of a reference subject delta into a pass or fail.
+        response = {"reference": ref_receipt.get("response", {"status": "not-measured"})
+                    if isinstance(ref_receipt, dict) else {"status": "not-measured"}}
+        # Extra input can start autoplay or leave JS state behind. Keep it out
+        # of the default run, including when the pointer can move without scroll.
+        if (os.environ.get("UI_CLONE_HOVER_REPLAY") == "1"
+                and isinstance(ref_receipt, dict) and ref_receipt.get("status") == "measured"):
+            try:
+                paired = _measure_hover_delta(impl_session, selector, qa,
+                                              reference={**ref_receipt, "_diagnosticNoScroll": True})
+                if paired is None:
+                    response["implementation"] = {"status": "not-measured", "reason": "selector not found"}
+                else:
+                    impl_fired, impl_before, impl_after = paired
+                    impl_receipt = impl_before.get("_hover", {})
+                    response["implementation"] = {
+                        **impl_receipt.get("response", {"status": "not-measured"}),
+                        "subjectEndpointChanged": bool(impl_fired),
+                        "measurementStatus": impl_receipt.get("status", "unknown"),
+                        "reason": impl_receipt.get("reason"),
+                    }
+                    response["implementation"]["receipts"] = {"before": impl_before, "after": impl_after}
+            except Exception as exc:  # Preserve the original skip on diagnostic failure.
+                response["implementation"] = {"status": "not-measured", "reason": type(exc).__name__}
+        response["classification"] = _response_classification(response["reference"], response.get("implementation", {}))
+        entry["responseDiagnostic"] = response
         return
     if not phased:
         impl_measurement = (_measure_hover_delta(impl_session, selector, qa, reference=ref_receipt, **impl_options)
@@ -726,6 +971,9 @@ def _observe_transition(entry: dict[str, Any], ref_session: str, impl_session: s
     impl_fired, impl_before, impl_after = impl_measurement
     entry["implementation"] = {"before": impl_before, "after": impl_after}
     impl_receipt = impl_before.get("_hover", {})
+    entry["responseDiagnostic"] = {"reference": ref_receipt.get("response", {"status": "not-measured"})
+                                   if isinstance(ref_receipt, dict) else {"status": "not-measured"},
+                                   "implementation": impl_receipt.get("response", {"status": "not-measured"})}
     if impl_receipt.get("status") == "unmeasurable":
         entry.update(outcome="unmeasurable", reason=impl_receipt["reason"])
         return

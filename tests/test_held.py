@@ -310,3 +310,51 @@ let x=0,seen=false;new IntersectionObserver(e=>{{seen=e.at(-1).isIntersecting}})
 def test_a_late_image_is_named(tmp_path: Path) -> None:
     row = held.explain(shots(tmp_path, SAME, imagesReady=False, imagesPending=["/icons/arrow.svg"]))
     assert row["cause"] == "not-held" and any("(/icons/arrow.svg)" in problem for problem in row["problems"])
+
+
+@pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_custom_intermediate_times_and_covered_hover(tmp_path: Path) -> None:
+    page = tmp_path / "page.html"
+    page.write_text("""<body style="margin:0;height:3000px"><button style="margin-top:1200px">Go</button>
+<div style="position:fixed;inset:0;background:teal"></div>""")
+    out = tmp_path / "new"
+    result = held.main([page.as_uri(), page.as_uri(), "--offsets", "900", "--intro-ms", "100",
+                        "--moving-at", "320,80,160,80", "--hover", "button", "--out", str(out)])
+    assert result == 2
+    report = json.loads((out / "held.json").read_text())
+    assert report["movingMs"] == [80, 160, 320]
+    assert [r["moment"] for r in report["slices"][:4]] == [
+        "80 ms after scroll 1", "160 ms after scroll 1", "320 ms after scroll 1", "900"]
+    assert [r["cause"] for r in report["slices"]] == ["conditions"] * 4 + ["not-held"] * 3
+
+
+@pytest.mark.parametrize("times", ["0", "321", "15", "20,30,40,50,60,70,80,90,100"])
+def test_reject_invalid_scroll_schedule(tmp_path: Path, times: str) -> None:
+    with pytest.raises(SystemExit):
+        held.main(["a", "b", "--moving-at", times, "--offsets", "900", "--out", str(tmp_path / "new")])
+
+
+def test_presented_video_time_is_independent_of_seek(tmp_path: Path) -> None:
+    visits = shots(tmp_path, SAME)
+    assert held.explain(visits)["videoPresentation"] == "unknown"
+    for visit in visits.values():
+        visit["films"][0]["presented"] = {"mediaTime": 2.0}
+    assert held.explain(visits)["videoPresentation"] == "same-media-times"
+    visits["impl-1"]["films"][0]["presented"]["mediaTime"] = 1.8
+    assert held.explain(visits)["cause"] == "not-held"
+
+
+@pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_horizontal_snap_records_reached_positions_and_rejects_wrong_offset(tmp_path: Path) -> None:
+    page = tmp_path / "page.html"
+    page.write_text("""<style>main{display:flex;overflow:auto;width:300px;scroll-snap-type:x mandatory}
+section{flex:0 0 300px;scroll-snap-align:start;height:100px;background:teal}</style>
+<main><section></section><section></section><section></section></main>""")
+    out = tmp_path / "new"
+    assert held.main([page.as_uri(), page.as_uri(), "--offsets", "250,600", "--intro-ms", "100",
+                      "--width", "500", "--height", "300", "--axis", "x", "--scroll-container", "main",
+                      "--out", str(out)]) == 2
+    first, second = json.loads((out / "held.json").read_text())["slices"]
+    assert first["cause"] == "not-held" and second["cause"] == "conditions"
+    assert {v["reached"] for v in first["visits"].values()} == {300}
+    assert {v["reached"] for v in second["visits"].values()} == {600}

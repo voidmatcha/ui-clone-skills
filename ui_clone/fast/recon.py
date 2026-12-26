@@ -33,6 +33,7 @@ from ui_clone import build_stamp
 from ui_clone.fast import (
     capture_block,
     entry_survey,
+    motion_draft,
     motion_inventory,
     navigation_recovery,
     scroll_driver,
@@ -1173,6 +1174,15 @@ def _run_recon_with_browser(
     inventory_path = out_dir / "motion-inventory.json"
     inventory_path.write_text(json.dumps(inventory, indent=2), encoding="utf-8")
     manifest["artifacts"]["motionInventory"] = str(inventory_path)
+    draft_path = out_dir / "motion-targets.draft.json"
+    proposal = motion_draft.draft(inventory, motion, manifest.get("gpuSurfaces"), limit=motion_inventory.MAX_TARGETS)
+    if not draft_path.is_symlink():
+        draft_path.write_text(json.dumps(proposal, indent=2), encoding="utf-8")
+        manifest["artifacts"]["motionTargetDraft"] = str(draft_path)
+        manifest["motionTargetReview"] = {
+            "candidates": len(proposal["candidates"]), "omittedGroups": proposal["omittedGroups"],
+            "missingOrLongSelectors": proposal["missingOrLongSelectors"],
+        }
     skipped_growth = sum(b.skipped for b in dynamic_budgets.values())
     manifest["dynamicSectionStates"] = {
         "status": "incomplete" if dynamic_errors or skipped_growth

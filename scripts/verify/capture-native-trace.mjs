@@ -1,0 +1,171 @@
+/** Native, unmasked screen samples and element geometry on the input clock.
+ * This recorder never determines QA acceptance. Its only inputs are mouse moves and wheels.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { loadMotionRuntime } from '../extract/motion-runtime.mjs';
+
+const plan = JSON.parse(fs.readFileSync(0, 'utf8'));
+const { chromium, playwrightVersion } = loadMotionRuntime();
+const browser = await chromium.launch({ executablePath: process.env.UI_CLONE_CHROMIUM_PATH ||
+  undefined, ...(process.env.UI_CLONE_CHROMIUM_PATH ? {} : { channel: process.env.UI_CLONE_BROWSER_CHANNEL || 'chrome' }) });
+
+function install({selector, hover, key, pointer}) {
+  const one = css => {
+    const nodes = document.querySelectorAll(css);
+    if (nodes.length !== 1) throw Error('Expected exactly one match for ' + css);
+    return nodes[0];
+  };
+  const watched = one(selector);
+  const subject = hover ? one(hover) : null;
+  // Observe both the sampled box and the actual input owner's composed ancestor chain.
+  // Reading computed state does not replace native wheel delivery or assign scroll offsets.
+  const drivers = [], seen = new Set();
+  let driversTruncated = false;
+  let inputOwner = document.elementFromPoint(...pointer);
+  while (inputOwner?.shadowRoot?.elementFromPoint) {
+    const deeper = inputOwner.shadowRoot.elementFromPoint(...pointer);
+    if (!deeper || deeper === inputOwner) break;
+    inputOwner = deeper;
+  }
+  for (const start of [watched, inputOwner]) {
+    for (let el = start; el; el = el.parentElement || el.getRootNode?.().host) {
+      if (seen.has(el)) break;
+      seen.add(el);
+      if (drivers.length >= 32) { driversTruncated = true; break; }
+      drivers.push(el);
+    }
+  }
+  const driverRead = (el, index) => {
+    const css = getComputedStyle(el);
+    let translateX = null, translateY = null;
+    try { const matrix = new DOMMatrixReadOnly(css.transform); translateX = matrix.m41; translateY = matrix.m42; } catch { /* Retain raw transform when decomposing is unavailable. */ }
+    return { key: index + ':' + el.tagName + (el.id ? '#' + el.id : ''), connected: el.isConnected,
+      isDocument: el === document.scrollingElement,
+      scrollTop: el.scrollTop, scrollLeft: el.scrollLeft, translateX, translateY, transform: css.transform,
+      scrollMaximumX: Math.max(0, el.scrollWidth-el.clientWidth), scrollMaximumY: Math.max(0, el.scrollHeight-el.clientHeight),
+      overflowX: css.overflowX, overflowY: css.overflowY, scrollSnapType: css.scrollSnapType,
+      cssTiming: {transitionDuration:css.transitionDuration, transitionTimingFunction:css.transitionTimingFunction,
+        animationDuration:css.animationDuration, animationTimingFunction:css.animationTimingFunction} };
+  };
+  const state = { frames: [], events: [], problems: [], active: false };
+  window[key] = state;
+  const read = () => {
+    const r = watched.getBoundingClientRect();
+    const css = getComputedStyle(watched);
+    return { t: performance.now(), top: r.top, left: r.left, width: r.width, height: r.height,
+      scroll: scrollY, opacity: Number(css.opacity), transform: css.transform, color: css.color,
+      drivers: drivers.map(driverRead), driversTruncated,
+      visibleBox: watched.isConnected && r.width > 0 && r.height > 0 &&
+        r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth };
+  };
+  const issue = message => { if (!state.problems.includes(message)) state.problems.push(message); };
+  const tick = () => {
+    if (!state.active) return;
+    if (!watched.isConnected || (subject && !subject.isConnected)) issue('target disconnected');
+    if (drivers.some(el => !el.isConnected)) issue('observed scroll driver disconnected');
+    if (driversTruncated) issue('scroll driver chain limit');
+    if (document.hidden) issue('hidden document');
+    if (state.frames.length >= 4096) {issue('frame limit'); return;}
+    state.frames.push(read());
+    state.raf = requestAnimationFrame(tick);
+  };
+  addEventListener('visibilitychange', () => { if (document.hidden) issue('hidden document'); });
+  addEventListener(hover ? 'pointermove' : 'wheel', event => {
+    if (!state.active) return;
+    if (state.events.length >= 8) { issue('extra input events'); return; }
+    state.events.push({t: performance.now(), framesBefore: state.frames.length, eventTime: event.timeStamp, trusted: event.isTrusted,
+      type: event.type, x: event.clientX, y: event.clientY,
+      delta: event.deltaY, mode: event.deltaMode, hit: subject ? event.composedPath().includes(subject) : null});
+  }, {capture:true, passive:true});
+  const identity = el => ({tag: el.tagName, id: el.id, role: el.getAttribute('role')});
+  state.start = entering => {
+    if (subject && subject.matches(':hover') === entering) issue('unexpected hover state before input');
+    state.active = true;
+    tick();
+    return state.frames.at(-1);
+  };
+  state.finish = entering => {
+    if (subject && subject.matches(':hover') !== entering) issue('unexpected hover state after input');
+    state.active = false;
+    cancelAnimationFrame(state.raf);
+    if (watched !== one(selector) || (subject && subject !== one(hover))) issue('target changed');
+    if (document.fonts.status !== 'loaded') issue('fonts pending');
+    return { frames: state.frames, events: state.events, problems: state.problems };
+  };
+  state.reset = () => { state.events = []; state.frames = []; state.problems = []; };
+  let point;
+  if (subject) {
+    const r = subject.getBoundingClientRect();
+    const x = Math.floor(r.left + r.width/2), y = Math.floor(r.top + r.height/2);
+    if (r.width < 2 || r.height < 2 || !subject.contains(document.elementFromPoint(x,y)))
+      throw Error('Hover center outside target or covered. Review the actual input owner.');
+    if (subject.matches(':hover')) throw Error('Hover target active before entry');
+    point = [x,y];
+  }
+  const offsets = [[scrollX,scrollY]];
+  for (let parent=subject?.parentElement;parent && parent!==document.scrollingElement;parent=parent.parentElement) {
+    if (parent.scrollLeft || parent.scrollTop) offsets.push([parent.scrollLeft,parent.scrollTop]);
+  }
+  return { point, offsets, identity: identity(watched),
+    hoverIdentity: subject && {...identity(subject), name:(subject.getAttribute('aria-label') ||
+      subject.textContent || '').replace(/\s+/g,' ').trim().slice(0,256), opacity:getComputedStyle(subject).opacity},
+    start:read(), fonts:document.fonts.status, visibility:document.visibilityState };
+}
+
+async function visit(side,url) {
+  const context = await browser.newContext({viewport:{width:plan.width,height:plan.height}, deviceScaleFactor:1});
+  const row = {url, steps:[], problems:[], pageErrors:[]};
+  try {
+    const page = await context.newPage();
+    const key = '__nativeTrace_' + Math.random().toString(36).slice(2);
+    page.on('pageerror', error => {if (row.pageErrors.length < 5) row.pageErrors.push(error.message.slice(0,180));});
+    const response = await page.goto(url,{waitUntil:'domcontentloaded',timeout:45000});
+    if (!response?.ok()) throw Error('Navigation failed');
+    await page.waitForTimeout(plan.readyMs);
+    await page.mouse.move(...plan.pointer);
+    if (plan.alignHover) {
+      await page.evaluate(css=>{
+        const targets = document.querySelectorAll(css);
+        if (targets.length !== 1) throw Error('Expected one hover target for alignment');
+        targets[0].scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+      },plan.hover);
+    }
+    await page.waitForTimeout(300);
+    row.destination = page.url();
+    row.initial = await page.evaluate(install,{selector:plan.selector, hover:plan.hover, key, pointer:plan.pointer});
+    const now = () => page.evaluate(() => performance.now());
+    const picture = async name => {
+      const start = await now();
+      await page.screenshot({path:path.join(plan.out,side+'-'+name+'.png'), timeout:15000});
+      return [start,await now()];
+    };
+    row.idle = await picture('idle');
+    const inputs = plan.hover ? [row.initial.point, plan.pointer] : plan.wheel;
+    for(const [i,input] of inputs.entries()){
+      await page.evaluate(k=>window[k].reset(),key);
+      const before = await page.evaluate(([k,enter])=>window[k].start(enter),[key,i===0]);
+      if (plan.hover) await page.mouse.move(...input);
+      else await page.mouse.wheel(0,input);
+      await page.waitForFunction(k=>window[k].events.length>0,key,{timeout:3000});
+      const onset = await page.evaluate(k=>window[k].events[0].t,key);
+      const shots = {};
+      for (const [label,ms] of [['active',plan.activeMs],['end',plan.durationMs]]) {
+        await page.waitForTimeout(Math.max(0, ms - (await now()-onset)));
+        shots[label] = await picture(i+'-'+label);
+      }
+      const data = await page.evaluate(([k,enter])=>window[k].finish(enter),[key,i===0]);
+      row.steps.push({before,shots,...data});
+    }
+    if (page.url() !== row.destination) row.problems.push('URL changed during input');
+  } catch (error) {
+    row.problems.push(error.message.slice(0,300));
+  } finally {
+    await context.close();
+    fs.writeFileSync(path.join(plan.out,side+'.json'),JSON.stringify(row),{flag:'wx'});
+  }
+}
+try {
+  fs.writeFileSync(path.join(plan.out,'browser.json'),JSON.stringify({version:browser.version(),playwrightVersion}),{flag:'wx'});
+  for(const [side,url] of [['a',plan.reference],['b',plan.reference],['c',plan.candidate]]) await visit(side,url);
+} finally {await browser.close();}

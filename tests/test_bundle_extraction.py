@@ -155,6 +155,33 @@ def test_parse_bundles_gsap_object_scan_respects_string_literals(tmp_path: Path)
     assert gsap[0]["config"][0] == '{ease:"a}b",y:{v:1}}'
 
 
+def test_parse_bundles_reports_page_wide_gsap_defaults(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Tweens without a duration follow `gsap.defaults`, not the library's 0.5 s."""
+    mod = _load_module()
+    (tmp_path / "bundles").mkdir()
+    (tmp_path / "bundles" / "app.js").write_text(
+        "n.registerPlugin(a);n.defaults({duration:.8,ease:`expo.out`});"
+        "t.fromTo(a,{x:9},{x:0,stagger:.1});t.to(b,{x:1,duration:2});"
+    )
+    assert mod.main([str(tmp_path), str(tmp_path / "out.json")]) == 0
+    [row] = json.loads((tmp_path / "out.json").read_text())["extractions"]["gsapDefaults"]
+    assert row["config"] == "{duration:.8,ease:`expo.out`}"
+    assert row["tweensWithoutOwn"] == {"duration": 1, "ease": 2}
+    assert "page-wide GSAP defaults" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("source", [
+    "axios.defaults({baseURL:'/api',timeout:9});gsap.to(a,{x:1});",
+    "gsap.timeline({defaults:{duration:1,ease:'none'}}).to('a',{x:1});",
+    "x.defaults(options);gsap.to(a,{x:1});",
+    "x.defaults({duration:1},extra);gsap.to(a,{x:1});",
+])
+def test_parse_bundles_ignores_other_defaults(tmp_path: Path, source: str) -> None:
+    (tmp_path / "bundles").mkdir()
+    (tmp_path / "bundles" / "app.js").write_text(source)
+    assert "gsapDefaults" not in _load_module().parse_bundles(tmp_path)["extractions"]
+
+
 def test_parse_bundles_gsap_bare_timeline_is_low_confidence(tmp_path: Path) -> None:
     """`gsap.timeline()` with no config carries no parameters, so it must not
     be reported at the same confidence as a site that parsed one."""

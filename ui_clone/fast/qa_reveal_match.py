@@ -318,6 +318,41 @@ def match_split_text_groups(
     return resolved, unresolved
 
 
+def match_split_words(
+    ref_candidates: list[dict[str, Any]], impl_candidates: list[dict[str, Any]], matches: dict[int, int],
+) -> dict[int, int]:
+    """Pair a repeated split word with the same occurrence of it in the clone's identical paragraph.
+
+    The paragraph must match unambiguously and hold the word equally often on both pages. Each word keeps
+    its own reveal verdict. Anything else stays unmatched.
+    """
+    taken = set(matches.values())
+    found: dict[int, int] = {}
+    for ref in ref_candidates:
+        ordinal, count = ref.get("wordOrdinal"), ref.get("wordCount")
+        if int(ref["idx"]) in matches or not ref.get("wordParentText"):
+            continue
+        if type(ordinal) is not int or type(count) is not int or not 0 <= ordinal < count:
+            continue
+        paragraph = {"idx": -1, "text": ref["wordParentText"], "articleHeading": ref.get("articleHeading"),
+                     "sectionKey": ref.get("sectionKey"), "sectionHeading": ref.get("sectionHeading"),
+                     "w": ref.get("wordParentW"), "h": ref.get("wordParentH")}
+        parent_idx = match_reveal_by_text([paragraph], impl_candidates).get(-1)
+        parent = next((c for c in impl_candidates if int(c["idx"]) == parent_idx), None)
+        if parent is None or not parent.get("signature"):
+            continue
+        inside = [c for c in impl_candidates if str(c.get("signature") or "").startswith(f"{parent['signature']}>")]
+        same = [c for c in inside if normalize_text(c.get("text")) == normalize_text(ref.get("text"))
+                and not any(str(o.get("signature")).startswith(f"{c['signature']}>") for o in inside)]
+        if len(same) != count:
+            continue
+        target = int(sorted(same, key=lambda c: int(c["idx"]))[ordinal]["idx"])
+        if target not in taken:
+            found[int(ref["idx"])] = target
+            taken.add(target)
+    return found
+
+
 def aggregate_group_samples(sequences: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
     """One sample sequence for a group: visible at an offset when any member is visible there.
 

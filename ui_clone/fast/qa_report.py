@@ -387,6 +387,10 @@ def build_markdown(report: dict[str, Any]) -> str:
             f"(docHeight ref={width_report.get('docHeightRef'):.0f} "
             f"impl={width_report.get('docHeightImpl'):.0f})"
         )
+        quality = width_report.get("referenceQuality")
+        if isinstance(quality, dict):
+            codes = [f["code"] for f in quality["findings"]]
+            lines.append(f"Reference quality (diagnostic): {quality['status']} — " + ", ".join(codes))
         slices = width_report.get("slices", [])
         pairs = [(row.get("rendered") or row).get("rgbComparison") for row in slices]
         if any(pairs):
@@ -412,6 +416,17 @@ def build_markdown(report: dict[str, Any]) -> str:
             )
         if width_report.get("scrollIssue"):
             lines.append(f"  - scroll: UNMEASURABLE — {width_report['scrollIssue']}")
+            extra = width_report.get("reachableDiagnostics") or {}
+            if extra.get("rows"):
+                samples = [r["actualOffsets"]["ref"] for r in extra["rows"] if r.get("status") == "sampled"]
+                lines.append(f"  - reachableDiagnostics (diagnostic only): {len(samples)}/{len(extra['rows'])} "
+                             f"aligned positions at {samples}. Official coverage unchanged.")
+                below = [r["captureOffset"] for r in extra["rows"]
+                         if r.get("status") == "sampled" and not (r.get("comparison") or {}).get("pass")]
+                if below:
+                    lines.append(f"    - below the QA limits at {below} (diagnostic only)")
+                if extra.get("notSampled"):
+                    lines.append(f"    - not looked at: {extra['notSampled']}")
             coverage = width_report.get("scrollCoverage")
             if isinstance(coverage, dict):
                 lines.append(
@@ -423,6 +438,9 @@ def build_markdown(report: dict[str, Any]) -> str:
         for check in width_report.get("checks", []):
             if not check.get("pass"):
                 lines.append(f"  - check {check.get('name')}: {check_label(check)} — {check.get('detail', '')}")
+                if check.get("phaseClassification"):
+                    lines.append(f"    - text window: {check['phaseClassification']} (diagnostic only). "
+                                 "Inspect phaseDiagnosis in the runtime text artifact.")
         for section in width_report.get("sections", []):
             if section.get("status") not in ("pass", "skip"):
                 lines.append(f"  - section {section.get('slug')}: {section.get('status')} — {section.get('reason', '')}")
@@ -487,6 +505,13 @@ def build_markdown(report: dict[str, Any]) -> str:
         lines.append("## GPU surfaces")
         for gpu in report["gpu"]:
             lines.append(f"  - {gpu.get('selector')}: {gpu.get('verdict')} — {gpu.get('reason', '')}")
+            sequence = gpu.get("sequenceDiagnostics") or {}
+            if sequence.get("status") == "unavailable":
+                lines.append(f"    - sequenceDiagnostics unavailable: {sequence.get('reason')}. Check the retained crops.")
+            elif sequence.get("status") == "observed":
+                lines.append(f"    - sequenceDiagnostics (unaligned): peak RGB error {sequence['worstFrameError']} "
+                             f"at frame index {sequence['worstFrameIndex']}, signed change cosine "
+                             f"{sequence['signedChangeCosine']}. Diagnostic only.")
         lines.append("")
     worst = report.get("worstSlices") or []
     if any(not row.get("pass") for width_report in (report.get("widths") or {}).values() for row in width_report.get("slices", [])):

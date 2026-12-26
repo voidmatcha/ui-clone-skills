@@ -607,7 +607,7 @@ async function main(argv) {
     if (scrollTo && result.pageScroll.original.to === result.pageScroll.original.from)
       Object.assign(result, {
         verdict: 'not-measured',
-        reason: `The window of the original did not scroll to ${scrollTo} px. The page may scroll inside an element, which --scroll-to does not move.`,
+        reason: `The window of the original did not scroll to ${scrollTo} px. The page may still lock scrolling behind a loader: raise --lead-ms. It may also scroll inside an element, which --scroll-to does not move.`,
       });
     else if (result.pageScroll.varies)
       Object.assign(result, {

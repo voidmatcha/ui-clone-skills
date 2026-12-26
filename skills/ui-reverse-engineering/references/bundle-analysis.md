@@ -23,6 +23,8 @@ that a wrapper builds at runtime and can include calls inside the library itself
 For a GSAP timeline, follow `chainRoot` to the originating call. The
 extractor retains contiguous tweens and can resolve a literal `const`
 configuration immediately before a direct GSAP call in the same file.
+`gsapDefaults` lists page-wide `gsap.defaults` values. Apply them before
+copying a tween that names no duration or ease.
 Check positions, inherited defaults and runtime overrides on the page.
 
 For Webflow, inspect `webflowIX2.associations`. Match the event target

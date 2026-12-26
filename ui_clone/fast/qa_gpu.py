@@ -18,6 +18,7 @@ from PIL import Image
 
 from ui_clone import canvas_motion
 from ui_clone.fast import gpu_track, scroll_driver
+from ui_clone.fast.gpu_diagnostics import surface_sequence_diagnostics
 from ui_clone.fast.qa_browser import (
     DEFAULT_VIEWPORT_HEIGHT,
     _eval_text,
@@ -49,12 +50,20 @@ def capture_motion_frames(session: str, out_dir: Path, *, count: int, window_s: 
     out_dir.mkdir(parents=True, exist_ok=True)
     interval = window_s / max(count - 1, 1)
     frames: list[Path] = []
+    timestamps: list[dict[str, Any]] = []
     for i in range(count):
         path = out_dir / f"frame-{i:02d}.png"
+        started = time.monotonic()
         if _screenshot(session, path):
             frames.append(path)
+            timestamps.append({"index": i, "startedMonotonicSeconds": started,
+                               "endedMonotonicSeconds": time.monotonic()})
         if i < count - 1:
             time.sleep(interval)
+    try:
+        (out_dir / "frame-times.json").write_text(json.dumps(timestamps), encoding="utf-8")
+    except OSError:
+        pass  # Optional timing evidence cannot interrupt the official capture.
     return frames
 
 
@@ -139,6 +148,9 @@ def capture_gpu_sample(session: str, out_dir: Path) -> tuple[list[Path], dict[st
         "sampleDurationMs": round((ended - started) * 1000, 3),
         "requestedFrameCount": GPU_FRAME_COUNT, "capturedFrameCount": len(frames),
         "requestedWindowSeconds": GPU_FRAME_WINDOW_S,
+        "frameTimesPath": str(out_dir / "frame-times.json"),
+        "durationOverRequestedMs": (ended-started)*1000-GPU_FRAME_WINDOW_S*1000,
+        "cadenceBasis": "Screenshot call start/end brackets; exposure time inside each bracket is unknown.",
         "coverage": "Boundary observations only; intermediate visibility is not verified.",
     }
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -316,6 +328,15 @@ def check_gpu_surface(
         result.update(verdict="incomplete", reason="intended surface crop is invalid for one or more captured frames")
         return result
 
+    try:
+        result["sequenceDiagnostics"] = surface_sequence_diagnostics(
+            ref_frames, impl_frames, sampling_context=result["samplingContext"],
+        )
+    except Exception as exc:  # noqa: BLE001 - optional diagnostics cannot interrupt canonical QA
+        result["sequenceDiagnostics"] = {
+            "status": "unavailable", "diagnosticOnly": True, "acceptanceEligible": False,
+            "phaseAligned": False, "reason": f"{type(exc).__name__}: {str(exc)[:500]}",
+        }
     ref_summary = canvas_motion.motion_summary_from_paths(ref_frames)
     impl_summary = canvas_motion.motion_summary_from_paths(impl_frames)
     result["motionSummaries"] = {

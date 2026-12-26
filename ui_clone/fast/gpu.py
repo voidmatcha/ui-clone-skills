@@ -75,16 +75,29 @@ def run_gpu_check(
                 }
             )
     passed = all(row.get("pass") is True for row in rows)
+    # Keep the stage gate independent of how much recon could identify.
+    status = "FAIL" if not passed else "PASS" if live_reference else "NO_TARGETS"
+    other_count = len(reference) - len(live_reference)
     payload = {
         "component": component,
         "implUrl": impl_url,
+        "status": status,
         "referenceLiveSurfaceCount": len(live_reference),
+        "otherReferenceSurfaceCount": other_count,
         "implementationSurfaces": implementation,
         "checks": rows,
         "pass": passed,
     }
     artifact.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    print(f"gpu composite {'PASS' if passed else 'FAIL'}: {len(rows)} live surface check(s); {artifact}")
+    if implementation is None:
+        detail = "implementation GPU probe failed"
+    elif not live_reference:
+        detail = "recon identified no WebGL or WebGPU targets"
+    else:
+        detail = f"{len(rows)} live surface check(s)"
+    print(
+        f"gpu composite {status}: {detail}; {other_count} other reference entries outside scope; {artifact}"
+    )
     return 0 if passed else 1
 
 

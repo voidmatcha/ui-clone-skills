@@ -281,6 +281,13 @@ def review(folder: Path, report: Record) -> Record:
             )
     except (OSError, ValueError, KeyError, RecursionError):
         pass
+    try:
+        draft = _read(folder / "motion-targets.draft.json")
+        if (ref and draft.get("reference") == ref and draft.get("schemaVersion") == 1
+                and isinstance(draft.get("candidates"), list) and type(draft.get("omittedGroups")) is int):
+            summary.update(draftCandidates=len(draft["candidates"]), omittedGroups=draft["omittedGroups"])
+    except (OSError, ValueError, RecursionError):
+        pass
     plan = folder / "motion-targets.json"
     if not plan.exists() and not plan.is_symlink():
         return summary
@@ -359,7 +366,12 @@ def disclosure(report: Record) -> str:
     prefix = f"Motion review — {coverage}. Discovery {discovery}{signals}."
     expected = review_row.get("declared")
     if expected is None:
-        return f"{prefix} Target coverage unknown ({review_row.get('plan', 'absent')} plan)."
+        hint = (
+            f" Review motion-targets.draft.json ({review_row['draftCandidates']} candidates, "
+            f"{review_row['omittedGroups']} groups omitted)."
+            if review_row.get("draftCandidates") else ""
+        )
+        return f"{prefix} Target coverage unknown ({review_row.get('plan', 'absent')} plan).{hint}"
     return (
         f"{prefix} Saved audits for {expected} declared targets, observed {review_row['observed']}, "
         f"different {review_row['different']}, unresolved {review_row['unresolved']}. "

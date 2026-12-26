@@ -15,6 +15,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
+from ui_clone.fast.text_phase import diagnose_phase
+
 _COLLECT_JS = r"""(() => {
   const root = document.body || document.documentElement;
   const skippedTags = new Set([
@@ -333,11 +335,12 @@ _COLLECT_JS = r"""(() => {
     });
     // The tree walker already visits text in document order.
     const records = entries.map(({ anchor, ...entry }) => entry);
-    state.samples.push({ records });
+    state.samples.push({ records, ms: performance.now() });
     return JSON.stringify({
       blocks: records.map(({ text }) => text),
       records,
       samples: state.samples.map(({ records: sample }) => sample),
+      sampleTimesMs: state.samples.map(({ ms }) => ms),
       phaseSampleStartIndex: state.phaseSampleStartIndex,
       blockCount: records.length,
       actualUrl: location.href,
@@ -665,6 +668,7 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
         "actualImplUrl": impl.get("actualUrl"),
         "captureReceipt": {"ref": ref.get("captureReceipt"), "impl": impl.get("captureReceipt")},
         "phaseVariance": phase,
+        "phaseDiagnosis": diagnose_phase(ref, impl),
         "violations": violations,
     }
 
@@ -722,6 +726,7 @@ def check_urls(
         )
         return {
             "name": "runtime-text-sequence",
+            "phaseClassification": artifact["phaseDiagnosis"]["classification"],
             "pass": artifact["status"] == "pass",
             "status": "unmeasurable"
             if any(

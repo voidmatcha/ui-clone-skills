@@ -56,8 +56,12 @@ from ui_clone.fast import (
     gpu_track,
     machine,
     motion_inventory,
+    reference_quality,
     scroll_driver,
     stochastic,
+)
+from ui_clone.fast import (
+    scroll_coverage as reachable_coverage,
 )
 from ui_clone.fast.qa_browser import (
     _GPU_TOGGLE_SELECTORS,
@@ -542,6 +546,7 @@ def run_width(
     slices: list[dict[str, Any]] = []
     scroll_issue: str | None = "; ".join(measurement_issues) or None
     scroll_issue_code: str | None = None
+    aligned_stop: tuple[int, float, float] | None = None
     slice_dir = ref_root / "slices" / str(width)
     scroll_observations: list[dict[str, Any]] = []
     whole_page = offsets_override is None and not os.getenv(autoplay.ENV) and not measurement_issues and math.isfinite(total_h)
@@ -612,6 +617,13 @@ def run_width(
                         "whole-page slices are unmeasurable with this scroll driver"
                     )
             if scroll_issue:
+                # Continue only from a shared landing. A one-sided miss or an
+                # unreadable driver cannot identify a comparable snap position.
+                left, right = scroll_observations[-2:]
+                a, b = left["observedOffset"], right["observedOffset"]
+                if (a is not None and b is not None and min(a, b) >= 0 and abs(a - b) <= 2
+                        and abs(a - left["expectedOffset"]) > 2 and abs(b - right["expectedOffset"]) > 2):
+                    aligned_stop = (offset, a, b)
                 break
         row = capture_and_compare_slice(
             ref_session,
@@ -742,6 +754,34 @@ def run_width(
         and sections_pass and checks_pass
         and all(row.get("pass") or row.get("status") == "noise-bound" for row in slices)
     )
+    reachable_diagnostics: dict[str, Any] | None = None
+    if aligned_stop is not None and not measurement_issues:
+        (slice_dir / "reachable-diagnostic").mkdir(parents=True, exist_ok=True)
+
+        def move_diagnostic(requested: int) -> None:
+            if aligned_stop and requested == aligned_stop[0]:
+                return  # Never retry a failed request. The sampler checks the original landing.
+            _scroll_to(ref_session, requested)
+            _scroll_to(impl_session, requested)
+            _both(
+                partial(wait_slice_settled, ref_session, slice_dir / "_settle" / "ref", hide_gpu=hidden),
+                partial(wait_slice_settled, impl_session, slice_dir / "_settle" / "impl", hide_gpu=hidden),
+            )
+
+        reachable_diagnostics = reachable_coverage.reachable_samples(
+            offsets[len(slices):], move=move_diagnostic, initial_landing=aligned_stop,
+            already_sampled=[float(row["offset"]) for row in slices],
+            positions=lambda: (_scroll_position(ref_session), _scroll_position(impl_session)),
+            capture=lambda requested: capture_and_compare_slice(
+                ref_session, impl_session, requested, width=width,
+                slice_dir=slice_dir / "reachable-diagnostic", toggle=hidden,
+                gpu_selectors=gpu_selectors, gpu_surfaces=gpu_surfaces,
+                slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
+                palette_check=palette_check, rendered_check=not band,
+                intro_settled=intro_settled, recapture_settle_ms=recapture_settle_ms,
+            ),
+        )
+
     return {
         "noiseBound": {"offsets": noise_offsets, "count": len(noise_offsets), "only": only_noise_bound},
         "independentReloads": reload_stats,
@@ -766,6 +806,7 @@ def run_width(
         "scrollIssueCode": scroll_issue_code,
         "scrollDriver": scroll_drivers,
         "scrollObservations": scroll_observations,
+        "reachableDiagnostics": reachable_diagnostics,
         "grownDocHeights": grown_heights or None,
         "pointerAligned": pointer_aligned,
         "scrollCoverage": scroll_coverage,
@@ -893,8 +934,10 @@ def run_qa(
     if any(width <= 0 for width in widths + list(band_widths or [])):
         raise ValueError("QA widths must be positive")
     sweep_widths = set(widths) | set(band_widths or [])
+    # Optional additional pointer input must never overwrite a canonical run.
+    replay_skips = os.environ.get("UI_CLONE_HOVER_REPLAY") == "1"
     acceptance_eligible = (
-        not diagnostic_only and set(required_rendered).issubset(widths) and set(required_bands).issubset(sweep_widths)
+        not replay_skips and not diagnostic_only and set(required_rendered).issubset(widths) and set(required_bands).issubset(sweep_widths)
     )
     stem = "fast-qa" if acceptance_eligible else "fast-qa-iteration"
     # Invalidate the previous report for this stem so a crashed run can never
@@ -968,7 +1011,8 @@ def run_qa(
             "requiredBandWidths": required_bands,
             "primaryWidth": required_rendered[0],
             "acceptanceEligible": acceptance_eligible,
-            **({"diagnosticOnly": True} if diagnostic_only else {}),
+            **({"diagnosticOnly": True} if diagnostic_only or replay_skips else {}),
+            **({"hoverReplay": True} if replay_skips else {}),
             "wholeCloneCertified": False,
             "requiresSeparateChecks": ["full-motion", "interaction", "routes"],
             "requestedWidths": widths,
@@ -1048,6 +1092,13 @@ def run_qa(
                     entry_target=entry_target,
                 )
                 width_report["band"] = band
+                try:
+                    width_report["referenceQuality"] = reference_quality.reference_quality(width_report, recon)
+                except Exception as exc:  # Diagnostics cannot discard a graded width.
+                    width_report["referenceQuality"] = {
+                        "status": "unavailable", "diagnosticOnly": True, "acceptanceEligible": False,
+                        "error": type(exc).__name__, "findings": [],
+                    }
                 return width, width_report
             finally:
                 for owned in (worker_ref, worker_impl):
@@ -1183,7 +1234,9 @@ def run_qa(
             "not a pass" + ("" if report["scope"]["acceptanceEligible"] else ", not acceptance-eligible"),
             file=sys.stderr,
         )
-    if diagnostic_only:
+    if replay_skips:
+        print("qa: extra hover replay, iteration only. Unset UI_CLONE_HOVER_REPLAY for final QA.", file=sys.stderr)
+    elif diagnostic_only:
         print("qa: URL-only diagnostic. Completion requires --impl-root and separate checks.", file=sys.stderr)
     else:
         print(f"qa: completion {report['completion']['tier']}", file=sys.stderr)

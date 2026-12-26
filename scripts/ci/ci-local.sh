@@ -90,9 +90,9 @@ fi
 # integration job installs npm dependencies and requires this lane explicitly.
 MOTION_TESTS=(
   tests/test_timed_viewport.py tests/test_input_wheel.py tests/test_interaction_probe.py
-  tests/test_scroll_settle_browser.py tests/test_native_reveal.py
+  tests/test_scroll_settle_browser.py tests/test_native_reveal.py tests/test_state_check_browser.py
   tests/test_scene_trace.py::test_native_browser_matrix_pairing_and_draw_noninterference
-  tests/test_adjacent_text.py tests/test_input_clock.py tests/test_hero_gpu.py
+  tests/test_paint_owner_browser.py tests/test_reveal_split_words.py::test_probe_marks_div_words_but_not_stacked_labels tests/test_adjacent_text.py tests/test_input_clock.py tests/test_hero_gpu.py
   tests/test_load_lifecycle_browser.py tests/test_keyframe_browser.py
   tests/test_motion_omission_controls.py tests/test_scene_order_capture.py
   tests/test_observe_state_events.py::test_drag_baseline_release_settle_and_uncertain_controls

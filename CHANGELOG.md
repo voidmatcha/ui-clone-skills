@@ -2,6 +2,30 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Report `NO_TARGETS` when recon identified no WebGL or WebGPU surfaces.
+  Preserve the composite gate and expose how many entries it did not check.
+- Compare final QA eligibility changes backed by reference variability.
+  Reject unexplained vetoes and changes to diagnostic or replay scope.
+- Compare reviewed routes, widths and scroll offsets with `state-check`.
+  Repeat both builds and the source, flag unavailable pages and retain
+  regressions separately from repairs. Surface readiness risks in `repair-plan`.
+- Record hover responses outside the target, nested and transformed scroll
+  drivers, reversals and GPU timing uncertainty. Extra hover input is opt-in
+  and restricted to iteration reports. Compare saved QA across sites with
+  `scripts/verify/clone-qa-matrix.py`. Keep all of these diagnostics outside grading.
+- Draft motion targets from reference observations. Recheck enclosing controls
+  for hover, sample aligned snap positions separately and expose missing
+  recordings in `repair-plan`. Diagnose changing text and GPU sequences.
+- Add `held --moving-at` and `--scroll-container` for intermediate frames and
+  nested scrollers. Record video frame times and verify pointer delivery.
+  Compare repeated official reports with `scripts/verify/clone-qa-benchmark.py`.
+  Diagnostic samples never count toward acceptance.
+- Trace trusted wheel and hover inputs with `native-trace`. Compare intermediate
+  geometry, speed and unmasked frames with two source visits. Suggest reviewed
+  inputs and matching source lines in `repair-plan`. Verify hover owners, native
+  scroll limits and post-seek frame callbacks. Flag out-of-range measurements
+  even when the two benchmark baselines differ.
+
 - Add `ui-clone find-motion`, which needs no selector. It holds the page's
   clock, performs one load, click or scroll and reads the box, opacity, colours and
   `clip-path` of every element in view at each step. It also records where each
@@ -16,6 +40,25 @@
   in one page only. `--strip` saves the movement as one picture. Each page is
   read twice, and what differs between the two visits is listed and left out.
   The result is diagnostic and changes no completion verdict.
+
+- In `auto-diagnose`, compare what each page paints on top at points spread over
+  the whole failed slice, and name the element that covers the reference
+  content first. It read only the reference page and only the top rows before, so
+  a hero that stayed pinned over the next section was reported as a font.
+  `repair-plan` lists every failing slice of a width in `failingSlices`, not
+  only the worst. Both are diagnostic and change no verdict.
+
+- After a page snaps away from a requested scroll offset, sample every remaining
+  position the two pages both reach, not only four, and list those below the
+  limits. The width stays unmeasurable and official slices are unchanged.
+
+- Compare repeated words that GSAP `SplitText` wraps in `<div>` elements. Each
+  word is paired with the same occurrence in the clone's identical paragraph and
+  keeps its own verdict. Unequal counts and ambiguous paragraphs stay unresolved.
+
+- Report page-wide `gsap.defaults` values in the bundle extraction, with the
+  number of tweens that name no duration or ease of their own. A copy that
+  missed them ran those tweens at the library's 0.5 s.
 
 - Let `readHeld` run a callback after each read while the page stands still.
 

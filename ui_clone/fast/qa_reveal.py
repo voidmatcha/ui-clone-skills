@@ -17,6 +17,7 @@ from ui_clone.fast.qa_reveal_match import (
     group_split_fragments,
     match_reveal_by_text,
     match_split_text_groups,
+    match_split_words,
     normalize_text,
     reveal_verdict,
     scroll_offsets,
@@ -82,6 +83,23 @@ _SPLIT_PARENT_JS = (
 )
 
 
+# GSAP SplitText wraps words in inline-block <div> elements unless told otherwise. Such a word is named by its
+# paragraph and by its place among equal words there, so it can be compared with that one word in the clone.
+_SPLIT_WORD_JS = (
+    " const splitWordOf = (el, text) => { const inline = (n) => n.tagName === 'DIV' && getComputedStyle(n).display === 'inline-block';"
+    "  if (!inline(el) || el.children.length || /\\s/.test(text)) return {};"
+    "  let p = el.parentElement;"
+    "  while (p && inline(p) && !/\\s/.test((p.innerText || '').trim())) p = p.parentElement;"
+    "  if (!p || SKIP.has(p.tagName)) return {};"
+    "  const wordParentText = (p.innerText || '').trim().slice(0, 80).toLowerCase();"
+    "  if (!wordParentText || wordParentText === text) return {};"
+    "  const same = Array.from(p.querySelectorAll('*')).filter((n) => !n.children.length && (n.innerText || '').trim().toLowerCase() === text);"
+    "  const pr = p.getBoundingClientRect();"
+    "  return {wordParentText, wordOrdinal: same.indexOf(el), wordCount: same.length,"
+    "   wordParentW: Math.round(pr.width), wordParentH: Math.round(pr.height)}; };"
+)
+
+
 def _reveal_candidates_js(io_selectors: list[str], max_n: int = MAX_REVEAL_CANDIDATES) -> str:
     io_json = json.dumps(io_selectors[:40])
     return (
@@ -100,6 +118,7 @@ def _reveal_candidates_js(io_selectors: list[str], max_n: int = MAX_REVEAL_CANDI
         + _SECTION_IDENTITY_JS
         + _ARTICLE_IDENTITY_JS
         + _SPLIT_PARENT_JS
+        + _SPLIT_WORD_JS
         + " const consider = (el) => { if (n >= MAX || seen.has(el)) return; seen.add(el);"
         "  if (SKIP.has(el.tagName)) return; const cs = getComputedStyle(el);"
         "  if (cs.display === 'none' || cs.visibility === 'hidden') return;"
@@ -115,7 +134,7 @@ def _reveal_candidates_js(io_selectors: list[str], max_n: int = MAX_REVEAL_CANDI
         "  const text = (el.innerText || '').trim().slice(0, 80).toLowerCase(); if (!text) return;"
         "  const textOccurrence = textCounts.get(text) || 0; textCounts.set(text, textOccurrence + 1);"
         "  el.setAttribute('data-ui-clone-reveal-probe', String(n));"
-        "  out.push({ idx: n, text, textOccurrence, parallaxOnly, ...sectionOf(el), ...articleOf(el), ...splitParentOf(el, text), signature: pathOf(el),"
+        "  out.push({ idx: n, text, textOccurrence, parallaxOnly, ...sectionOf(el), ...articleOf(el), ...splitParentOf(el, text), ...splitWordOf(el, text), signature: pathOf(el),"
         "    ariaHidden: el.getAttribute('aria-hidden'),"
         "    x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY),"
         "    opacity, transform, w: Math.round(r.width), h: Math.round(r.height) }); n++; };"
@@ -373,6 +392,7 @@ def _reveal_trigger_pass(
                     "diagnostics": {"geometryEvidence": geometry_evidence}}
     matches = match_reveal_by_text(ref_candidates, impl_candidates,
                                   **({"geometry_evidence": geometry_evidence} if state_observers else {}))
+    matches.update(match_split_words(ref_candidates, impl_candidates, matches))
     # Split-text fragments (one span per character or word) never match one by one: the same letter repeats
     # across the paragraph. Compare each paragraph's text and reveal timing instead.
     groups, loose = group_split_fragments([c for c in ref_candidates if int(c["idx"]) not in matches])

@@ -4,11 +4,12 @@
  * that two visits differ only when the pages do. Reads one JSON plan on stdin:
  * { visits: [{ name, url }], offsets: [{ y, steps }], position, out, width,
  *   height, intro: [ms], hovers: [selector], hoverMs: [ms], introMs, settleMs,
- *   moving, frameMs, click, sameRandom }. Used by `python -m ui_clone.fast held`.
+ *   movingMs, frameMs, click, sameRandom }. Used by `python -m ui_clone.fast held`.
  */
 import { mkdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { nativeScrollLimit, containerProbe, hoverProbe } from './held-state.mjs';
 import { installPageClock } from '../../skills/visual-debug/scripts/page-clock.mjs';
 
 const plan = JSON.parse(readFileSync(0, 'utf8'));
@@ -40,13 +41,50 @@ const holdMedia = async () => {
   window.__holdFilms = true;
   const films = [...document.querySelectorAll('video')].filter(inView);
   const wanted = films.map((film) => (Number.isFinite(film.duration) ? Math.min(2, film.duration / 2) : null));
-  films.forEach((film, i) => { film.pause(); if (wanted[i] !== null) film.currentTime = wanted[i]; });
+  // A seek timestamp alone cannot identify the frame sent to the compositor.
+  const frames = films.map(() => null);
+  const epochs = films.map(() => ({ assigned: false, seeked: false, staleCallbacks: 0, callbacks: 0 }));
+  const callbacks = films.map(() => undefined);
+  const listeners = films.map((film, i) => {
+    const state = epochs[i];
+    let register = () => {};
+    const onSeeked = () => {
+      if (state.assigned && Math.abs(film.currentTime - wanted[i]) < 0.05) {
+        state.seeked = true;
+        if (callbacks[i] !== undefined) film.cancelVideoFrameCallback?.(callbacks[i]);
+        register(true);
+      }
+    };
+    film.addEventListener('seeked', onSeeked);
+    film.pause();
+    if (wanted[i] === null) return onSeeked;
+    register = (afterSeek = false) => {
+      if (state.callbacks >= 100) return;
+      state.callbacks++;
+      callbacks[i] = film.requestVideoFrameCallback?.((_, meta) => {
+        if (state.assigned && state.seeked && afterSeek && !film.seeking &&
+            Math.abs(film.currentTime - wanted[i]) < 0.05 && Number.isFinite(meta.mediaTime)) {
+          frames[i] = { mediaTime: meta.mediaTime, presentedFrames: meta.presentedFrames, seekEpochVerified: true };
+        } else {
+          state.staleCallbacks++;
+          if (!state.seeked || afterSeek) register(afterSeek);
+        }
+      });
+    };
+    register();
+    film.currentTime = wanted[i];
+    state.assigned = true;
+    return onSeeked;
+  });
   const there = (film, i) => wanted[i] !== null && !film.seeking && film.readyState >= 2 && Math.abs(film.currentTime - wanted[i]) < 0.05;
-  for (let i = 0; i < 50 && !films.every(there); i++) await pauseReal(100);
+  for (let i = 0; i < 50 && !films.every((film, index) => there(film, index) &&
+      (!film.requestVideoFrameCallback || frames[index] !== null)); i++) await pauseReal(100);
   await pauseReal(300);
+  callbacks.forEach((id, i) => { if (id !== undefined) films[i].cancelVideoFrameCallback?.(id); });
+  listeners.forEach((listen, i) => films[i].removeEventListener('seeked', listen));
   const late = (await pending()).map((e) => (e.currentSrc || e.getAttribute('src') || '').split('?')[0].slice(-80));
   return { imagesReady: !late.length, imagesPending: late.slice(0, 5),
-    films: films.map((film, i) => ({ wanted: wanted[i], at: film.currentTime, held: there(film, i), playable: !film.error && film.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE, canSeek: film.seekable.length > 0 && film.seekable.end(film.seekable.length - 1) > 0 })) };
+    films: films.map((film, i) => ({ presented: frames[i], wanted: wanted[i], at: film.currentTime, seekEpoch: epochs[i], held: there(film, i) && (!film.requestVideoFrameCallback || frames[i] !== null), playable: !film.error && film.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE, canSeek: film.seekable.length > 0 && film.seekable.end(film.seekable.length - 1) > 0 })) };
 };
 
 /** Runs in the page: play what the page wanted to play while its films were stopped. */
@@ -107,11 +145,15 @@ try {
         new Promise((done) => window.__realTimeout(() => done(false), 15000))]));
       await page.waitForTimeout(1000); // scripts that start once the fonts are there
       const shots = [];
+      let scrollScheduleTruncated = false;
       const shoot = async (id, extra = {}) => {
         const media = await page.evaluate(holdMedia), file = join(plan.out, `${name}-${shots.length}.png`);
+        const scrollLimit = await page.evaluate(plan.scrollContainer && (extra.scrollStep || extra.requested !== undefined)
+          ? containerProbe : nativeScrollLimit, [plan.scrollContainer, plan.axis]);
         await page.screenshot({ path: file });
-        shots.push({ id, file, reached: await page.evaluate(plan.position), fontsReady,
-          randomCalls: await page.evaluate(() => window.__randomCalls), ...media, ...extra });
+        shots.push({ id, file, scrollLimit, reached: plan.scrollContainer && (extra.scrollStep || extra.requested !== undefined)
+          ? scrollLimit.actual : await page.evaluate(extra.scrollStep || extra.requested !== undefined ? plan.position : plan.pagePosition), fontsReady,
+          randomCalls: await page.evaluate(() => window.__randomCalls), scrollScheduleTruncated, ...media, ...extra });
         await page.evaluate(releaseMedia);
       };
       let introAt = 0, scrolls = 0;
@@ -125,31 +167,60 @@ try {
         await page.locator(plan.click).first().dispatchEvent('click');
         await page.evaluate(run, [1500, plan.frameMs]);
       }
-      for (const { y, steps } of plan.offsets) {
+      let containerAt = 0;
+      if (plan.scrollContainer) {
+        await page.evaluate(containerProbe, [plan.scrollContainer, plan.axis, null, true]);
+        await page.evaluate(run, [plan.settleMs, plan.frameMs]);
+      }
+      for (const { y, steps: plannedSteps } of plan.offsets) {
+        let steps = plannedSteps;
+        if (plan.scrollContainer) {
+          const receipt = await page.evaluate(containerProbe, [plan.scrollContainer, plan.axis]);
+          const size = receipt.valid ? Math.max(1, Math.floor(receipt.viewport)) : null;
+          const stops = [];
+          if (size) for (let at = containerAt + size; at < y && stops.length < 512; at += size) stops.push(at);
+          scrollScheduleTruncated = Boolean(size && stops.length === 512 && stops.at(-1) + size < y);
+          stops.push(y);
+          steps = stops.map((at) => `(${containerProbe.toString()})(${JSON.stringify([plan.scrollContainer, plan.axis, at])})`);
+          containerAt = y;
+        }
         // Scroll inside a frame of the held clock. Before it, a page's timer would let the
         // browser draw the new position early, and an observer would report one frame too soon.
         for (const step of steps) {
-          const first = plan.moving ? 200 : 320;
+          const first = plan.movingMs[0] ?? 320;
           await page.evaluate(`(async () => { requestAnimationFrame(() => { ${step}; }); await (${run})([${first}, ${Number(plan.frameMs)}]); })()`);
-          if (!plan.moving) continue;
-          await shoot(`${first} ms after scroll ${++scrolls}`); // a reveal is over once the page has settled
-          await page.evaluate(run, [320 - first, plan.frameMs]);
+          if (!plan.movingMs.length) continue;
+          scrolls++;
+          let at = first;
+          for (const ms of plan.movingMs) {
+            if (ms > at) await page.evaluate(run, [ms - at, plan.frameMs]);
+            await shoot(`${ms} ms after scroll ${scrolls}`, { scrollStep: scrolls, sampleMs: ms });
+            at = ms;
+          }
+          await page.evaluate(run, [320 - at, plan.frameMs]);
         }
         await page.evaluate(run, [plan.settleMs, plan.frameMs]);
-        await shoot(String(y));
+        await shoot(String(y), { requested: y });
       }
       for (const selector of plan.hovers) {
-        const target = page.locator(selector).first(), found = await target.count() > 0;
+        const target = page.locator(selector), count = await target.count(), found = count === 1;
         await page.mouse.move(0, 0);
         if (found) await target.evaluate((e) => e.scrollIntoView({ block: 'center', behavior: 'instant' }));
         await page.evaluate(run, [plan.settleMs, plan.frameMs]);
-        const box = found ? await target.boundingBox() : null;
-        if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        const receipt = found ? await target.evaluateHandle(hoverProbe, true) : null;
+        const point = receipt ? await receipt.evaluate(state => state.point ?? state)
+          : { status: count ? 'ambiguous' : 'missing' };
+        if (point.status === 'ready') await page.mouse.move(point.x, point.y);
+        // A hover may change its own label or draw an overlay. The pre-input hit
+        // and trusted event path establish delivery, not the resulting appearance.
+        const delivered = Boolean(receipt && await receipt.evaluate(state => state.finish?.()));
+        if (receipt) await receipt.dispose();
         let at = 0;
         for (const ms of plan.hoverMs) {
           await page.evaluate(run, [ms - at, plan.frameMs]);
           at = ms;
-          await shoot(`hover ${selector} ${ms} ms`, { hoverFound: box !== null });
+          await shoot(`hover ${selector} ${ms} ms`, { hoverFound: delivered, hoverPoint: point,
+            hoverReceipt: { ...point, trusted: delivered } });
         }
       }
       return { name, url, shots };

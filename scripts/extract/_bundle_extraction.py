@@ -363,6 +363,45 @@ def _extract_gsap(all_text: str, file_offsets: list[tuple[str, int]]) -> list[di
     return calls + chained
 
 
+_GSAP_DEFAULTS_RE = re.compile(r"\b([A-Za-z_$][\w$]*)\.defaults\s*\(")
+
+
+def _extract_gsap_defaults(
+    all_text: str, file_offsets: list[tuple[str, int]], calls: list[dict],
+) -> list[dict]:
+    """Find `gsap.defaults({...})`, which sets the timing of every tween that names none.
+
+    A call site without its own duration or ease reads as "library default"
+    (0.5 s, power1.out). When the page replaces those, a copy built from the
+    call sites alone runs at another speed, and a scrubbed one reaches every
+    scroll position with the wrong pose.
+    """
+    rows: list[dict] = []
+    tweens = [call for call in calls if call["kind"] == "tween" and call["config"]]
+    for m in _GSAP_DEFAULTS_RE.finditer(all_text):
+        config, after = _object_after(all_text, m.end())
+        if config is None or not re.match(r"\s*\)", all_text[after:after + 40]):
+            continue
+        if not _looks_like_gsap_config([config], ("duration", "ease")):
+            continue
+        source = _find_file_for_offset(file_offsets, m.start())
+        rows.append({
+            "sourceId": _site_id("gsap-defaults", source, m.start()),
+            "source": source,
+            "binding": m.group(1),
+            "raw": all_text[m.start():after + 1][:200],
+            "config": config[:2000],
+            # Upper bound: a timeline may still supply its own defaults.
+            "tweensWithoutOwn": {
+                key: sum(not _looks_like_gsap_config(call["config"], (key,)) for call in tweens)
+                for key in ("duration", "ease")
+                if _looks_like_gsap_config([config], (key,))
+            },
+            "confidence": "high" if m.group(1) == "gsap" else "medium",
+        })
+    return rows
+
+
 _SCRUB_PROPS = (
     r"scale[XYZ]?|rotate[XYZ]?|opacity|x|y|skew[XY]|filter|"
     r"backgroundColor|width|height|borderRadius"
@@ -1025,6 +1064,9 @@ def parse_bundles(ref_dir: Path) -> dict:
     gsap = _extract_gsap(all_text, file_offsets)
     if gsap:
         extractions["gsap"] = gsap
+    defaults = _extract_gsap_defaults(all_text, file_offsets, gsap)
+    if defaults:
+        extractions["gsapDefaults"] = defaults
     fm = _extract_framer_motion(all_text, file_offsets)
     if fm:
         extractions["framerMotion"] = fm
@@ -1106,6 +1148,9 @@ def main(argv: list[str]) -> int:
             else extractions[lib].get("totalActions", "?")
         )
         print(f"  {lib}: {count} extractions")
+    for row in extractions.get("gsapDefaults", []):
+        missing = ", ".join(f"{count} name no {key}" for key, count in row["tweensWithoutOwn"].items())
+        print(f"  page-wide GSAP defaults {row['config']} apply to tweens without their own ({missing})")
     if not extractions:
         print("  no library construction sites detected")
     if listing:

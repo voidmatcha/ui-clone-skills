@@ -623,6 +623,9 @@ def test_run_recon_happy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r
     )
 
     assert manifest["captureStatus"] == "ok"
+    draft = json.loads(Path(manifest["artifacts"]["motionTargetDraft"]).read_bytes())
+    assert draft["diagnosticOnly"] and not draft["acceptanceEligible"]
+    assert any(c["selector"] == "canvas.hero" for c in draft["candidates"])
     assert manifest["opaqueFrameInspectionStatus"] == "not-required"
     assert manifest["opaqueFrameInspections"] == []
     assert manifest["introSettleMs"] == 123

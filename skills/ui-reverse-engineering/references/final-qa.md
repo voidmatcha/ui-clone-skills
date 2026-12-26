@@ -2,7 +2,7 @@
 
 ## Default pass
 
-Run each command once, one after the other:
+Run once, sequentially:
 
 ```bash
 python -m ui_clone.fast held <url> <impl-url> --intro 200,600,1200,2400,5000 \
@@ -11,13 +11,11 @@ python -m ui_clone.fast held <url> <impl-url> --intro 200,600,1200,2400,5000 \
 python -m ui_clone.fast qa <url> <impl-url> <component> <session> --impl-root impl
 ```
 
-`held` compares both pages at equal times on one clock, so a busy computer does
-not matter. Choose intro times and offsets inside each measured effect, and one
-`--hover` per kind of control. `--moving` catches wrong reveal delays. Repair `clone` rows and
-rows whose pixels still differ; rerun only those.
-When QA cannot find a target or canvas on the clone, add the reference class it names
-to the element you rebuilt for it, then rerun QA. The class identifies; it proves nothing.
-Then report. Do not retry `UNMEASURABLE` rows or wait for a quieter computer.
+`held` samples equal clock times. Choose times inside effects and unique, reachable
+controls. For staggered reveals replace `--moving` with `--moving-at 64,160,288`.
+Inspect residual differences and repair confirmed `clone` rows. For missing targets or
+canvases preserve the reference class on the corresponding element and verify behavior.
+Do not retry `UNMEASURABLE` rows unchanged or wait for lower load.
 To name the elements behind a wrong delay, easing or stagger, run
 `node "$UI_CLONE_ROOT/bin/ui-clone" find-motion --url <url> --copy <impl-url> --watch-ms 3000 --out <new dir>`
 from load, and again with `--scroll-to <px>` or `--click <css>`. It is diagnostic and changes no row.
@@ -58,8 +56,7 @@ nonpassing rows (`reference-baseline-outlier`, `load-latency-driven`,
 and exit 1. Failures, unexplained unmeasurable rows or missing runs remain incomplete.
 When handling opaque frames apply [stateful experiences](stateful-experience.md).
 
-Under pressure use `--jobs 1`. Run recorders sequentially, then
-`python -m ui_clone.fast completion <component>`.
+Under pressure use `--jobs 1`.
 Results older than implementation are `stale`. Match click/hover `VIEWPORTS` and
 video/transition `VIEW_W`/`VIEW_H` to scope, repeating required layouts and keeping
 optional runs separate. Disclose `motionReview` gaps.
@@ -71,8 +68,8 @@ endpoints, CSS timing and trajectory.
 
 ## 2. Motion recordings
 
-When the user asks for recorded motion follow [recordings](motion-recordings.md).
-Otherwise list recorded motion as not checked, never passed or `NOT_APPLICABLE`.
+When verifying a full clone follow [recordings](motion-recordings.md).
+Honor narrower requests and disclose unchecked families.
 
 ## 3. Repair loop
 
@@ -80,13 +77,21 @@ Otherwise list recorded motion as not checked, never passed or `NOT_APPLICABLE`.
 python -m ui_clone.fast repair-plan <url> <impl-url> <component> <session> --impl-root impl
 ```
 
-Before repairs, run the report's `held` command.
+Check `captureReview`, `pairedTiming`, `scrollMotion` and `responseDiagnostic`.
+Unset iteration-only `UI_CLONE_HOVER_REPLAY=1` before final QA.
+Retest repairs across recon states with
+`python -m ui_clone.fast state-check <source-origin> <current-origin> --candidate <new-origin> --plan plan.json --out <new-dir>`.
+Resolve regressions before full QA.
 
-Read schema-v2 diagnosis before `nextCommand`; verification does not repair.
+Review `nativeChecks` for virtual scroll or canvas input. Verify readiness and
+the selector. Treat source line hints as leads. Review `recordingQueue` against scope and safe inputs. Run applicable recorders
+serially across remaining widths, then `python -m ui_clone.fast completion <component> --impl-root impl --criteria`.
+Check `reachableDiagnostics`, `phaseDiagnosis` and GPU `sequenceDiagnostics` before
+editing. Diagnostics cannot close gaps.
+
+Read diagnosis before `nextCommand`.
 Click subsets use `CLICK_TARGET_IDS`. `queueEmpty` requires fresh scoped QA/motion;
-`needsFullVerification` stays true. Wrong specs require measurement, wrong builds
-require component fixes, and checker/capture defects require reproducers rather
-than compensating clone edits. Fix causes, rerun affected checks.
+`needsFullVerification` stays true. Remeasure wrong specs, repair components and reproduce checker defects separately. Rerun affected checks.
 After two unexplained failures use
 [visual diagnosis](field-guide.md#capture-and-diagnosis). When handling GPU motion follow
 [tool routing](field-guide.md#render-order) before another

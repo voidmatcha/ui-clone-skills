@@ -291,6 +291,25 @@ def test_video_phase_failure_keeps_pixel_failure_but_warns_against_layout_attrib
     assert "compare matching video frames" in issue["detail"]
 
 
+def test_static_width_lists_every_failing_slice(tmp_path: Path) -> None:
+    rows = [
+        {"pass": False, "offset": 900, "diffFraction": 0.2, "ssim": 0.8, "diffPath": "a.png"},
+        {"pass": True, "offset": 1800, "diffFraction": 0.0, "ssim": 1.0, "diffPath": "b.png"},
+        {"pass": False, "offset": 2700, "diffFraction": 0.6, "ssim": 0.36, "diffPath": "c.png"},
+    ]
+    _write(tmp_path / "ref" / "demo" / "fast-qa.json", {
+        "pass": False, "health": {"pass": True, "checks": []}, "gpu": [],
+        "widths": {"1440": {"pass": False, "heightPass": True, "slices": rows}},
+    })
+    plan = repair_plan.build_repair_plan(
+        "https://ref.test/", "http://impl.test/", "demo", "repair", ref_root=tmp_path / "ref"
+    )
+    issue = next(row for row in plan["issues"] if row["kind"] == "static-width")
+    assert [row["offset"] for row in issue["failingSlices"]] == [900, 2700]
+    assert issue["failingSlices"][0] == {"offset": 900, "diffFraction": 0.2, "ssim": 0.8, "diffPath": "a.png"}
+    assert issue["diffPath"] == "c.png"
+
+
 def test_unresolved_reveal_is_routed_as_measurement_gap(tmp_path: Path) -> None:
     _write(tmp_path / "ref" / "demo" / "fast-qa.json", {
         "pass": False, "health": {"pass": True, "checks": []}, "gpu": [],

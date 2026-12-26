@@ -6,8 +6,9 @@
 # Flow:
 #   1. Extract hot regions from diff image (clusters of red pixels)
 #   2. Map each region's center to a DOM element via elementFromPoint
-#   3. Run computed-diff on those elements only
-#   4. Output severity-ranked element list
+#   3. Compare what each page paints on top at those points
+#   4. Run computed-diff on those elements only
+#   5. Output severity-ranked element list
 #
 # This eliminates manual selector guessing — the diff image tells us WHERE,
 # elementFromPoint tells us WHAT, computed-diff tells us WHY.
@@ -92,9 +93,10 @@ for c in centers:
     if not too_close:
         deduped.append(c)
 
-# Limit to 20 points max
-for c in deduped[:20]:
-    print(c)
+# Limit to 20 points, spread over the whole image and not only its first rows
+step = max(1.0, len(deduped) / 20)
+for i in range(min(20, len(deduped))):
+    print(deduped[int(i * step)])
 PYEOF
 )
 
@@ -109,15 +111,25 @@ echo "  Found $POINT_COUNT mismatch regions"
 # ── Step 2: Map coordinates to DOM elements ──
 echo "  ▸ Identifying elements at mismatch points..."
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SESSION_ORIG="${SESSION}-diag-orig"
+SESSION_IMPL="${SESSION}-diag-impl"
+PAINT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/auto-diagnose.XXXXXX") || exit 2
 cleanup() {
   agent-browser --session "$SESSION_ORIG" close >/dev/null 2>&1 || true
+  agent-browser --session "$SESSION_IMPL" close >/dev/null 2>&1 || true
+  rm -rf "$PAINT_DIR"
 }
 trap cleanup EXIT
 
-agent-browser --session "$SESSION_ORIG" open "$ORIG_URL" >/dev/null 2>&1
-agent-browser --session "$SESSION_ORIG" set viewport "$VIEW_W" "$VIEW_H" >/dev/null 2>&1 || true
-agent-browser --session "$SESSION_ORIG" wait 4000 >/dev/null 2>&1
+open_page() {
+  agent-browser --session "$1" open "$2" >/dev/null 2>&1
+  agent-browser --session "$1" set viewport "$VIEW_W" "$VIEW_H" >/dev/null 2>&1 || true
+  agent-browser --session "$1" wait 4000 >/dev/null 2>&1
+}
+open_page "$SESSION_ORIG" "$ORIG_URL" &
+open_page "$SESSION_IMPL" "$IMPL_URL" &
+wait
 
 # Detect-and-hide a preloader/splash overlay (full-viewport fixed element with high z-index).
 # elementFromPoint hits the overlay at every coord otherwise, masking real diffs.
@@ -142,6 +154,7 @@ DISMISS_PRELOADER_JS='(() => {
   return "no preloader detected";
 })()'
 agent-browser --session "$SESSION_ORIG" eval "$DISMISS_PRELOADER_JS" >/dev/null 2>&1 || true
+agent-browser --session "$SESSION_IMPL" eval "$DISMISS_PRELOADER_JS" >/dev/null 2>&1 || true
 
 # ── Scroll context: diff image may be from a cropped section, not viewport origin ──
 # Detect scroll context from diff image filename:
@@ -201,6 +214,7 @@ fi
 if [ -n "$SCROLL_SCRIPT" ]; then
   SCROLL_RESULT=$(agent-browser --session "$SESSION_ORIG" eval "$SCROLL_SCRIPT" 2>/dev/null || echo "scroll failed")
   echo "  Scroll context: $SCROLL_RESULT"
+  agent-browser --session "$SESSION_IMPL" eval "$SCROLL_SCRIPT" >/dev/null 2>&1 || true
   agent-browser --session "$SESSION_ORIG" wait 1000 >/dev/null 2>&1
 fi
 
@@ -222,6 +236,7 @@ if [ "$DIFF_DIR" = "diff" ] && [ "$PARENT_DIR" = "sections" ]; then
     return "hidden " + n + " fixed/sticky elements";
   })()'
   agent-browser --session "$SESSION_ORIG" eval "$HIDE_OVERLAYS_JS" >/dev/null 2>&1 || true
+  agent-browser --session "$SESSION_IMPL" eval "$HIDE_OVERLAYS_JS" >/dev/null 2>&1 || true
 fi
 
 # Build coordinate array for eval
@@ -233,6 +248,22 @@ for line in sys.stdin:
     coords.append({'x': int(x), 'y': int(y)})
 print(json.dumps(coords))
 ")
+
+# ── Step 3: Compare what is painted on top ──
+# Reading only the reference names what is missing, never the clone element that hides it.
+PAINT_JS="$SCRIPT_DIR/lib/paint-owner.mjs"
+printf '%s' "$COORD_JSON" > "$PAINT_DIR/points.json"
+echo "  ▸ Comparing what each page paints at those points..."
+if node "$PAINT_JS" probe "$PAINT_DIR/points.json" | agent-browser --session "$SESSION_ORIG" eval --stdin > "$PAINT_DIR/reference.json" 2>/dev/null \
+  && node "$PAINT_JS" probe "$PAINT_DIR/points.json" "$PAINT_DIR/reference.json" 2>/dev/null \
+    | agent-browser --session "$SESSION_IMPL" eval --stdin > "$PAINT_DIR/clone.json" 2>/dev/null \
+  && node "$PAINT_JS" compare "$PAINT_DIR/reference.json" "$PAINT_DIR/clone.json" > "$PAINT_DIR/findings.txt" 2>/dev/null; then
+  sed 's/^/    /' "$PAINT_DIR/findings.txt"
+  node "$PAINT_JS" compare "$PAINT_DIR/reference.json" "$PAINT_DIR/clone.json" --json > "$PAINT_DIR/paint.json" 2>/dev/null || true
+else
+  echo "    not measured: a page did not return its paint order"
+fi
+echo ""
 
 # Get selectors for elements at each coordinate
 SELECTORS_RAW=$(agent-browser --session "$SESSION_ORIG" eval "(() => {
@@ -283,21 +314,24 @@ echo "$SELECTORS" | while read -r sel; do
 done
 echo ""
 
-# ── Step 3: Run computed-diff on those selectors ──
+# ── Step 4: Run computed-diff on those selectors ──
 echo "  ▸ Running computed-diff on mismatched elements..."
 echo ""
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck disable=SC2086
 SCROLL_Y="$SCROLL_Y" SCROLL_PCT="$SCROLL_PCT" \
   bash "$SCRIPT_DIR/computed-diff.sh" "$SESSION" "$ORIG_URL" "$IMPL_URL" $SELECTORS
 
-# ── Step 4: Save results ──
+# ── Step 5: Save results ──
 if [ -n "$OUTPUT" ]; then
   echo "$SELECTORS" | python3 -c "
 import json, sys
 sels = [l.strip() for l in sys.stdin if l.strip()]
-json.dump({'source': sys.argv[1], 'elements': sels, 'count': len(sels)}, open(sys.argv[2], 'w'), indent=2)
+try:
+    paint = json.load(open(sys.argv[3]))
+except (OSError, ValueError):
+    paint = None
+json.dump({'source': sys.argv[1], 'elements': sels, 'count': len(sels), 'paint': paint}, open(sys.argv[2], 'w'), indent=2)
 print(f'  Saved to {sys.argv[2]}')
-" "$DIFF_IMG" "$OUTPUT"
+" "$DIFF_IMG" "$OUTPUT" "$PAINT_DIR/paint.json"
 fi
