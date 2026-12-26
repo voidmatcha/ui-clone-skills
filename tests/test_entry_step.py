@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from ui_clone.fast import entry_step, qa
+from ui_clone.fast import entry_step, qa, qa_calibration
 from ui_clone.fast.checker_limits import passing_check_agrees
 from ui_clone.fast.repair_plan import _qa_scope_args
 
@@ -35,7 +35,8 @@ def pages(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(entry_step, "_state", lambda s, _sel: dict(state[s]))
     monkeypatch.setattr(qa, "_screenshot", shot)
     monkeypatch.setattr(qa, "_run_agent_browser", click)
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_: True)
+    for module in (qa, qa_calibration):
+        monkeypatch.setattr(module, "wait_intro_settle", lambda *_: True)
     return data
 
 
@@ -161,7 +162,7 @@ def test_unproven_gate_excludes_reload_samples(
 ) -> None:
     row = measure(tmp_path)
     pages["state"]["r"]["state"] = "blocked"
-    monkeypatch.setattr(qa, "_reload", lambda _: None)
+    monkeypatch.setattr(qa_calibration, "_reload", lambda _: None)
     stats: dict[str, Any] = {"reloads": 0}
     assert qa.capture_reload_frames(
         "r", [{"offset": 0}], requested=1, width=1440, slice_dir=tmp_path, ref_root=tmp_path,

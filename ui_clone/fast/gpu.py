@@ -14,7 +14,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ui_clone.fast.qa import gpu_liveness, impl_gpu_surfaces, load_recon, resolve_intro_settle_ms
+from ui_clone.fast.qa import load_recon, resolve_intro_settle_ms
+from ui_clone.fast.qa_gpu import gpu_liveness, impl_gpu_surfaces
 from ui_clone.fast.recon import validate_component
 
 

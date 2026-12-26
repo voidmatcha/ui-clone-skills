@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from ui_clone.fast import qa
+from ui_clone.fast import qa, qa_browser, qa_gpu, qa_health
 from ui_clone.fast import slice as slice_cli
 
 
@@ -189,7 +189,8 @@ def test_blocked_reference_keeps_failure_receipt_without_browser(
         pytest.fail("blocked reference reached the browser")
 
     monkeypatch.setattr(qa, "run_health", forbidden)
-    monkeypatch.setattr(qa, "_run_agent_browser", forbidden)
+    for module in (qa, qa_browser, qa_gpu, qa_health):
+        monkeypatch.setattr(module, "_run_agent_browser", forbidden)
     code = slice_cli.run_slice(
         "https://reference.test", "http://implementation.test", "page", "test",
         width=1440, offsets=[4500], impl_root=impl, ref_root=tmp_path / "ref",

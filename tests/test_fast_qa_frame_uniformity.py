@@ -17,7 +17,16 @@ from PIL import Image, ImageDraw, ImageFont
 
 from ui_clone.fast import checker_limits as cl
 from ui_clone.fast import frame_uniformity as fu
-from ui_clone.fast import qa
+from ui_clone.fast import (
+    qa,
+    qa_browser,
+    qa_calibration,
+    qa_gpu,
+    qa_health,
+    qa_page_state,
+    qa_report,
+    qa_slice,
+)
 
 SIZE = (96, 64)
 
@@ -40,13 +49,15 @@ def no_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbidden(_args: list[str]) -> subprocess.CompletedProcess[str]:
         raise AssertionError("unexpected real agent-browser command")
 
-    monkeypatch.setattr(qa, "_run_agent_browser", forbidden)
-    monkeypatch.setattr(qa, "_visible_video_state", lambda _session: {"status": "captured", "videos": []})
-    monkeypatch.setattr(qa, "_visible_image_state", lambda _session: {"status": "captured", "images": [], "truncated": False})
-    monkeypatch.setattr(qa, "normalize_perpetual_dom_animations", lambda _session: {"ok": True})
-    monkeypatch.setattr(qa, "live_canvas_rects", lambda *_args: [])
-    monkeypatch.setattr(qa, "set_gpu_hidden", lambda *_args: None)
-    monkeypatch.setattr(qa, "wait_slice_settled", lambda *_a, **_k: 0.0)
+    for module in (qa, qa_browser, qa_gpu, qa_health):
+        monkeypatch.setattr(module, "_run_agent_browser", forbidden)
+    monkeypatch.setattr(qa_slice, "_visible_video_state", lambda _session: {"status": "captured", "videos": []})
+    monkeypatch.setattr(qa_page_state, "_visible_image_state", lambda _session: {"status": "captured", "images": [], "truncated": False})
+    monkeypatch.setattr(qa_page_state, "normalize_perpetual_dom_animations", lambda _session: {"ok": True})
+    monkeypatch.setattr(qa_slice, "live_canvas_rects", lambda *_args: [])
+    monkeypatch.setattr(qa_slice, "set_gpu_hidden", lambda *_args: None)
+    for module in (qa, qa_slice):
+        monkeypatch.setattr(module, "wait_slice_settled", lambda *_a, **_k: 0.0)
 
 
 def rounds(toggle: bool, *frames: Image.Image) -> list[Image.Image]:
@@ -79,8 +90,9 @@ class Harness:
             self.settle_calls.append(settle_ms)
             return self.settled
 
-        monkeypatch.setattr(qa, "_screenshot", shot)
-        monkeypatch.setattr(qa, "wait_intro_settle", settle)
+        for module in (qa, qa_page_state):
+            monkeypatch.setattr(module, "_screenshot", shot)
+        monkeypatch.setattr(qa_slice, "wait_intro_settle", settle)
 
     def slice(self, tmp_path: Path, *, toggle: bool, intro_settled: bool = True, settle_ms: int | None = 9000) -> dict[str, Any]:
         return qa.capture_and_compare_slice(
@@ -140,7 +152,7 @@ def test_flat_reference_that_stays_flat_is_unmeasurable_after_one_recapture(
     assert row["pass"] is False and row["status"] == "unmeasurable"
     assert row["reason"] == fu.REASON_REFERENCE_UNIFORM
     assert row["diffFraction"] is None and row["ssim"] is None
-    assert qa.slice_measurement_status(row) == "unmeasurable"
+    assert qa_report.slice_measurement_status(row) == "unmeasurable"
     assert harness.settle_calls == [9000]  # exactly one bounded recapture, using the supplied settle signal
     receipt = row["frameUniformity"]
     assert receipt["outcome"] == "unmeasurable" and receipt["width"] == 1280 and receipt["offset"] == 900
@@ -188,9 +200,9 @@ def test_flat_clone_over_reference_content_stays_a_fail_candidate(
     assert row["frameUniformity"]["reason"] == fu.REASON_IMPLEMENTATION_UNIFORM
     assert row["frameUniformity"]["outcome"] == "fail-candidate"
     assert harness.settle_calls == []  # nothing to recapture on the reference side
-    assert qa.slice_measurement_status(row) == "measured"
+    assert qa_report.slice_measurement_status(row) == "measured"
     # noise-bound must never hide a flat clone frame, even with a blind calibration.
-    assert qa.needs_independent_calibration(row, qa.DEFAULT_SLICE_THRESHOLD, qa.DEFAULT_SSIM_THRESHOLD) is False
+    assert qa_calibration.needs_independent_calibration(row, qa.DEFAULT_SLICE_THRESHOLD, qa.DEFAULT_SSIM_THRESHOLD) is False
     text = qa.build_markdown({"component": "c", "pass": False, "widths": {"1280": {
         "width": 1280, "pass": False, "heightPass": True, "docHeightRef": 1800.0, "docHeightImpl": 1800.0,
         "slices": [{**row, "offset": 900}]}}})
@@ -270,7 +282,7 @@ def test_failed_recapture_keeps_the_flat_first_frame_and_stays_unmeasurable(
             return False
         return real_shot(session, path)
 
-    monkeypatch.setattr(qa, "_screenshot", failing_second_round)
+    monkeypatch.setattr(qa_page_state, "_screenshot", failing_second_round)
     row = harness.slice(tmp_path, toggle=True)
     assert row["status"] == "unmeasurable" and row["reason"] == fu.REASON_REFERENCE_UNIFORM
     assert row["frameUniformity"]["attempts"][1]["captured"] is False
@@ -342,19 +354,19 @@ def test_wait_intro_settle_reports_whether_the_intro_settled(
     monkeypatch.setattr(qa.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(qa.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
     monkeypatch.setenv("UI_CLONE_INTRO_READY_TIMEOUT_MS", "1500")
-    monkeypatch.setattr(qa, "_screenshot", lambda *_a: pytest.fail("pixels cannot certify readiness"))
-    monkeypatch.setattr(qa, "_eval_text", lambda *_a: "null")
+    monkeypatch.setattr(qa_browser, "_screenshot", lambda *_a: pytest.fail("pixels cannot certify readiness"))
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda *_a: "null")
     assert qa.wait_intro_settle("s", tmp_path, 1200) is False
     receipt = json.loads((tmp_path / "intro-readiness.json").read_text())
     assert receipt["status"] == "unmeasurable" and "error" in receipt["observations"][-1]
 
-    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps(
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda *_a: json.dumps(
         {"ready": False, "overlays": [{"selector": "div.overlay-load"}]}))
     assert qa.wait_intro_settle("s", tmp_path, None) is False
     receipt = json.loads((tmp_path / "intro-readiness.json").read_text())
     assert receipt["status"] == "unmeasurable" and receipt["waitedMs"] == 1500
 
-    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps({"ready": True, "overlays": []}))
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda *_a: json.dumps({"ready": True, "overlays": []}))
     assert qa.wait_intro_settle("s", tmp_path, None) is True
     receipt = json.loads((tmp_path / "intro-readiness.json").read_text())
     assert receipt["status"] == "ready" and len(receipt["observations"]) == 2

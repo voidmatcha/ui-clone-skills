@@ -96,7 +96,7 @@ UI_CLONE_VMC_SELF_CALIBRATE_MARGIN="${UI_CLONE_VMC_SELF_CALIBRATE_MARGIN:-0.03}"
 UI_CLONE_VMC_NOISE_BOUND_MARGIN="${UI_CLONE_VMC_NOISE_BOUND_MARGIN:-0.10}"
 # Opt-in canvas hiding (click-state-compare.sh sets this): the fast-QA
 # approach to a live GPU/canvas layer bleeding into an unrelated selector's
-# ROI (ui_clone/fast/qa.py's install_gpu_toggle hides canvas for its DOM
+# ROI (ui_clone/fast/qa_browser.py's install_gpu_toggle hides canvas for its DOM
 # layer the same way; GPU surfaces are verified separately by fast QA's
 # live-context and motion checks, not here). Injects visibility:hidden on
 # every <canvas> before the click action on ref/refcal/impl alike, so a

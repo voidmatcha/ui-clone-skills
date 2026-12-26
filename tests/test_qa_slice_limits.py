@@ -8,15 +8,15 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from ui_clone.fast import qa
+from ui_clone.fast import qa, qa_compare
 
 
 def judge(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, clone: tuple[float, float],
           itself: tuple[float, float]) -> dict[str, Any]:
     """Judge a clone from (changed share, ssim) for the clone and for the reference against itself."""
     changed, scores = iter((clone[0], itself[0])), iter((clone[1], itself[1]))
-    monkeypatch.setattr(qa, "pixel_diff_fraction", lambda *_a, **_k: next(changed))
-    monkeypatch.setattr(qa, "_slice_ssim", lambda *_a: next(scores))
+    monkeypatch.setattr(qa_compare, "pixel_diff_fraction", lambda *_a, **_k: next(changed))
+    monkeypatch.setattr(qa_compare, "_slice_ssim", lambda *_a: next(scores))
     image = Image.new("RGB", (8, 8))
     return qa.compare_slice(
         image, image, calibration_image=image, gpu_rects=[], slice_threshold=qa.DEFAULT_SLICE_THRESHOLD,
@@ -67,4 +67,4 @@ def test_a_change_in_any_one_color_channel_is_counted(channel: int) -> None:
     before = np.zeros((4, 4, 3), dtype=np.float32)
     after = before.copy()
     after[:2, :, channel] = 1.0
-    assert qa.pixel_diff_fraction(before, after) == 0.5
+    assert qa_compare.pixel_diff_fraction(before, after) == 0.5

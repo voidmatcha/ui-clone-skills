@@ -68,7 +68,7 @@ UI_CLONE_VMC_SELF_CALIBRATE="${UI_CLONE_VMC_SELF_CALIBRATE:-1}"
 export UI_CLONE_VMC_SELF_CALIBRATE
 
 # Canvas hiding (video-transition-compare.sh, opt-in there): the fast-QA
-# approach to the same noise source (ui_clone/fast/qa.py's
+# approach to the same noise source (ui_clone/fast/qa_browser.py's
 # install_gpu_toggle hides canvas for its DOM layer the same way) — a live
 # GPU/WebGL canvas bleeding into an unrelated click target's ROI can be
 # non-deterministic enough that self-calibration's margin cannot absorb it

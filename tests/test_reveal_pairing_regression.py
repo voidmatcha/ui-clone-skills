@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from ui_clone.fast import qa_motion as qm
+from ui_clone.fast import qa_reveal, qa_reveal_match
 
 
 @pytest.mark.parametrize("tag", ["NAV", "HEADER", "SECTION", "FOOTER", "FIGURE", "SITE-MENU"])
@@ -35,18 +35,18 @@ globalThis.getComputedStyle = el => ({display:'block',visibility:'visible',opaci
 globalThis.scrollX = 0; globalThis.scrollY = 0;
 process.stdout.write(JSON.stringify([JSON.parse(REF_JS),JSON.parse(IMPL_JS)]));
 """.replace("TAG", json.dumps(tag)).replace(
-        "REF_JS", qm._reveal_candidates_js([]),
-    ).replace("IMPL_JS", qm._TEXT_CANDIDATES_JS)
+        "REF_JS", qa_reveal._reveal_candidates_js([]),
+    ).replace("IMPL_JS", qa_reveal._TEXT_CANDIDATES_JS)
     result = subprocess.run(
         ["node", "-e", harness], capture_output=True, text=True, check=True, timeout=10,
     )
     ref, impl = json.loads(result.stdout)
     assert [candidate["tag"] for candidate in ref] == [tag.lower()]
     assert [candidate["tag"] for candidate in impl] == [tag.lower(), "div"]
-    assert qm.match_reveal_by_text(ref, impl) == {0: 0}
+    assert qa_reveal_match.match_reveal_by_text(ref, impl) == {0: 0}
 
     revealed = {"opacity": 1, "transform": "none"}
     hidden = {"opacity": impl[0]["opacity"], "transform": impl[0]["transform"]}
-    assert qm.reveal_verdict([hidden, revealed], [hidden, revealed])[0] == "pass"
+    assert qa_reveal_match.reveal_verdict([hidden, revealed], [hidden, revealed])[0] == "pass"
     # A real static implementation remains a failure despite matching the tag.
-    assert qm.reveal_verdict([hidden, revealed], [revealed, revealed])[0] == "fail"
+    assert qa_reveal_match.reveal_verdict([hidden, revealed], [revealed, revealed])[0] == "fail"

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from ui_clone.fast import quick
+from ui_clone.fast import qa_report, quick
 
 
 def wire(monkeypatch: pytest.MonkeyPatch, status: int = 0) -> tuple[list[list[str]], list[dict[str, Any]]]:
@@ -105,7 +105,7 @@ def test_clone_handoff_requires_measured_section(
 
 def test_url_diagnostic_cannot_claim_completion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     report: dict[str, Any] = {'scope': {'diagnosticOnly': True}, 'pass': True}
-    monkeypatch.setattr(quick.qa.motion_receipts, 'final_completion', lambda *args: {'tier': 'PASS'})
+    monkeypatch.setattr(qa_report.motion_receipts, 'final_completion', lambda *args: {'tier': 'PASS'})
     quick.qa.refresh_completion(report, tmp_path, graded_by={'test': True})
     assert report['verdict'] == report['scope']['completionTier'] == 'INCOMPLETE'
     assert report['pass'] is True

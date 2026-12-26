@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from ui_clone.fast import qa
+from ui_clone.fast import qa, qa_calibration, qa_compare
 
 
 @pytest.mark.parametrize(
@@ -24,14 +24,14 @@ def test_rendered_reload_bounds_failure_without_passing(
 ) -> None:
     ref = tmp_path / "ref.png"
     Image.new("RGB", (16, 16), "black").save(ref)
-    monkeypatch.setattr(qa, "multiscale_ssim", lambda _ref, _reload: reload_ssim)
+    monkeypatch.setattr(qa_compare, "multiscale_ssim", lambda _ref, _reload: reload_ssim)
     from ui_clone import section_palette
     monkeypatch.setattr(section_palette, "dominant_colors_from_path", lambda path: [str(path)])
     monkeypatch.setattr(section_palette, "palette_distance", lambda _ref, _reload: reload_palette)
     row: dict[str, Any] = {"offset": 0, "pass": False, "domPass": True,
            "rendered": {"pass": False, "ssim": clone_ssim, "paletteDistance": clone_palette,
                         "paletteChecked": True, "refPath": str(ref)}}
-    qa.apply_rendered_reload_calibration(row, [(Image.new("RGB", (16, 16), "white"), None)],
+    qa_calibration.apply_rendered_reload_calibration(row, [(Image.new("RGB", (16, 16), "white"), None)],
                                          slice_dir=tmp_path, requested=3)
     assert (row.get("status") == "noise-bound") is expected
     assert row["pass"] is False and row["rendered"]["pass"] is False
@@ -41,10 +41,10 @@ def test_rendered_reload_bounds_failure_without_passing(
 def test_rendered_noise_does_not_hide_dom_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ref = tmp_path / "ref.png"
     Image.new("RGB", (16, 16)).save(ref)
-    monkeypatch.setattr(qa, "multiscale_ssim", lambda _ref, _reload: 0.3)
+    monkeypatch.setattr(qa_compare, "multiscale_ssim", lambda _ref, _reload: 0.3)
     row: dict[str, Any] = {"offset": 0, "pass": False, "domPass": False,
            "rendered": {"pass": False, "ssim": 0.4, "paletteChecked": False, "refPath": str(ref)}}
-    qa.apply_rendered_reload_calibration(row, [(Image.new("RGB", (16, 16)), None)],
+    qa_calibration.apply_rendered_reload_calibration(row, [(Image.new("RGB", (16, 16)), None)],
                                          slice_dir=tmp_path, requested=1)
     assert row["rendered"]["status"] == "noise-bound"
     assert row.get("status") is None and row["pass"] is False

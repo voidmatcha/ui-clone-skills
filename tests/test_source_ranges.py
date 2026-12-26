@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from ui_clone.fast import qa, repair_plan, source_ranges, stochastic
+from ui_clone.fast import qa, qa_report, repair_plan, source_ranges, stochastic
 
 
 def recs(text: str) -> list[dict[str, Any]]:
@@ -150,7 +150,7 @@ def test_no_source_compare_line_for_deterministic_pages() -> None:
 
 
 def plan(widths: dict[str, Any], tmp_path: Path) -> list[dict[str, Any]]:
-    stoch = qa.stochastic_summary(widths)
+    stoch = qa_report.stochastic_summary(widths)
     data = {"pass": False, "health": {"pass": True, "checks": []}, "gpu": [], "widths": widths, "stochastic": stoch}
     return repair_plan._failed_fast_qa(data, qa_path=tmp_path / "q.json", ref_url="r", impl_url="i", component="c",
                                        session="s", ref_root=tmp_path, impl_root=None)

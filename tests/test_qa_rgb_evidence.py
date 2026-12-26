@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from ui_clone.fast import checker_limits, qa
+from ui_clone.fast import checker_limits, qa, qa_compare
 
 
 def compare(tmp_path: Path, candidate: Image.Image, *, mask: bool = False) -> dict[str, Any]:
@@ -43,7 +43,7 @@ def test_slice_rejects_invalid_similarity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: float, selfcal: bool,
 ) -> None:
     values = iter((1.0, bad) if selfcal else (bad, 1.0))
-    monkeypatch.setattr(qa, "multiscale_ssim", lambda *_: next(values))
+    monkeypatch.setattr(qa_compare, "multiscale_ssim", lambda *_: next(values))
     with pytest.raises(ValueError, match="SSIM"):
         compare(tmp_path, Image.new("RGB", (64, 64), "black"))
 
@@ -60,7 +60,7 @@ def test_calibrated_threshold_preserves_boundary_pass(
 ) -> None:
     # Rounding this calibrated bound to 0.9 would contradict the original verdict.
     values = iter((0.89998, 0.90996))
-    monkeypatch.setattr(qa, "multiscale_ssim", lambda *_: next(values))
+    monkeypatch.setattr(qa_compare, "multiscale_ssim", lambda *_: next(values))
     row = compare(tmp_path, Image.new("RGB", (64, 64), "black"))
     assert row["pass"] and row["widened"]
     assert row["effectiveSsimThreshold"] == pytest.approx(0.89996)

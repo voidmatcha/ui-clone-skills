@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from ui_clone.fast import hover_routes, qa_motion
+from ui_clone.fast import hover_routes, qa_hover
 
 
 def _evaluate(script: str, fixture: str) -> Any:
@@ -23,7 +23,7 @@ def _evaluate(script: str, fixture: str) -> Any:
 def _discovery_script() -> str:
     scripts: list[str] = []
     qa = SimpleNamespace(_eval_text=lambda session, code: scripts.append(code), _unwrap_eval_json=lambda _: None)
-    assert qa_motion._hover_disclosure(qa, "ref", ".item") is None
+    assert qa_hover._hover_disclosure(qa, "ref", ".item") is None
     return scripts[0]
 
 
@@ -168,12 +168,12 @@ def test_paired_expanded_label_is_bound_before_restoration(
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(hover_routes, "_observe", observe)
-    monkeypatch.setattr(qa_motion, "_hover_disclosure", lambda *args: {
+    monkeypatch.setattr(qa_hover, "_hover_disclosure", lambda *args: {
         "selector": "button", "panel": "#panel", "name": "Show all", "url": "https://example.org",
     })
-    monkeypatch.setattr(qa_motion, "_observe_transition", lambda row, *args: row.update(outcome="pass"))
+    monkeypatch.setattr(qa_hover, "_observe_transition", lambda row, *args: row.update(outcome="pass"))
     row: dict[str, Any] = {"selector": "#panel"}
-    assert qa_motion._observe_disclosed_transition(
+    assert qa_hover._observe_disclosed_transition(
         row, "ref", "impl", SimpleNamespace(_run_agent_browser=perform)
     )
     if label == "different":

@@ -9,7 +9,7 @@ from typing import Any
 
 from PIL import Image
 
-from ui_clone.fast import qa, repair_plan, stochastic
+from ui_clone.fast import qa, qa_calibration, repair_plan, stochastic
 
 
 def row(offset: int, clone: float, reloads: list[float] | None = None, *, graded: bool = True,
@@ -33,7 +33,7 @@ def stochastic_rows(scale: float = 1.0) -> list[dict[str, Any]]:
 
 
 def test_constant_margin_matches_noise_bound_margin() -> None:
-    assert stochastic.NOISE_BOUND_DIFF_MARGIN == qa.NOISE_BOUND_DIFF_MARGIN
+    assert stochastic.NOISE_BOUND_DIFF_MARGIN == qa_calibration.NOISE_BOUND_DIFF_MARGIN
 
 
 def test_detection_true_on_real_shaped_rows() -> None:
@@ -204,9 +204,9 @@ def test_clone_reload_diffs_are_recorded_against_the_clone_frame(tmp_path: Path)
 
 
 def test_envelope_verdict_is_off_by_default_but_detection_is_reported(monkeypatch: Any) -> None:
-    monkeypatch.delenv(qa.ENVELOPE_ENV, raising=False)
+    monkeypatch.delenv(qa_calibration.ENVELOPE_ENV, raising=False)
     assert qa.envelope_enabled() is False
-    monkeypatch.setenv(qa.ENVELOPE_ENV, "1")
+    monkeypatch.setenv(qa_calibration.ENVELOPE_ENV, "1")
     assert qa.envelope_enabled() is True
     wr = {**width_with(None, stochastic_rows()), "stochastic": {"stochastic": True}}
     report = qa.build_report("c", "r", "i", {"1280": wr}, [], {"pass": True, "checks": []})

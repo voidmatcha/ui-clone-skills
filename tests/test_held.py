@@ -217,7 +217,7 @@ a:hover b{{transform:translateX(500px)}}</style><div id="i"></div>{link}"""
 
 
 def test_the_qa_report_points_to_this_command_only_when_a_slice_failed() -> None:
-    from ui_clone.fast.qa import build_markdown
+    from ui_clone.fast.qa_report import build_markdown
 
     def text(passed: bool) -> str:
         row = {"offset": 0, "pass": passed, "ssim": 0.5, "diffFraction": 0.5}

@@ -10,14 +10,14 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from ui_clone.fast import intro_readiness, qa
+from ui_clone.fast import intro_readiness, qa, qa_browser, qa_calibration, qa_gpu, qa_health
 
 
 def _clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     now = [0.0]
     monkeypatch.setattr(qa.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(qa.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
-    monkeypatch.setattr(qa, "_screenshot", lambda *_a: pytest.fail("pixels do not prove readiness"))
+    monkeypatch.setattr(qa_browser, "_screenshot", lambda *_a: pytest.fail("pixels do not prove readiness"))
     return now
 
 
@@ -30,7 +30,7 @@ def test_recon_4051ms_does_not_certify_static_loader(
     def evaluate(*_a: Any) -> str:
         ready = now[0] >= ready_at
         return json.dumps({"ready": ready, "overlays": [] if ready else [{"selector": "div.experience-loader"}]})
-    monkeypatch.setattr(qa, "_eval_text", evaluate)
+    monkeypatch.setattr(qa_browser, "_eval_text", evaluate)
     assert qa.wait_intro_settle("ref", tmp_path, 4051) is expected
     receipt = json.loads((tmp_path / "intro-readiness.json").read_text())
     assert receipt["status"] == ("ready" if expected else "unmeasurable")
@@ -41,7 +41,7 @@ def test_recon_4051ms_does_not_certify_static_loader(
 @pytest.mark.parametrize("sample", [None, {}, {"ready": "true", "overlays": []}])
 def test_probe_unavailable_is_not_ready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sample: Any) -> None:
     _clock(monkeypatch)
-    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps(sample))
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda *_a: json.dumps(sample))
     assert qa.wait_intro_settle("ref", tmp_path, None) is False
     assert "error" in json.loads((tmp_path / "intro-readiness.json").read_text())["observations"][-1]
 
@@ -57,7 +57,7 @@ def test_contradictory_probe_is_not_ready(
 ) -> None:
     _clock(monkeypatch)
     monkeypatch.setenv("UI_CLONE_INTRO_READY_TIMEOUT_MS", "300")
-    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps(sample))
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda *_a: json.dumps(sample))
     assert qa.wait_intro_settle("ref", tmp_path, None) is False
     assert json.loads((tmp_path / "intro-readiness.json").read_text())["status"] == "unmeasurable"
 
@@ -125,9 +125,9 @@ def test_width_stops_before_measurements_if_either_intro_unready(
 
 
 def test_unready_reload_is_excluded_from_calibration(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(qa, "_reload", lambda *_a: None)
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: False)
-    monkeypatch.setattr(qa, "install_gpu_toggle", lambda *_a: pytest.fail("unready sample must not be captured"))
+    monkeypatch.setattr(qa_calibration, "_reload", lambda *_a: None)
+    monkeypatch.setattr(qa_calibration, "wait_intro_settle", lambda *_a: False)
+    monkeypatch.setattr(qa_calibration, "install_gpu_toggle", lambda *_a: pytest.fail("unready sample must not be captured"))
     stats: dict[str, Any] = {"reloads": 0}
     assert qa.capture_reload_frames("ref", [{"offset": 0}], requested=2, width=1440,
         slice_dir=tmp_path, ref_root=tmp_path, gpu_selectors=[], hidden=False, intro_settle_ms=4051, stats=stats) == [[]]
@@ -135,11 +135,11 @@ def test_unready_reload_is_excluded_from_calibration(monkeypatch: pytest.MonkeyP
 
 
 def test_health_stops_before_blank_check_when_intro_unready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(qa, "_fetch_impl_page", lambda *_a: (200, "<html>ok</html>", None))
-    monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa_health, "_fetch_impl_page", lambda *_a: (200, "<html>ok</html>", None))
+    monkeypatch.setattr(qa_health, "_open_at_width", lambda *_a: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: False)
-    monkeypatch.setattr(qa, "_screenshot", lambda *_a: pytest.fail("unready screenshot must not be graded"))
+    monkeypatch.setattr(qa_health, "wait_intro_settle", lambda *_a: False)
+    monkeypatch.setattr(qa_health, "_screenshot", lambda *_a: pytest.fail("unready screenshot must not be graded"))
     result = qa.run_health("ref", "impl", "https://ref", "http://impl", tmp_path,
                            impl_root=None, intro_settle_ms=4051)
     assert result["pass"] is False
@@ -147,10 +147,10 @@ def test_health_stops_before_blank_check_when_intro_unready(monkeypatch: pytest.
 
 
 def test_gpu_stops_before_frame_capture_when_intro_unready(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa_gpu, "_open_at_width", lambda *_a: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: False)
-    monkeypatch.setattr(qa, "capture_motion_frames", lambda *_a, **_k: pytest.fail("unready GPU frames"))
+    monkeypatch.setattr(qa_gpu, "wait_intro_settle", lambda *_a: False)
+    monkeypatch.setattr(qa_gpu, "capture_motion_frames", lambda *_a, **_k: pytest.fail("unready GPU frames"))
     result = qa.check_gpu_surface("ref", "impl", {
         "selector": "canvas", "bbox": {"x": 0, "y": 0, "width": 1440, "height": 900},
     }, tmp_path, ref_url="https://ref", impl_url="http://impl")
@@ -164,9 +164,9 @@ def test_variant_reload_cannot_align_loader_pixels(monkeypatch: pytest.MonkeyPat
         shots.append(session)
         Image.new("RGB", (10, 10), "red" if session == "impl" else "blue").save(path)
         return True
-    monkeypatch.setattr(qa, "_screenshot", screenshot)
-    monkeypatch.setattr(qa, "_reload", lambda *_a: None)
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: False)
+    monkeypatch.setattr(qa_browser, "_screenshot", screenshot)
+    monkeypatch.setattr(qa_browser, "_reload", lambda *_a: None)
+    monkeypatch.setattr(qa_browser, "wait_intro_settle", lambda *_a: False)
     result = qa.align_reference_variant("ref", "impl", tmp_path, 4051)
     assert result["unmeasurable"] is True
     assert result["aligned"] is False
@@ -175,11 +175,11 @@ def test_variant_reload_cannot_align_loader_pixels(monkeypatch: pytest.MonkeyPat
 
 def test_gpu_liveness_cannot_certify_context_behind_loader(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     commands: list[list[str]] = []
-    monkeypatch.setattr(qa, "_run_agent_browser", lambda args: commands.append(args))
-    monkeypatch.setattr(qa, "_set_viewport", lambda *_a: None)
-    monkeypatch.setattr(qa, "_reload", lambda *_a: None)
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: False)
-    monkeypatch.setattr(qa, "_eval_text", lambda *_a: pytest.fail("context probe before readiness"))
+    monkeypatch.setattr(qa_gpu, "_run_agent_browser", lambda args: commands.append(args))
+    monkeypatch.setattr(qa_gpu, "_set_viewport", lambda *_a: None)
+    monkeypatch.setattr(qa_gpu, "_reload", lambda *_a: None)
+    monkeypatch.setattr(qa_gpu, "wait_intro_settle", lambda *_a: False)
+    monkeypatch.setattr(qa_gpu, "_eval_text", lambda *_a: pytest.fail("context probe before readiness"))
     assert qa.impl_gpu_surfaces("impl", "http://impl", tmp_path / "init.js", 4051) is None
     assert commands[-1][-1] == "close"
 
@@ -190,13 +190,13 @@ def test_minimum_delay_preserves_two_clear_observation_budget(
 ) -> None:
     now = _clock(monkeypatch)
     monkeypatch.setenv("UI_CLONE_INTRO_READY_TIMEOUT_MS", "15000")
-    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps({"ready": True, "overlays": []}))
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda *_a: json.dumps({"ready": True, "overlays": []}))
     assert qa.wait_intro_settle("ref", tmp_path, settle_ms) is True
     receipt = json.loads((tmp_path / "intro-readiness.json").read_text())
     assert len(receipt["observations"]) == 2
     assert receipt["minimumWaitMs"] == 15000
-    assert receipt["observedMs"] == qa.INTRO_SETTLE_POLL_MS
-    assert now[0] == pytest.approx(15 + qa.INTRO_SETTLE_POLL_MS / 1000)
+    assert receipt["observedMs"] == qa_browser.INTRO_SETTLE_POLL_MS
+    assert now[0] == pytest.approx(15 + qa_browser.INTRO_SETTLE_POLL_MS / 1000)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node unavailable")

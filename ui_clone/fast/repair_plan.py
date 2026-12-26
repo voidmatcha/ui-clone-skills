@@ -16,11 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from ui_clone.fast import checker_limits, frame_uniformity, motion_receipts
-from ui_clone.fast.qa import (
-    failed_reference_calibration,
-    is_geometry_noise_candidate,
-    slice_measurement_status,
-)
+from ui_clone.fast.checker_limits import failed_reference_calibration
+from ui_clone.fast.qa_page_state import is_geometry_noise_candidate
+from ui_clone.fast.qa_report import slice_measurement_status
 from ui_clone.fast.recon import validate_component
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

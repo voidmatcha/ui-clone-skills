@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ui_clone.fast import hover_routes, qa_motion
+from ui_clone.fast import hover_routes, qa_hover, qa_motion
 
 
 def probe(reference: dict | None = None, *, blocked: bool = False) -> dict:
@@ -24,7 +24,7 @@ def probe(reference: dict | None = None, *, blocked: bool = False) -> dict:
     globalThis.scrollTo=()=>{};globalThis.setTimeout=cb=>cb();
     globalThis.getComputedStyle=()=>({display:'block',visibility:'visible',opacity:'1'});
     """.replace("BLOCKED", json.dumps(blocked))
-    script = qa_motion._hover_prepare_js(".veil", reference)
+    script = qa_hover._hover_prepare_js(".veil", reference)
     result = subprocess.run(
         ["node"],
         input="(async()=>{" + fixture + "console.log(JSON.stringify(await " + script + "));})()",
@@ -58,7 +58,7 @@ def test_no_implicit_plans(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_wrong_url_refuses_even_a_visible_owner() -> None:
     if not shutil.which("node"):
         pytest.skip("Node needed for the browser fixture")
-    script = qa_motion._hover_prepare_js(
+    script = qa_hover._hover_prepare_js(
         ".photo", route={"url": "https://right.example/", "owner": "a"}
     )
     result = subprocess.run(
@@ -80,7 +80,7 @@ def test_explicit_missing_target_is_not_a_skip(monkeypatch: pytest.MonkeyPatch) 
         "load",
         lambda _: {"urls": ["https://a", "https://b"], "routes": {".veil": {"owner": "a"}}},
     )
-    monkeypatch.setattr(qa_motion, "_measure_hover_delta", lambda *args, **kwargs: None)
+    monkeypatch.setattr(qa_hover, "_measure_hover_delta", lambda *args, **kwargs: None)
     row = qa_motion._run_transition_fires(
         "a", "b", {"transitions": [{"target": ".veil", "property": "opacity"}]}, None
     )
@@ -109,7 +109,7 @@ def test_decorative_foreground_requires_region_and_hit_proof(defect: str | None)
     globalThis.scrollTo=()=>{};globalThis.setTimeout=cb=>cb();
     globalThis.getComputedStyle=el=>({display:'block',visibility:'visible',opacity:'1',pointerEvents:el===img&&defect!=='opaque-input'?'none':'auto'});
     """.replace("DEFECT", json.dumps(defect))
-    script = qa_motion._hover_prepare_js(
+    script = qa_hover._hover_prepare_js(
         "img", route={"url": "https://right.example/", "foreground": "h1 span"}
     )
     result = subprocess.run(
@@ -228,7 +228,7 @@ def test_failed_route_retains_failure_and_other_entries(
         raise ValueError(problem)
 
     monkeypatch.setattr(hover_routes, "apply", prepare)
-    monkeypatch.setattr(qa_motion, "_measure_hover_delta", lambda *a, **k: None)
+    monkeypatch.setattr(qa_hover, "_measure_hover_delta", lambda *a, **k: None)
     row = qa_motion._run_transition_fires(
         "ref",
         "impl",
@@ -256,7 +256,7 @@ def test_phase_requires_equal_input_and_receipts(
             receipt.pop(mismatch)
         return True, {"opacity": "0", "_hover": receipt}, {"opacity": "1"}
 
-    monkeypatch.setattr(qa_motion, "_measure_hover_delta", measure)
+    monkeypatch.setattr(qa_hover, "_measure_hover_delta", measure)
     entry: dict = {
         "selector": "a",
         "route": {
@@ -264,7 +264,7 @@ def test_phase_requires_equal_input_and_receipts(
             "configuration": {"phase": {"selector": ".on", "settleMs": 400}},
         },
     }
-    qa_motion._observe_transition(entry, "ref", "impl", None)
+    qa_hover._observe_transition(entry, "ref", "impl", None)
     assert entry["outcome"] == ("unmeasurable" if mismatch else "pass")
 
 
@@ -287,7 +287,7 @@ def test_previous_offscreen_scan_cannot_change_phase_start(monkeypatch: pytest.M
     )
     monkeypatch.setattr(hover_routes, "await_phase", sample)
     for s in y:
-        qa_motion._measure_hover_delta(
+        qa_hover._measure_hover_delta(
             s, ".slide a", qa, route={"phase": {"selector": ".active", "settleMs": 500}}
         )
     assert history == [0, 0]
@@ -305,12 +305,12 @@ def test_unchanged_paired_hover_never_becomes_positive(
             {"opacity": "0" if fired else "1"},
         )
 
-    monkeypatch.setattr(qa_motion, "_measure_hover_delta", measure)
+    monkeypatch.setattr(qa_hover, "_measure_hover_delta", measure)
     entry: dict = {
         "selector": "img",
         "route": {"urls": ["https://a", "https://b"], "configuration": {"owner": "a"}},
     }
-    qa_motion._observe_transition(entry, "ref", "impl", None)
+    qa_hover._observe_transition(entry, "ref", "impl", None)
     assert entry["outcome"] == ("fail" if changed else "skip")
 
 
@@ -330,7 +330,7 @@ def test_smooth_return_before_hover_selection(continuous: bool) -> None:
     globalThis.document={querySelectorAll:s=>s==='.fixed'?[el]:[],elementFromPoint:()=>el};
     globalThis.getComputedStyle=()=>({display:'block',visibility:'visible',opacity:'1'});
     """.replace("CONTINUOUS", json.dumps(continuous))
-    script = qa_motion._hover_prepare_js(".fixed")
+    script = qa_hover._hover_prepare_js(".fixed")
     result = subprocess.run(
         ["node"],
         input="(async()=>{" + code + "console.log(JSON.stringify(await " + script + "));})()",
@@ -369,7 +369,7 @@ def test_nested_panel_replays_centering_before_matching_native_hit() -> None:
     """
 
     def run(reference: dict | None = None, *, drift: bool = False) -> dict:
-        script = qa_motion._hover_prepare_js(".item", reference)
+        script = qa_hover._hover_prepare_js(".item", reference)
         setup = fixture.replace("inner=191", "inner=170") if drift else fixture
         result = subprocess.run(
             ["node"],

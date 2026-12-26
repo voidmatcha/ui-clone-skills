@@ -229,7 +229,7 @@ _IMAGES_JS = """(() => {
 
 def _basename(src: str) -> str:
     """Asset file name with url(), query, and fragment stripped; same idea as
-    qa._image_pair_signatures so clone-hosted copies pair with the reference."""
+    qa_page_state._image_pair_signatures so clone-hosted copies pair with the reference."""
     match = re.search(r"url\(\s*[\"']?([^\"')]+)", src)
     url = match.group(1) if match else src
     name = url.split("#", 1)[0].split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]

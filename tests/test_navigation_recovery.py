@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from ui_clone.fast import click_probe, navigation_recovery, qa
+from ui_clone.fast import click_probe, navigation_recovery, qa, qa_browser
 from ui_clone.fast.navigation_recovery import NavigationTimeout, NavResult
 
 TIMEOUT = "Operation timed out. The page may still be loading or the element may not exist."
@@ -107,9 +107,9 @@ class QaCli:
 
 def test_qa_open_timeout_with_document_continues_and_records(monkeypatch: pytest.MonkeyPatch) -> None:
     cli = QaCli([1], {**COMMITTED, "readyState": "complete"})
-    monkeypatch.setattr(qa, "_run_agent_browser", cli)
+    monkeypatch.setattr(qa_browser, "_run_agent_browser", cli)
     qa.NAVIGATION_EVENTS.clear()
-    qa._open("ref", "https://example.com/")
+    qa_browser._open("ref", "https://example.com/")
     assert sum(1 for c in cli.calls if "open" in c) == 1
     assert qa.NAVIGATION_EVENTS[0]["recovery"] == "continued-without-retry"
     assert qa.NAVIGATION_EVENTS[0]["session"] == "ref"
@@ -117,7 +117,7 @@ def test_qa_open_timeout_with_document_continues_and_records(monkeypatch: pytest
 
 def test_qa_reload_timeout_without_document_retries_then_records_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     cli = QaCli([1, 1], BLANK)
-    monkeypatch.setattr(qa, "_run_agent_browser", cli)
+    monkeypatch.setattr(qa_browser, "_run_agent_browser", cli)
     monkeypatch.setattr(navigation_recovery.time, "sleep", lambda _s: None)
     qa.NAVIGATION_EVENTS.clear()
     qa._reload("ref")

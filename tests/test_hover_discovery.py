@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from ui_clone.fast import qa_motion
+from ui_clone.fast import qa_hover
 
 
 def discovery_script() -> str:
@@ -23,7 +23,7 @@ def discovery_script() -> str:
             return None
 
     reader = Reader()
-    assert qa_motion._hover_disclosure(reader, "ref", "#target") is None
+    assert qa_hover._hover_disclosure(reader, "ref", "#target") is None
     return reader.script
 
 
@@ -77,7 +77,7 @@ def test_browser_disclosure_requires_a_unique_safe_hittable_control(defect: str 
     """
     program = program.replace("BROWSER", json.dumps(browser)).replace("DEFECT", json.dumps(defect))
     program = program.replace("SCRIPT", json.dumps(discovery_script())).replace(
-        "PREPARE", json.dumps(qa_motion._hover_prepare_js("#target"))
+        "PREPARE", json.dumps(qa_hover._hover_prepare_js("#target"))
     )
     result = subprocess.run(["node"], input=program, text=True, capture_output=True, timeout=35)
     if "Cannot find module 'playwright-core'" in result.stderr:
@@ -86,18 +86,18 @@ def test_browser_disclosure_requires_a_unique_safe_hittable_control(defect: str 
 
 
 def test_disclosure_preserves_original_unknown_when_reference_has_no_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qa_motion, "_hover_disclosure", lambda *args: None)
+    monkeypatch.setattr(qa_hover, "_hover_disclosure", lambda *args: None)
     row: dict[str, Any] = {"selector": ".loader"}
-    assert qa_motion._observe_disclosed_transition(row, "ref", "impl", None) is False
+    assert qa_hover._observe_disclosed_transition(row, "ref", "impl", None) is False
     assert row == {"selector": ".loader"}
 
 
 def test_missing_implementation_disclosure_stays_unmeasurable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("UI_CLONE_DISCOVER_DISCLOSURES", "1")
     reference = {"url": "https://ref.example", "selector": "button", "panel": "nav", "name": "Menu"}
-    monkeypatch.setattr(qa_motion, "_hover_disclosure", lambda qa, session, selector: reference if session == "ref" else None)
+    monkeypatch.setattr(qa_hover, "_hover_disclosure", lambda qa, session, selector: reference if session == "ref" else None)
     row: dict[str, Any] = {"selector": "#target"}
-    assert qa_motion._observe_disclosed_transition(row, "ref", "impl", None)
+    assert qa_hover._observe_disclosed_transition(row, "ref", "impl", None)
     assert row["outcome"] == "unmeasurable"
     assert row["discovery"]["implementation"] is None
 
@@ -111,16 +111,16 @@ def test_discovered_route_reuses_comparison_and_restores_panel(monkeypatch: pyte
 
     monkeypatch.setenv("UI_CLONE_DISCOVER_DISCLOSURES", "1")
     actions: list[str] = []
-    monkeypatch.setattr(qa_motion, "_hover_disclosure", discovery)
+    monkeypatch.setattr(qa_hover, "_hover_disclosure", discovery)
     monkeypatch.setattr(hover_routes, "apply", lambda qa, sessions, urls, step, receipts: actions.append(step["action"]))
 
     def observe(row: dict[str, Any], *args: Any) -> None:
         assert row["route"]["discovered"] is True
         row.update(outcome="fail" if dead else "pass", reason="dead transition" if dead else "matched")
 
-    monkeypatch.setattr(qa_motion, "_observe_transition", observe)
+    monkeypatch.setattr(qa_hover, "_observe_transition", observe)
     row: dict[str, Any] = {"selector": "#target"}
-    assert qa_motion._observe_disclosed_transition(row, "ref", "impl", SimpleNamespace())
+    assert qa_hover._observe_disclosed_transition(row, "ref", "impl", SimpleNamespace())
     assert actions == ["open", "close"]
     assert row["outcome"] == ("fail" if dead else "pass")
 
@@ -146,7 +146,7 @@ def test_parent_hover_owner_is_proven_and_replayed(defect: str | None, replay: b
                  "inputIdentity": {"tag": "BUTTON", "owner": "BUTTON", "name": "Menu"}, "scrollY": 0, "anchor": [.5, .5]}
     if not replay and defect == "wrong-name":
         pytest.skip("A name becomes comparable after reference discovery")
-    program = "(async()=>{"+fixture+"console.log(JSON.stringify(await "+qa_motion._hover_prepare_js(".label", reference if replay else None)+"));})()"
+    program = "(async()=>{"+fixture+"console.log(JSON.stringify(await "+qa_hover._hover_prepare_js(".label", reference if replay else None)+"));})()"
     result = subprocess.run(["node"], input=program, text=True, capture_output=True, timeout=10, check=True)
     row = json.loads(result.stdout)
     assert row["status"] == ("unmeasurable" if defect else "ready")
@@ -159,12 +159,12 @@ def test_default_discovery_only_observes_and_never_clicks(monkeypatch: pytest.Mo
 
     monkeypatch.delenv("UI_CLONE_DISCOVER_DISCLOSURES", raising=False)
     value = {"url": "https://example.org/", "selector": "button", "panel": "nav", "name": "Checkout"}
-    monkeypatch.setattr(qa_motion, "_hover_disclosure", lambda *args: value)
+    monkeypatch.setattr(qa_hover, "_hover_disclosure", lambda *args: value)
     def click(*args: Any) -> None:
         raise AssertionError("No discovery clicks permitted by default")
     monkeypatch.setattr(hover_routes, "apply", click)
     entry: dict[str, Any] = {"selector": "#target"}
-    assert qa_motion._observe_disclosed_transition(entry, "ref", "impl", None)
+    assert qa_hover._observe_disclosed_transition(entry, "ref", "impl", None)
     assert entry["discovery"]["actionsEnabled"] is False
     assert entry["outcome"] == "unmeasurable" and "route" not in entry
 
@@ -175,14 +175,14 @@ def test_failed_disclosure_retains_restoration_limit(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setenv("UI_CLONE_DISCOVER_DISCLOSURES", "1")
     value = {"url": "https://example.org/", "selector": "button", "panel": "nav", "name": "Menu"}
-    monkeypatch.setattr(qa_motion, "_hover_disclosure", lambda *args: value)
+    monkeypatch.setattr(qa_hover, "_hover_disclosure", lambda *args: value)
     def apply(qa: Any, sessions: Any, urls: Any, step: Any, receipts: Any) -> None:
         receipts.append({"action": step["action"]})
         if step["action"] == failed_action:
             raise ValueError("control moved or changed identity")
     monkeypatch.setattr(hover_routes, "apply", apply)
-    monkeypatch.setattr(qa_motion, "_observe_transition", lambda entry, *args: entry.update(outcome="pass"))
+    monkeypatch.setattr(qa_hover, "_observe_transition", lambda entry, *args: entry.update(outcome="pass"))
     entry: dict[str, Any] = {"selector": "#target"}
-    assert qa_motion._observe_disclosed_transition(entry, "ref", "impl", None)
+    assert qa_hover._observe_disclosed_transition(entry, "ref", "impl", None)
     assert entry["outcome"] == "unmeasurable"
     assert entry["restoration"]["status"] == "unmeasurable"

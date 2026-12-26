@@ -20,7 +20,11 @@ import numpy as np
 from PIL import Image
 
 from ui_clone.fast import scroll_driver
-from ui_clone.fast.qa import DEFAULT_SLICE_THRESHOLD, DEFAULT_SSIM_THRESHOLD, pixel_diff_fraction
+from ui_clone.fast.qa_compare import (
+    DEFAULT_SLICE_THRESHOLD,
+    DEFAULT_SSIM_THRESHOLD,
+    pixel_diff_fraction,
+)
 from ui_clone.metrics import multiscale_ssim
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "verify" / "capture-held.mjs"

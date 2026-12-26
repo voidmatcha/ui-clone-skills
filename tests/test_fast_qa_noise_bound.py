@@ -13,7 +13,16 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from ui_clone.fast import qa, repair_plan
+from ui_clone.fast import (
+    qa,
+    qa_browser,
+    qa_calibration,
+    qa_gpu,
+    qa_health,
+    qa_page_state,
+    qa_report,
+    repair_plan,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -21,7 +30,8 @@ def no_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbidden(_args: list[str]) -> subprocess.CompletedProcess[str]:
         raise AssertionError("unexpected real agent-browser command")
 
-    monkeypatch.setattr(qa, "_run_agent_browser", forbidden)
+    for module in (qa, qa_browser, qa_gpu, qa_health):
+        monkeypatch.setattr(module, "_run_agent_browser", forbidden)
 
 
 @pytest.fixture(autouse=True)
@@ -47,7 +57,7 @@ def failing_row(tmp_path: Path, impl: Image.Image, **extra: Any) -> dict[str, An
 
 
 def grade(row: dict[str, Any], reload_image: Image.Image) -> dict[str, Any]:
-    return qa.apply_independent_calibration(
+    return qa_calibration.apply_independent_calibration(
         row, reload_image, slice_threshold=qa.DEFAULT_SLICE_THRESHOLD,
         ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD,
     )
@@ -58,7 +68,7 @@ def test_same_session_calibration_records_its_source_and_is_blind(tmp_path: Path
     assert row["selfCalibration"]["source"] == "sameSession"
     assert row["selfCalibration"]["diffFraction"] == 0.0
     assert row["pass"] is False
-    assert qa.needs_independent_calibration(row, 0.03, 0.90) is True
+    assert qa_calibration.needs_independent_calibration(row, 0.03, 0.90) is True
 
 
 def test_clone_within_reload_noise_is_noise_bound_never_pass(tmp_path: Path) -> None:
@@ -67,7 +77,7 @@ def test_clone_within_reload_noise_is_noise_bound_never_pass(tmp_path: Path) -> 
     assert row["status"] == "noise-bound"
     assert row["pass"] is False
     assert row["independentCalibration"]["source"] == "independentReload"
-    assert qa.slice_measurement_status(row) == "noise-bound"
+    assert qa_report.slice_measurement_status(row) == "noise-bound"
 
 
 def test_clone_worse_than_reload_noise_stays_fail(tmp_path: Path) -> None:
@@ -75,7 +85,7 @@ def test_clone_worse_than_reload_noise_stays_fail(tmp_path: Path) -> None:
     grade(row, patched((60, 60, 80, 80)))
     assert "status" not in row
     assert row["pass"] is False
-    assert qa.slice_measurement_status(row) == "measured"
+    assert qa_report.slice_measurement_status(row) == "measured"
 
 
 def test_stable_reload_cannot_excuse_a_failure(tmp_path: Path) -> None:
@@ -103,22 +113,22 @@ def test_ssim_must_also_be_within_the_noise(tmp_path: Path) -> None:
     grade(row, patched((50, 50, 90, 90)))
     calibration = row["independentCalibration"]
     assert row["diffFraction"] <= calibration["diffFraction"]
-    assert row["ssim"] < calibration["ssim"] - qa.NOISE_BOUND_SSIM_MARGIN
+    assert row["ssim"] < calibration["ssim"] - qa_calibration.NOISE_BOUND_SSIM_MARGIN
     assert "status" not in row
 
 
 def test_eligibility_excludes_rows_noise_bound_must_not_hide(tmp_path: Path) -> None:
     base = failing_row(tmp_path, patched((0, 0, 20, 20)))
-    assert qa.needs_independent_calibration(base, 0.03, 0.90) is True
+    assert qa_calibration.needs_independent_calibration(base, 0.03, 0.90) is True
     widened = {**base, "effectiveSliceThreshold": 0.05}
-    assert qa.needs_independent_calibration(widened, 0.03, 0.90) is False
-    assert qa.needs_independent_calibration({**base, "rendered": {"pass": False}}, 0.03, 0.90) is False
-    assert qa.needs_independent_calibration({**base, "reason": "screenshot capture failed"}, 0.03, 0.90) is False
-    assert qa.needs_independent_calibration(
+    assert qa_calibration.needs_independent_calibration(widened, 0.03, 0.90) is False
+    assert qa_calibration.needs_independent_calibration({**base, "rendered": {"pass": False}}, 0.03, 0.90) is False
+    assert qa_calibration.needs_independent_calibration({**base, "reason": "screenshot capture failed"}, 0.03, 0.90) is False
+    assert qa_calibration.needs_independent_calibration(
         {**base, "mediaPhase": {"status": "visible-video-phase-unverified"}}, 0.03, 0.90) is False
-    assert qa.needs_independent_calibration(
+    assert qa_calibration.needs_independent_calibration(
         {**base, "selfCalibration": {"pass": False}}, 0.03, 0.90) is False
-    assert qa.needs_independent_calibration({**base, "pass": True}, 0.03, 0.90) is False
+    assert qa_calibration.needs_independent_calibration({**base, "pass": True}, 0.03, 0.90) is False
 
 
 def stub_browser(monkeypatch: pytest.MonkeyPatch, frame: Image.Image) -> dict[str, int]:
@@ -132,13 +142,13 @@ def stub_browser(monkeypatch: pytest.MonkeyPatch, frame: Image.Image) -> dict[st
         frame.save(path)
         return True, {"ok": True}, {}
 
-    monkeypatch.setattr(qa, "_reload", reload)
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a, **_k: None)
-    monkeypatch.setattr(qa, "install_gpu_toggle", lambda *_a, **_k: False)
-    monkeypatch.setattr(qa, "_scroll_to", lambda *_a, **_k: None)
-    monkeypatch.setattr(qa, "wait_slice_settled", lambda *_a, **_k: 0.0)
-    monkeypatch.setattr(qa, "set_gpu_hidden", lambda *_a, **_k: None)
-    monkeypatch.setattr(qa, "_image_observed_screenshot", shot)
+    monkeypatch.setattr(qa_calibration, "_reload", reload)
+    monkeypatch.setattr(qa_calibration, "wait_intro_settle", lambda *_a, **_k: None)
+    monkeypatch.setattr(qa_calibration, "install_gpu_toggle", lambda *_a, **_k: False)
+    monkeypatch.setattr(qa_calibration, "_scroll_to", lambda *_a, **_k: None)
+    monkeypatch.setattr(qa_calibration, "wait_slice_settled", lambda *_a, **_k: 0.0)
+    monkeypatch.setattr(qa_calibration, "set_gpu_hidden", lambda *_a, **_k: None)
+    monkeypatch.setattr(qa_calibration, "_image_observed_screenshot", shot)
     monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
     return calls
 
@@ -166,7 +176,7 @@ def test_k1_reload_happens_once_per_width_and_only_when_needed(
 
 def test_failed_reload_capture_leaves_row_failing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     stub_browser(monkeypatch, patched((60, 60, 80, 80)))
-    monkeypatch.setattr(qa, "_image_observed_screenshot", lambda *_a: (False, {}, {}))
+    monkeypatch.setattr(qa_calibration, "_image_observed_screenshot", lambda *_a: (False, {}, {}))
     row = failing_row(tmp_path, patched((0, 0, 20, 20)))
     assert run_cal(tmp_path, [row]) == 0
     assert "status" not in row
@@ -189,7 +199,7 @@ def test_report_surfaces_noise_bound_and_never_reads_as_pass(tmp_path: Path) -> 
     assert report["pass"] is False
     assert report["verdict"] == "NOISE-BOUND"
     assert report["noiseBound"] == {"rows": 1, "widths": [1440], "onlyNoiseBound": True}
-    assert qa.worst_slices({"1440": width_report([row])}) == []
+    assert qa_report.worst_slices({"1440": width_report([row])}) == []
     markdown = qa.build_markdown(report)
     assert "overall: NOISE-BOUND" in markdown
     assert "NOT a pass" in markdown
@@ -260,9 +270,9 @@ def reload_state(images: list[dict[str, Any]]) -> dict[str, Any]:
 
 def test_geometry_only_row_is_eligible(tmp_path: Path) -> None:
     row = geo_row(tmp_path, [img("a.png", 45, 689, 202, 299), img("b.png", 300, 100)])
-    assert qa.geometry_only_delta(row) == 12
-    assert qa.needs_independent_calibration(row, 0.03, 0.90) is True
-    assert qa.is_geometry_noise_candidate(row) is True
+    assert qa_page_state.geometry_only_delta(row) == 12
+    assert qa_calibration.needs_independent_calibration(row, 0.03, 0.90) is True
+    assert qa_page_state.is_geometry_noise_candidate(row) is True
 
 
 @pytest.mark.parametrize("impl,reason", [
@@ -278,21 +288,21 @@ def test_geometry_only_row_is_eligible(tmp_path: Path) -> None:
 def test_other_unverified_reasons_stay_ineligible(tmp_path: Path, impl: list[dict[str, Any]], reason: str) -> None:
     row = geo_row(tmp_path, impl)
     row["imagePhase"]["reason"] = reason
-    assert qa.needs_independent_calibration(row, 0.03, 0.90) is False
-    assert qa.is_geometry_noise_candidate(row) is False
+    assert qa_calibration.needs_independent_calibration(row, 0.03, 0.90) is False
+    assert qa_page_state.is_geometry_noise_candidate(row) is False
 
 
 def test_small_transform_difference_is_tolerated(tmp_path: Path) -> None:
     ref = [img("a.png", transform="matrix(1,0.1,-0.1,1,0,0)")]
     impl = [img("a.png", 45, 701, transform="matrix(1,0.12,-0.12,1,2,1)")]
     row = failing_row(tmp_path, patched((0, 0, 20, 20)), imagePhase=geo_phase(ref, impl))
-    assert qa.geometry_only_delta(row) == 1
+    assert qa_page_state.geometry_only_delta(row) == 1
 
 
 def test_geometry_within_reload_noise_is_noise_bound(tmp_path: Path) -> None:
     row = geo_row(tmp_path, [img("a.png", 45, 689), img("b.png", 300, 100)])  # impl delta 12
     reload = reload_state([img("a.png", 46, 690), img("b.png", 300, 100)])  # reload delta 11
-    qa.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
+    qa_calibration.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
                                      ssim_threshold=0.90, reload_images=reload)
     geometry = row["independentCalibration"]["geometry"]
     assert (geometry["implDelta"], geometry["reloadDelta"]) == (12, 11)
@@ -305,17 +315,17 @@ def test_geometry_beyond_reload_noise_stays_fail(tmp_path: Path) -> None:
     reload = reload_state([img("a.png", 46, 705), img("b.png", 300, 100)])  # reload delta 4 -> 12 > 4+2
     reload["before"]["images"][0]["bounds"]["y"] = 697
     reload["after"] = reload["before"]
-    qa.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
+    qa_calibration.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
                                      ssim_threshold=0.90, reload_images=reload)
     assert row["independentCalibration"]["geometry"]["reloadDelta"] == 4
     assert "status" not in row
-    assert qa.is_geometry_noise_candidate(row) is False
+    assert qa_page_state.is_geometry_noise_candidate(row) is False
 
 
 def test_reload_without_geometry_variation_cannot_excuse(tmp_path: Path) -> None:
     row = geo_row(tmp_path, [img("a.png", 45, 689), img("b.png", 300, 100)])
     reload = reload_state([img("a.png"), img("b.png", 300, 100)])  # identical to first ref frame
-    qa.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
+    qa_calibration.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
                                      ssim_threshold=0.90, reload_images=reload)
     assert row["independentCalibration"]["geometry"]["reloadDelta"] == 0
     assert "status" not in row
@@ -325,7 +335,7 @@ def test_ambiguous_reload_pairing_cannot_excuse(tmp_path: Path) -> None:
     row = geo_row(tmp_path, [img("a.png", 45, 689), img("b.png", 300, 100)])
     for reload in (reload_state([img("a.png", 46, 690)]), reload_state([img("b.png", 300, 100), img("a.png")]),
                    {"before": {"status": "unavailable"}, "after": {"status": "unavailable"}}, None):
-        qa.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
+        qa_calibration.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
                                          ssim_threshold=0.90, reload_images=reload)
         assert row["independentCalibration"]["geometry"]["measurable"] is False
         assert "status" not in row
@@ -335,7 +345,7 @@ def test_pixel_criteria_still_apply_to_geometry_rows(tmp_path: Path) -> None:
     row = failing_row(tmp_path, patched((0, 0, 40, 40)), imagePhase=geo_phase(
         [img("a.png")], [img("a.png", 45, 689)]))
     reload = reload_state([img("a.png", 46, 690)])
-    qa.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
+    qa_calibration.apply_independent_calibration(row, patched((60, 60, 80, 80)), slice_threshold=0.03,
                                      ssim_threshold=0.90, reload_images=reload)
     assert "status" not in row
 
@@ -347,7 +357,7 @@ def test_geometry_row_end_to_end_through_reload(tmp_path: Path, monkeypatch: pyt
         patched((60, 60, 80, 80)).save(path)
         return True, {"ok": True}, reload
 
-    monkeypatch.setattr(qa, "_image_observed_screenshot", reload_shot)
+    monkeypatch.setattr(qa_calibration, "_image_observed_screenshot", reload_shot)
     row = geo_row(tmp_path, [img("a.png", 45, 689), img("b.png", 300, 100)])
     assert run_cal(tmp_path, [row]) == 1
     assert row["status"] == "noise-bound" and row["pass"] is False
@@ -378,7 +388,7 @@ def test_repair_plan_targets_non_noise_row_first(tmp_path: Path) -> None:
 
 
 def grade_samples(row: dict[str, Any], frames: list[Image.Image], requested: int | None = None) -> dict[str, Any]:
-    return qa.apply_independent_calibration_samples(
+    return qa_calibration.apply_independent_calibration_samples(
         row, [(frame, None) for frame in frames], slice_threshold=qa.DEFAULT_SLICE_THRESHOLD,
         ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD, requested=requested,
     )
@@ -436,12 +446,12 @@ def test_geometry_uses_largest_sample_delta_and_ambiguity_blocks(tmp_path: Path)
     large = reload_state([img("a.png", 46, 675), img("b.png", 300, 100)])  # larger
     ambiguous = reload_state([img("a.png", 46, 690)])
     frame = patched((60, 60, 80, 80))
-    qa.apply_independent_calibration_samples(row, [(frame, small), (frame, large)], slice_threshold=0.03,
+    qa_calibration.apply_independent_calibration_samples(row, [(frame, small), (frame, large)], slice_threshold=0.03,
                                              ssim_threshold=0.90)
     geometry = row["independentCalibration"]["geometry"]
     assert geometry["reloadDelta"] > 11 and row["status"] == "noise-bound"
     row2 = geo_row(tmp_path / "x", [img("a.png", 45, 689), img("b.png", 300, 100)])
-    qa.apply_independent_calibration_samples(row2, [(frame, small), (frame, ambiguous)], slice_threshold=0.03,
+    qa_calibration.apply_independent_calibration_samples(row2, [(frame, small), (frame, ambiguous)], slice_threshold=0.03,
                                              ssim_threshold=0.90)
     assert row2["independentCalibration"]["geometry"]["measurable"] is False
     assert "status" not in row2
@@ -475,7 +485,7 @@ def test_one_failed_sample_grades_from_the_rest_and_records_shortfall(
         patched((60, 60, 80, 80)).save(path)
         return True, {"ok": True}, {}
 
-    monkeypatch.setattr(qa, "_image_observed_screenshot", shot)
+    monkeypatch.setattr(qa_calibration, "_image_observed_screenshot", shot)
     row = failing_row(tmp_path, patched((0, 0, 20, 20)))
     assert run_cal(tmp_path, [row]) == 1
     samples = row["independentCalibration"]["samples"]
@@ -485,7 +495,7 @@ def test_one_failed_sample_grades_from_the_rest_and_records_shortfall(
 def test_all_samples_failing_fabricates_no_grade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("UI_CLONE_QA_RELOAD_SAMPLES", "3")
     stub_browser(monkeypatch, patched((60, 60, 80, 80)))
-    monkeypatch.setattr(qa, "_image_observed_screenshot", lambda *_a: (False, {}, {}))
+    monkeypatch.setattr(qa_calibration, "_image_observed_screenshot", lambda *_a: (False, {}, {}))
     row = failing_row(tmp_path, patched((0, 0, 20, 20)))
     assert run_cal(tmp_path, [row]) == 0
     assert "status" not in row

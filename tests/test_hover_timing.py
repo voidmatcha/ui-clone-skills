@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from ui_clone.fast import qa_motion as qm
+from ui_clone.fast import qa_hover
 
 
 def effect(**changes: Any) -> dict[str, Any]:
@@ -27,41 +27,41 @@ def test_observed_timing_mismatch_rejects_equal_endpoints(
     ref = observation([effect()], [effect()])
     impl = copy.deepcopy(ref)
     impl[1]["_hover"]["timing"][direction] = [effect(**change)] if change else []
-    monkeypatch.setattr(qm, "_measure_hover_delta", lambda session, *_a, **_k: ref if session == "ref" else impl)
+    monkeypatch.setattr(qa_hover, "_measure_hover_delta", lambda session, *_a, **_k: ref if session == "ref" else impl)
     entry: dict[str, Any] = {"selector": ".card"}
-    qm._observe_transition(entry, "ref", "impl", object())
+    qa_hover._observe_transition(entry, "ref", "impl", object())
     assert entry["outcome"] == "fail"
     assert "timing" in entry["reason"]
     assert entry["coverage"]["endpoints"] is True
 
 
 def test_unobserved_transitions_do_not_prove_timing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qm, "_measure_hover_delta", lambda *_a, **_k: observation([], []))
+    monkeypatch.setattr(qa_hover, "_measure_hover_delta", lambda *_a, **_k: observation([], []))
     entry: dict[str, Any] = {"selector": ".card"}
-    qm._observe_transition(entry, "ref", "impl", object())
+    qa_hover._observe_transition(entry, "ref", "impl", object())
     assert entry["outcome"] == "pass"
     assert entry["coverage"]["timing"] == "not-measured"
     assert entry["coverage"]["trajectory"] == "not-measured"
 
 
 def test_equal_native_timing_does_not_certify_trajectory(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qm, "_measure_hover_delta", lambda *_a, **_k: observation([effect()], [effect()]))
+    monkeypatch.setattr(qa_hover, "_measure_hover_delta", lambda *_a, **_k: observation([effect()], [effect()]))
     entry: dict[str, Any] = {"selector": ".card"}
-    qm._observe_transition(entry, "ref", "impl", object())
+    qa_hover._observe_transition(entry, "ref", "impl", object())
     assert entry["outcome"] == "pass"
     assert entry["coverage"]["timing"] == "matched"
     assert entry["coverage"]["trajectory"] == "not-measured"
 
 
 def test_zero_measurable_rows_are_labelled() -> None:
-    row = qm.transition_fires_result([{"outcome": "skip"}])
+    row = qa_hover.transition_fires_result([{"outcome": "skip"}])
     assert row["status"] == "not-measured"
     assert row["coverage"]["timingMatched"] == 0
 
 
 def test_one_observed_direction_is_partial() -> None:
     receipt = {"timing": {"enter": [effect()], "exit": []}}
-    row = qm._compare_hover_timing(receipt, receipt)
+    row = qa_hover._compare_hover_timing(receipt, receipt)
     assert row["status"] == "partial"
     assert row["directions"] == {"enter": "matched", "exit": "not-measured"}
 
@@ -74,9 +74,9 @@ def test_style_probe_records_only_native_subject_transitions() -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("Node is unavailable")
-    script = qm._hover_style_js(".subject", timing_phase="enter")
-    exit_script = qm._hover_style_js(".subject", timing_phase="exit")
-    done_script = qm._hover_style_js(".subject", timing_phase="done")
+    script = qa_hover._hover_style_js(".subject", timing_phase="enter")
+    exit_script = qa_hover._hover_style_js(".subject", timing_phase="exit")
+    done_script = qa_hover._hover_style_js(".subject", timing_phase="done")
     fixture = r"""
       globalThis.window=globalThis;globalThis.scrollY=0;globalThis.innerWidth=1440;globalThis.innerHeight=900;
       let handler;const rect={x:20,y:20,width:30,height:30};
@@ -104,7 +104,7 @@ def test_style_probe_records_only_native_subject_transitions() -> None:
 
 
 def test_hover_record_waits_for_a_frame_and_keeps_finished_transitions() -> None:
-    script = qm._hover_style_js(".subject", timing_phase="exit")
+    script = qa_hover._hover_style_js(".subject", timing_phase="exit")
     # Without a drawn frame the caller must read again, not accept an empty record.
     assert script.index("requestAnimationFrame") < script.index("document.querySelector")
     assert "transitioning=!framed ||" in script
@@ -114,4 +114,4 @@ def test_hover_record_waits_for_a_frame_and_keeps_finished_transitions() -> None
 
 def test_a_transition_missing_from_one_page_still_fails() -> None:
     fired = {"timing": {"enter": [{"property": "fill", "duration": 20}], "exit": []}}
-    assert qm._compare_hover_timing(fired, {"timing": {"enter": [], "exit": []}})["status"] == "fail"
+    assert qa_hover._compare_hover_timing(fired, {"timing": {"enter": [], "exit": []}})["status"] == "fail"

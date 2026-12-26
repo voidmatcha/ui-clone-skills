@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from ui_clone.fast import qa_hover
 from ui_clone.fast import qa_motion as qm
 
 
@@ -38,9 +39,9 @@ def test_declared_endpoints_cannot_skip_or_ignore_a_different_response(
                 before, after = {}, {"color": "red"}
             elif implementation == "unchanged":
                 after = dict(before)
-        return qm.hover_style_changed(before, after), before, after
+        return qa_hover.hover_style_changed(before, after), before, after
 
-    monkeypatch.setattr(qm, "_measure_hover_delta", measure)
+    monkeypatch.setattr(qa_hover, "_measure_hover_delta", measure)
     result = qm._run_transition_fires("ref", "impl", {"transitions": [{"target": ".subject"}]}, object())
     assert result["pass"] is (implementation == "matching")
     assert result["entries"][0]["outcome"] == ("pass" if implementation == "matching" else "fail")
@@ -48,24 +49,24 @@ def test_declared_endpoints_cannot_skip_or_ignore_a_different_response(
 
 
 def test_declared_opacity_and_transform_preserve_existing_tolerances() -> None:
-    assert not qm.hover_style_changed(observation("opacity", "0.5"), observation("opacity", "0.51"))
-    assert not qm.hover_style_changed(
+    assert not qa_hover.hover_style_changed(observation("opacity", "0.5"), observation("opacity", "0.51"))
+    assert not qa_hover.hover_style_changed(
         observation("transform", "none"), observation("transform", "matrix(1,0,0,1,0,0)"),
     )
-    assert qm.hover_style_changed(observation("opacity", "0.5"), observation("opacity", "0.8"))
+    assert qa_hover.hover_style_changed(observation("opacity", "0.5"), observation("opacity", "0.8"))
 
 
 def test_declared_properties_do_not_expand_an_explicit_comparison() -> None:
-    assert not qm.hover_style_changed(observation("height", "10px"), observation("height", "20px"), ())
+    assert not qa_hover.hover_style_changed(observation("height", "10px"), observation("height", "20px"), ())
 
 
 def test_a_declaration_alone_cannot_prove_a_transition(monkeypatch: pytest.MonkeyPatch) -> None:
     before = observation("--progress", "0")
     after: dict[str, Any] = {}
-    assert not qm.hover_style_changed(before, after)
-    monkeypatch.setattr(qm, "_measure_hover_delta", lambda *_a, **_kw: (False, before, after))
+    assert not qa_hover.hover_style_changed(before, after)
+    monkeypatch.setattr(qa_hover, "_measure_hover_delta", lambda *_a, **_kw: (False, before, after))
     entry: dict[str, Any] = {"selector": ".card"}
-    qm._observe_transition(entry, "ref", "impl", object())
+    qa_hover._observe_transition(entry, "ref", "impl", object())
     assert entry["outcome"] == "unmeasurable"
 
 
@@ -108,15 +109,15 @@ const input=JSON.parse(fs.readFileSync(0,'utf8'));
  console.log(JSON.stringify(out));
 }finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
 """
-    scripts = {selector: [qm._hover_style_js(selector, timing_phase=phase)
+    scripts = {selector: [qa_hover._hover_style_js(selector, timing_phase=phase)
                           for phase in ("enter", "exit", "done")]
                for selector in (".subject", "rect", ".any")}
     run = subprocess.run([node, "-e", program, str(root / "node_modules/playwright-core"), executable],
                          input=json.dumps(scripts), capture_output=True, text=True, timeout=20, check=True)
     results = json.loads(run.stdout)
     for selector, row in results.items():
-        assert qm.hover_style_changed(row["before"], row["after"]), selector
-        assert not qm.hover_style_changed(row["before"], row["reset"]), selector
+        assert qa_hover.hover_style_changed(row["before"], row["after"]), selector
+        assert not qa_hover.hover_style_changed(row["before"], row["reset"]), selector
         assert row["after"]["_timing"]["enter"], selector
         assert row["reset"]["_timing"]["exit"], selector
     assert results[".subject"]["after"]["_transitionValues"] == {

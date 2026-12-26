@@ -2,7 +2,7 @@
 
 import pytest
 
-from ui_clone.fast import qa_motion as qm
+from ui_clone.fast import qa_hover
 from ui_clone.fast.css_color import same_color, srgb
 
 
@@ -31,6 +31,6 @@ def test_other_values_are_not_called_equal(a: str, b: str) -> None:
 
 def test_hover_comparison_ignores_notation_but_not_color() -> None:
     state = {"backgroundColor": "lab(46.3674 -10.9107 10.3358 / 0.4)"}
-    assert not qm.hover_style_changed(state, {"backgroundColor": "oklab(0.533137 -0.032157 0.0268189 / 0.4)"})
-    assert qm.hover_style_changed(state, {"backgroundColor": "oklab(0.533137 -0.032157 0.0368189 / 0.4)"})
+    assert not qa_hover.hover_style_changed(state, {"backgroundColor": "oklab(0.533137 -0.032157 0.0268189 / 0.4)"})
+    assert qa_hover.hover_style_changed(state, {"backgroundColor": "oklab(0.533137 -0.032157 0.0368189 / 0.4)"})
     assert srgb("color(display-p3 1 0 0)") is None
