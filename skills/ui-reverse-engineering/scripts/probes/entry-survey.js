@@ -80,7 +80,9 @@
       if (floating && n !== body) context += ' ' + (n.innerText || '').slice(0, 240);
     }
     if (!opacity) continue;
-    const label = el.getAttribute('aria-label') || caption;
+    // Icon fonts put private-use glyphs in front of the words.
+    const words = s => s.replace(/[\uE000-\uF8FF]/g, '').trim();
+    const label = words(el.getAttribute('aria-label') || caption);
     const entry = /^(?:enter\b|start (the )?(experience|tour)\b|click to (enter|begin)\b|입장|들어가기)/i;
     const choice = /^(?:accept|decline|deny|reject|allow|manage preferences|거절|동의|허용)/i;
     const privacy = consent.test(context + ' ' + text);
@@ -116,7 +118,7 @@
       !el.matches(':disabled') && !el.closest('a[href],[inert],[aria-disabled="true"]');
     const normalize = s => s.trim().replace(/\s+/g,' ').toLowerCase();
     const conflictingLabel = control && [caption, el.title].some(s =>
-      s && normalize(s) && normalize(s) !== normalize(label));
+      s && normalize(words(s)) && normalize(words(s)) !== normalize(label));
     // A centered consent panel can hide the primary target even when small.
     const blocksView = (kind === 'dialog' && centralCover) || (control && !!hit && el.contains(hit) &&
       ((kind === 'entry' && (centralCover || lockedPanel)) || (kind === 'consent' && centralPanel)));

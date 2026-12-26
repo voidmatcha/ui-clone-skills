@@ -145,6 +145,21 @@ function surfaceMap() {
   };
 
   Array.from(D.querySelectorAll('canvas')).forEach((canvas, index) => surfaces.push(canvasRow(canvas, 'canvas-' + index)));
+  // A web component can draw in its own tree, which document queries never enter.
+  const shadowHosts = [];
+  const findHosts = (tree) => Array.from(tree.querySelectorAll('*')).forEach((element) => {
+    if (!element.shadowRoot || shadowHosts.length >= 200) return;
+    shadowHosts.push(element);
+    findHosts(element.shadowRoot);
+  });
+  findHosts(D);
+  let shadowCanvas = 0;
+  shadowHosts.forEach((host) => Array.from(host.shadowRoot.querySelectorAll('canvas')).forEach((canvas) => {
+    const row = canvasRow(canvas, 'shadow-canvas-' + shadowCanvas++);
+    row.selector = selectorFor(host) + ' >> canvas';
+    row.inShadowRoot = host.tagName.toLowerCase();
+    surfaces.push(row);
+  }));
   Array.from(D.querySelectorAll('video')).forEach((video, index) => {
     const rect = video.getBoundingClientRect();
     surfaces.push({
@@ -185,7 +200,7 @@ function surfaceMap() {
       scrollTimelineCSS: !!(W.CSS && W.CSS.supports && W.CSS.supports('animation-timeline: scroll()')),
       scrollSnap: getComputedStyle(D.documentElement).scrollSnapType !== 'none' || getComputedStyle(D.body).scrollSnapType !== 'none',
     },
-    counts: { canvas: D.querySelectorAll('canvas').length, gpuCanvas: gpu.length, video: D.querySelectorAll('video').length, iframe: D.querySelectorAll('iframe').length, opaqueIframe: surfaces.filter((row) => row.surface === 'IFRAME_OPAQUE').length },
+    counts: { canvas: D.querySelectorAll('canvas').length, shadowCanvas, gpuCanvas: gpu.length, video: D.querySelectorAll('video').length, iframe: D.querySelectorAll('iframe').length, opaqueIframe: surfaces.filter((row) => row.surface === 'IFRAME_OPAQUE').length },
     surfaces,
     routingSummary: {
       gpuRebuild: gpu.map((row) => row.selector), inspectRasterRuntime: raster.map((row) => row.selector),

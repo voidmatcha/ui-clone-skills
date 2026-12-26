@@ -57,6 +57,20 @@
 
 - Name the files behind an `unknown` DOM strategy in the `qa` report.
 
+- Do not wait for the slides of a carousel as if they were a loader. Slides
+  hidden in one step, while a like slide stayed, used to stop `qa` before it
+  graded anything, even with the reference on both sides.
+
+- Do not count half-revealed words as other text in `qa`. A fragment is
+  accepted only when the next sample shows a longer text at the same place
+  that starts with it.
+
+- Find the decline button of a consent notice when an icon-font glyph stands
+  before its label, and canvases inside open shadow roots.
+
+- Read `)`, `;` and `|` in a command as the shell does, so the hooks no longer
+  create a folder named `tmp/diag)`.
+
 - Warn in the CSS preservation guide that Vite's CSS minifier can drop
   `rotate`, `scale` and `translate`, and say that a build without requested
   recordings is delivered as `INCOMPLETE`.

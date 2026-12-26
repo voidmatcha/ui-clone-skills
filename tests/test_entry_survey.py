@@ -151,6 +151,9 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
   await page.setContent('<main style="height:3000px">Pagina</main><div style="position:fixed;bottom:0;width:100%" class="rd-cookie-banner">'+
     'Koekje erbij? <a href="#">Weiger</a><a href="#">Accepteer</a><a href="/privacy">Lees meer</a></div>');
   const dutch=await page.evaluate(script);
+  await page.setContent('<main style="height:3000px">Page</main><div class="z-19" style="position:fixed;bottom:0;width:100%">We use cookies '+
+    '<button type="button"><span aria-hidden="true">\uF623</span> Decline</button></div>');
+  const icon=await page.evaluate(script);
   await page.setContent(scopedPage);
   const scoped=await page.evaluate(script);
   const resolved=await page.evaluate(rows=>(()=>rows.filter(f=>f.control).map(f=>{
@@ -181,7 +184,7 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
     const access=await page.evaluate(probe);
     checks.push([access.state,access.moving]);
   }
-  console.log(JSON.stringify({ordinary,banner,dutch,unchanged,blocking,panels,resolved,behind,capability,additional,checks}));
+  console.log(JSON.stringify({ordinary,banner,dutch,icon,unchanged,blocking,panels,resolved,behind,capability,additional,checks}));
  } finally {await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
@@ -199,6 +202,8 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
     assert entry_survey.plan([initial, free])["blockingWidths"] == []
     assert entry_survey.plan([free, dict(initial, phase="sweep", width=768)])["blockingWidths"] == [768]
     assert [f["label"] for f in data["dutch"]["findings"] if f["control"]] == ["Weiger", "Accepteer"]
+    iconic = entry_survey.plan([dict(data["icon"], phase="late", atMs=15000)])
+    assert [row["option"] for row in iconic["reviewCandidates"]] == ["decline"]
     buttons = [f for f in data["banner"]["findings"] if f["control"]]
     assert len(buttons) == 2 and all(f["kind"] == "consent" for f in buttons)
     assert buttons[0]["hit"] and buttons[0]["selector"] is None and not buttons[1]["button"]

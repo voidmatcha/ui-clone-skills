@@ -546,6 +546,23 @@ def _handover_catalogs(capture: dict[str, Any]) -> set[tuple[str, ...]]:
     }
 
 
+def _growing_texts(capture: dict[str, Any]) -> set[str]:
+    """Texts seen only while a letter-by-letter reveal was still adding to them.
+
+    Each time such a text was seen, the next sample shows a longer text at the same
+    slot that starts with it. A text that stays, or that ends the visit, is not one.
+    """
+    samples = [{r["slot"]: r["text"] for r in sample} for sample in capture["samples"]]
+    seen: set[str] = set()
+    kept: set[str] = set()
+    for index, sample in enumerate(samples):
+        following = samples[index + 1] if index + 1 < len(samples) else {}
+        for slot, text in sample.items():
+            later = following.get(slot, "")
+            (seen if len(later) > len(text) and later.startswith(text) else kept).add(text)
+    return seen - kept
+
+
 def _scroll_catalog(
     capture: dict[str, Any],
 ) -> tuple[Counter[str], dict[tuple[str, ...], set[tuple[str, ...]]]]:
@@ -623,7 +640,7 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
         ref_catalog, impl_catalog = _catalog(ref), _catalog(impl)
         ref_peak, ref_orders = _scroll_catalog(ref)
         impl_peak, impl_orders = _scroll_catalog(impl)
-        if ref_peak != impl_peak:
+        if (set(ref_peak - impl_peak) - _growing_texts(ref)) or (set(impl_peak - ref_peak) - _growing_texts(impl)):
             violations.append({"kind": "scroll-window-text-catalog-mismatch"})
         if any(ref_orders[key] != impl_orders[key] for key in ref_orders.keys() & impl_orders.keys()):
             violations.append({"kind": "scroll-window-text-order-mismatch"})

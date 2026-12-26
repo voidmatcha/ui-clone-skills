@@ -854,3 +854,11 @@ def test_stop_blocks_capture_error_without_step_receipts(tmp_path: Path) -> None
     (ref / "recon.json").write_text(json.dumps({"captureStatus": "error"}))
     result = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
     assert _blocked(result.stdout), result.stdout[:400]
+
+
+def test_a_subshell_bracket_is_not_part_of_the_ref_root(tmp_path: Path) -> None:
+    from ui_clone.hooks._default import target_ref_dir_for_ui_re_command
+
+    qa = "python -m ui_clone.fast qa https://a.test/ http://127.0.0.1:1/ site s --ref-root tmp/diag"
+    for command in (f"(time {qa}) > qa.log 2>&1 &", f"{qa}; echo done", f"{qa}|tail"):
+        assert target_ref_dir_for_ui_re_command(command, tmp_path) == tmp_path / "tmp/diag/site"

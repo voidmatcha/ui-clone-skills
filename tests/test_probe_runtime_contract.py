@@ -78,6 +78,29 @@ process.stdout.write(JSON.stringify({
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required")
+def test_surface_probe_enters_open_shadow_roots(tmp_path: Path) -> None:
+    result = _run_node(tmp_path, r"""
+const { surfaceMap } = require(process.argv[2]);
+const box = () => ({ x: 0, y: 0, left: 0, top: 0, right: 52, bottom: 52, width: 52, height: 52 });
+const canvas = { tagName: 'CANVAS', id: '', className: '', parentElement: null, getBoundingClientRect: box, closest() { return null; } };
+const host = { tagName: 'DOTLOTTIE-WC', id: 'smiley', className: '', parentElement: null, getBoundingClientRect: box };
+const inner = { tagName: 'X-INNER', id: '', className: '', parentElement: null };
+inner.shadowRoot = { querySelectorAll: (s) => s === 'canvas' ? [canvas] : [] };
+host.shadowRoot = { querySelectorAll: (s) => s === '*' ? [inner] : s === 'canvas' ? [canvas] : [] };
+canvas.ownerDocument = null;
+global.window = { innerWidth: 800, innerHeight: 600, devicePixelRatio: 1 };
+global.document = { title: '', body: {}, documentElement: { classList: { contains() { return false; } } },
+  querySelector() { return null; }, querySelectorAll: (s) => s === '*' || s === "[id='smiley']" ? [host] : [] };
+global.location = { href: 'https://example.test/' };
+global.getComputedStyle = () => ({ zIndex: '0', position: 'static', pointerEvents: 'auto', scrollSnapType: 'none' });
+const report = surfaceMap();
+process.stdout.write(JSON.stringify({ counts: report.counts.shadowCanvas,
+  hosts: report.surfaces.map((row) => row.inShadowRoot), selector: report.surfaces[0].selector }));
+""", str((PROBES / "surface-map.js").resolve()))
+    assert result == {"counts": 2, "hosts": ["dotlottie-wc", "x-inner"], "selector": "[id='smiley'] >> canvas"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required")
 def test_surface_probe_does_not_create_a_context_on_an_unused_canvas(tmp_path: Path) -> None:
     result = _run_node(
         tmp_path,

@@ -225,6 +225,26 @@ def test_a_sample_taken_during_a_change_is_not_a_difference(extra: list[tuple[st
     assert qa_text.compare_text(impl, ref)["status"] == status
 
 
+def _letters(states: list[str]) -> dict[str, Any]:
+    capture = _capture([states[-1]])
+    capture["samples"] = [[_record(text, slot="a::run(1)")] if text else [] for text in states] + [capture["records"]] * 4
+    for record in capture["records"]:
+        record["slot"] = "a::run(1)"
+    capture["phaseSampleStartIndex"] = len(states)
+    return capture
+
+
+@pytest.mark.parametrize(("states", "status"), [
+    (["", "Pro", "Projec", "Projects"], "pass"),  # Letters were still arriving.
+    (["", "Pro", "Pro", "Projects"], "fail"),  # The short text stayed.
+    (["", "Wro", "Projects"], "fail"),  # The next text does not start with it.
+])
+def test_letters_that_are_still_arriving_are_not_other_words(states: list[str], status: str) -> None:
+    ref, impl = _letters(["", "Projects", "Projects"]), _letters(states)
+    assert qa_text.compare_text(ref, impl)["status"] == status
+    assert qa_text.compare_text(impl, ref)["status"] == status
+
+
 @pytest.mark.parametrize(("style", "reached"), [
     # The body is 60 px taller than the page can scroll.
     ("main{margin-top:-60px}", True),

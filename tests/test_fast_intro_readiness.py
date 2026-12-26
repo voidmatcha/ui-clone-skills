@@ -322,3 +322,25 @@ console.log(JSON.stringify(eval(process.argv[3])));
         assert sample["unmeasurable"] is True
         assert sample["ambiguousMatches"] == [{"selector": selector, "reason":
             "captured-identity-mismatch" if kind == "reused-hero" else "captured-identity-unavailable"}]
+
+
+def _layer(classes: list[str], exit_ms: float | None) -> dict[str, Any]:
+    return {"selector": "div." + ".".join(classes), "exitMs": exit_ms, "identity": {
+        "schemaVersion": 1, "tag": "div", "id": "", "classes": sorted(classes), "attributes": {},
+        "childTags": ["picture"], "truncated": False}}
+
+
+@pytest.mark.parametrize(("rows", "stacked"), [
+    # Two slides hidden in one step, and the slide that stayed.
+    ([_layer(["slide"], 607.9), _layer(["slide"], 608.0), _layer(["slide", "active"], None)], {0, 1}),
+    # A cover that leaves alone may be a loader.
+    ([_layer(["slide"], 607.9), _layer(["slide", "active"], None)], set()),
+    # Two covers that leave one after the other.
+    ([_layer(["slide"], 607.9), _layer(["slide"], 1900.0), _layer(["slide", "active"], None)], set()),
+    # Nothing like them stayed.
+    ([_layer(["slide"], 607.9), _layer(["slide"], 608.0), _layer(["photo"], None)], set()),
+])
+def test_a_slide_stack_is_not_waited_for_as_a_loader(tmp_path: Path, rows: list[dict[str, Any]], stacked: set[int]) -> None:
+    assert intro_readiness._stacked_layers(rows) == stacked
+    (tmp_path / "load-lifecycle-summary.json").write_text(json.dumps({"overlays": rows}))
+    assert ("div.slide" in intro_readiness.probe(tmp_path)) is not bool(stacked)

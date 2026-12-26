@@ -75,7 +75,11 @@ def extract_tool_command(data: dict[str, Any]) -> str:
 
 def _shell_tokens(cmd: str) -> list[str]:
     try:
-        return shlex.split(cmd)
+        # Keep ), ;, | and & apart from the word before them, as the shell does.
+        lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        return list(lexer)
     except ValueError:
         return cmd.split()
 

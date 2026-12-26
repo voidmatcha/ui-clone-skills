@@ -14,6 +14,8 @@ from .load_lifecycle import summarize_post_exit
 
 DEFAULT_TIMEOUT_MS = 15_000
 MAX_TIMEOUT_MS = 120_000
+# One sampling interval of the load probe.
+STACK_STEP_MS = 100
 
 
 def timeout_ms() -> int:
@@ -41,6 +43,40 @@ def _history(data: dict[str, Any], row: dict[str, Any]) -> str:
     return "returned-visible" if history["visibleAtStop"] else "returned-then-hidden"
 
 
+def _names(row: dict[str, Any]) -> tuple[Any, ...] | None:
+    identity = row.get("identity")
+    if not isinstance(identity, dict) or identity.get("schemaVersion") != 1 or identity.get("truncated"):
+        return None
+    classes, attributes = identity.get("classes"), identity.get("attributes")
+    if not isinstance(classes, list) or not isinstance(attributes, dict) or not (identity.get("id") or classes):
+        return None
+    return identity.get("tag"), identity.get("id"), tuple(sorted(classes)), tuple(sorted(attributes.items()))
+
+
+def _stacked_layers(rows: list[dict[str, Any]]) -> set[int]:
+    """Rows of a slide stack: equal layers hidden in one step while a like layer stayed.
+
+    A carousel puts its slides on top of each other and then shows one. The slide
+    that stays has the same tag and at least the same classes, so waiting for it
+    to leave would never end. A cover that leaves alone is not part of a stack.
+    """
+    found: set[int] = set()
+    exits: dict[tuple[Any, ...], list[int]] = {}
+    for index, row in enumerate(rows):
+        names = _names(row)
+        if names is not None and type(row.get("exitMs")) in (int, float):
+            exits.setdefault(names, []).append(index)
+    stayed = [names for row in rows if row.get("exitMs") is None and (names := _names(row)) is not None]
+    for names, members in exits.items():
+        tag, identifier, classes, attributes = names
+        times = [float(rows[index]["exitMs"]) for index in members]
+        if (len(members) > 1 and max(times) - min(times) <= STACK_STEP_MS
+                and any(other[0] == tag and other[1] == identifier and set(classes) < set(other[2])
+                        and set(attributes) <= set(other[3]) for other in stayed)):
+            found.update(members)
+    return found
+
+
 def probe(tmp_dir: Path) -> str:
     """Reuse nearby captured transient selectors, never persistent canvas/consent rows."""
     selectors: list[dict[str, object]] = []
@@ -51,9 +87,11 @@ def probe(tmp_dir: Path) -> str:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             rows = data.get("overlays", []) if isinstance(data, dict) else []
+            rows = [row for row in rows[:24] if isinstance(row, dict)]
+            stacked = _stacked_layers(rows)
             selectors = [{"selector": row["selector"], "identity": row.get("identity"),
                           "reconHistory": _history(data, row)}
-                         for row in rows[:24] if isinstance(row, dict)
+                         for index, row in enumerate(rows) if index not in stacked
                          and isinstance(row.get("selector"), str)
                          and type(row.get("exitMs")) in (int, float)]
         except (OSError, ValueError, TypeError):
