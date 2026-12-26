@@ -79,8 +79,8 @@ def test_ssim_and_changed_pixels_must_both_agree(tmp_path: Path, monkeypatch: py
 def test_a_small_remaining_difference_is_disclosed_with_its_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _results(monkeypatch, EQUAL, {"diffFraction": 0.01, "ssim": 0.99, "changedPixels": 9, "box": [1, 2, 3, 4]})
     row = held.explain(shots(tmp_path, SAME))
-    assert (row["cause"], row["differenceRemains"]) == ("conditions", True)
-    assert row["explanation"].startswith(held.EXPLANATION["conditions"]) and "[1, 2, 3, 4]" in row["explanation"]
+    assert (row["cause"], row["differenceRemains"]) == ("clone-small", True)
+    assert row["explanation"].startswith(held.EXPLANATION["clone-small"]) and "[1, 2, 3, 4]" in row["explanation"]
 
 
 def test_ssim_is_measured_from_the_two_pictures(tmp_path: Path) -> None:
@@ -90,7 +90,7 @@ def test_ssim_is_measured_from_the_two_pictures(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("ssim", "diff", "cause"), [
-    (held.DEFAULT_SSIM_THRESHOLD, held.DEFAULT_SLICE_THRESHOLD, "conditions"),
+    (held.DEFAULT_SSIM_THRESHOLD, held.DEFAULT_SLICE_THRESHOLD, "clone-small"),
     (held.DEFAULT_SSIM_THRESHOLD - 1e-5, 0.0, "clone"), (1.0, held.DEFAULT_SLICE_THRESHOLD + 1e-5, "clone"),
 ])
 def test_the_limits_are_the_ones_qa_uses(
@@ -281,7 +281,7 @@ document.title=new Date().toISOString();</script>"""
     assert cause("same")[0] == "not-held"
     assert cause("same", "--same-random") == ("conditions", False)
     # The title moved 300 px. That is within the QA limits for a whole screen, so the row must say it.
-    assert cause("moved", "--same-random") == ("conditions", True)
+    assert cause("moved", "--same-random") == ("clone-small", True)
 
 
 @pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
@@ -372,3 +372,29 @@ location.search = 'done'; }, 100)">Weiger</button><script>if (location.search) d
     with Image.open(row["visits"]["ref-1"]["file"]) as image:
         # Teal everywhere in the button's corner: the picture shows the page after the reload.
         assert image.convert("RGB").getpixel((4, 4)) == (0, 128, 128)
+
+
+@pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_a_press_is_compared_while_a_menu_opens_and_closes(tmp_path: Path) -> None:
+    page = """<body style="margin:0;height:3000px"><style>#m{{position:fixed;top:200px;left:0;width:600px;height:600px;background:navy;transform:translateX(-600px);transition:transform {time} linear}}.on #m{{transform:none}}</style>
+<button id="b" style="position:fixed;top:20px;left:20px;width:100px;height:60px" onclick="document.body.classList.toggle('on')"></button><div id="m"></div>"""
+    urls = {}
+    for name, time in (("reference", "500ms"), ("same", ".5s"), ("slow", "900ms")):
+        file = tmp_path / f"{name}.html"
+        file.write_text(page.format(time=time), encoding="utf-8")
+        urls[name] = file.as_uri()
+
+    def pressed(name: str) -> tuple[int, dict[str, str]]:
+        out = tmp_path / name
+        code = held.main([urls["reference"], urls[name], "--press", "#b", "--press", "#b", "--intro-ms", "100", "--settle-ms", "200", "--out", str(out)])
+        found = json.loads((out / "held.json").read_text(encoding="utf-8"))["slices"]
+        return code, {row["moment"]: row["cause"] for row in found}
+
+    moments = [f"press {turn} #b {ms} ms" for turn in (1, 2) for ms in (100, 300, 1000)]
+    assert pressed("same") == (0, dict.fromkeys(moments, "conditions"))
+    code, causes = pressed("slow")
+    assert code == 3
+    assert [causes[moment] for moment in moments if moment.endswith("1000 ms")] == ["conditions", "conditions"]
+    assert all(causes[moment].startswith("clone") for moment in moments if not moment.endswith("1000 ms"))
+    with Image.open(tmp_path / "same" / "ref-1-2.png") as opened, Image.open(tmp_path / "same" / "ref-1-5.png") as closed:
+        assert opened.convert("RGB").getpixel((300, 500)) == (0, 0, 128) and closed.convert("RGB").getpixel((300, 500)) == (255, 255, 255)

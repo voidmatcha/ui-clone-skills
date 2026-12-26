@@ -1169,6 +1169,12 @@ def test_repeated_slice_guard_fails_closed_on_missing_image() -> None:
     assert detail is not None and "unreadable refPath" in detail
 
 
+def test_a_slice_without_a_picture_gives_the_reason_of_the_slice() -> None:
+    rows: list[dict[str, Any]] = [{"offset": offset, "reason": "quantized video frame not confirmed"} for offset in (0, 900, 1800)]
+    assert qa.repeated_slice_issue(rows, 4000.0) == (
+        "slice-evidence-unreadable", "no picture of scroll slice 0: quantized video frame not confirmed")
+
+
 # --------------------------------------------------------------------------
 # graceful no-recon path through run_width's pieces
 # --------------------------------------------------------------------------

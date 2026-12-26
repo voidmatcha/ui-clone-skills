@@ -136,6 +136,9 @@ the spec text yet renders the wrong curve. Concrete case: anime.js renamed
 default under a newer anime.js. Before trusting a transcribed key, check it
 against the exact version line found in the bundle, not a generic snippet.
 
+Install the exact version that recon reports, such as `gsap@3.15.0` and not
+`^3.15`. A patch release moved pointer-driven motion by one frame.
+
 ## Fixing a mismatch later
 
 When a later comparison shows drift and you need to re-ground a fix in what

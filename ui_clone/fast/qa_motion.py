@@ -379,15 +379,22 @@ def match_split_text_groups(
         if not first.get("parentText"):
             unresolved.append(_group_unresolved(parent, members))
             continue
-        paragraph = {"idx": -1, "text": first["parentText"], "articleHeading": first.get("articleHeading"), "sectionKey": first.get("sectionKey"),
+        paragraph = {"idx": -1, "text": first["parentText"], "signature": parent, "articleHeading": first.get("articleHeading"), "sectionKey": first.get("sectionKey"),
                      "sectionHeading": first.get("sectionHeading"), "w": first.get("parentW"), "h": first.get("parentH")}
         match = match_reveal_by_text([paragraph], impl_candidates).get(-1)
+        if match is None:
+            # A paragraph shown twice, in a menu and in the footer, is told apart by an equal full path. Order alone is no proof.
+            match = match_reveal_by_text([paragraph], [c for c in impl_candidates if c.get("signature") == parent]).get(-1)
         impl_parent = next((c for c in impl_candidates if int(c.get("idx", -1)) == match), None) if match is not None else None
         if impl_parent is None:
             unresolved.append(_group_unresolved(parent, members))
             continue
         prefix = f"{impl_parent.get('signature')}>"
         fragments = [c for c in impl_candidates if str(c.get("signature") or "").startswith(prefix)]
+        # A word wrapper stays visible while its letters are hidden, so only the innermost elements count.
+        wrappers = {path.rsplit(">", depth)[0] for path in (str(c["signature"]) for c in fragments)
+                    for depth in range(1, path.count(">") - prefix.count(">") + 1)}
+        fragments = [c for c in fragments if c["signature"] not in wrappers]
         if not fragments and not inventory_complete and len(impl_candidates) >= MAX_TEXT_CANDIDATES:
             unresolved.append(_group_unresolved(parent, members, "clone candidate list was cut off before the matched paragraph's fragments"))
             continue
@@ -470,12 +477,13 @@ _ARTICLE_IDENTITY_JS = (
 )
 
 
-# A leaf <span> holding one word or character (split-text animation) names the nearest text-bearing
-# ancestor, skipping word-wrapper spans, so its siblings can be compared as one paragraph.
+# A leaf <span>, or an inline <div> as GSAP SplitText writes, holding one word or character names the nearest
+# text-bearing ancestor, skipping word wrappers, so its siblings can be compared as one paragraph.
 _SPLIT_PARENT_JS = (
-    " const splitParentOf = (el, text) => { if (el.tagName !== 'SPAN' || el.children.length || /\\s/.test(text)) return {};"
+    " const inlinePiece = (el) => el.tagName === 'SPAN' || (el.tagName === 'DIV' && getComputedStyle(el).display.startsWith('inline'));"
+    " const splitParentOf = (el, text) => { if (!inlinePiece(el) || el.children.length || /\\s/.test(text)) return {};"
     "  let p = el.parentElement;"
-    "  while (p && p.tagName === 'SPAN' && !/\\s/.test((p.innerText || '').trim())) p = p.parentElement;"
+    "  while (p && inlinePiece(p) && !/\\s/.test((p.innerText || '').trim())) p = p.parentElement;"
     "  if (!p || SKIP.has(p.tagName)) return {};"
     "  const parentText = (p.innerText || '').trim().slice(0, 80).toLowerCase();"
     "  if (!parentText || parentText === text) return {};"

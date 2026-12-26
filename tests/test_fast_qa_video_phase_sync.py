@@ -253,6 +253,17 @@ def test_failed_seek_range_diagnosis_identifies_only_supported_side(
         assert receipt["reason"] == "looping-video seek or decoded frame failed"
 
 
+@pytest.mark.parametrize("side", ["ref", "impl"])
+def test_a_seek_that_fails_on_one_page_names_the_page_and_both_times(monkeypatch: pytest.MonkeyPatch, side: str) -> None:
+    observed = {"status": "captured", "videos": [_video()]}
+    monkeypatch.setattr(qa, "_seek_looping_video", lambda session, _index, target: {
+        "ok": session != side, "reason": "Error: decoded frame timeout", "currentTime": target, "readyState": 4,
+        "seeked": True, "paused": True, "lastPresentedTime": 1.5 if session == side else target})
+    reason = qa.sync_looping_video_phase("ref", "impl", observed, observed)["reason"]
+    assert f"only {side} failed: asked for the frame at 2.000000 s it showed the one at 1.500000 s" in reason
+    assert ("repaired film" in reason) is (side == "impl")
+
+
 def test_successful_seek_is_not_overridden_by_range_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
     observed = {"status": "captured", "videos": [_video()]}
     monkeypatch.setattr(qa, "_seek_looping_video", lambda _session, _index, target: {

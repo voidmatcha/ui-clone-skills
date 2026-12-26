@@ -1884,6 +1884,11 @@ def _sync_reels(
             return (f"{default}; {', '.join(unsupported)} requested video time outside reported seekable ranges: "
                     "check media readiness and HTTP byte-range support in the local/static server before remeasuring "
                     "(range evidence does not establish a unique cause)")
+        failed = [side for side in ("ref", "impl") if not pair[side].get("ok")]
+        shown, wanted = pair[failed[0]].get("lastPresentedTime") if len(failed) == 1 else None, pair["targetTime"]
+        if isinstance(shown, int | float) and math.isfinite(shown):
+            return (f"{default}; only {failed[0]} failed: asked for the frame at {wanted:.6f} s it showed the one at {shown:.6f} s"
+                    + (". Compare the frame times of both files; a repaired film can be measured" if failed[0] == "impl" else ""))
         return default
 
     for ref_video, impl_video in zip(refs, impls):
@@ -3106,7 +3111,7 @@ def repeated_slice_issue(slices: list[dict[str, Any]], ref_height: float) -> tup
         for key in hashes:
             path = row.get(key)
             if not isinstance(path, str):
-                return "slice-evidence-unreadable", f"missing {key} for scroll slice {row.get('offset')}"
+                return "slice-evidence-unreadable", f"no picture of scroll slice {row.get('offset')}: {row.get('reason') or f'missing {key}'}"
             try:
                 with Image.open(path) as source:
                     image = source.convert("RGB")

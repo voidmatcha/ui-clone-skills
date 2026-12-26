@@ -3,8 +3,8 @@
  * Photograph pages at chosen scroll offsets with their clock and films held, so
  * that two visits differ only when the pages do. Reads one JSON plan on stdin:
  * { visits: [{ name, url }], offsets: [{ y, steps }], position, out, width,
- *   height, intro: [ms], hovers: [selector], hoverMs: [ms], introMs, settleMs,
- *   moving, frameMs, click, sameRandom }. Used by `python -m ui_clone.fast held`.
+ *   height, intro: [ms], hovers: [selector], presses: [selector], hoverMs: [ms],
+ *   introMs, settleMs, moving, frameMs, click, sameRandom }. Used by `python -m ui_clone.fast held`.
  */
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -151,21 +151,27 @@ try {
         await page.evaluate(run, [plan.settleMs, plan.frameMs]);
         await shoot(String(y));
       }
-      for (const selector of plan.hovers) {
+      const targets = [...plan.hovers.map((selector) => ['hover', selector]), ...(plan.presses ?? []).map((selector, i) => ['press', selector, `press ${i + 1} `])];
+      for (const [kind, selector, label = 'hover '] of targets) {
         const target = page.locator(selector).first(), found = await target.count() > 0;
-        await page.mouse.move(0, 0);
-        if (found) await target.evaluate((e) => e.scrollIntoView({ block: 'center', behavior: 'instant' }));
+        if (kind === 'hover') await page.mouse.move(0, 0);
+        // A press leaves the page where it is when the target can be seen: scrolling could close what an earlier press opened.
+        if (found) await target.evaluate((e, always) => {
+          const r = e.getBoundingClientRect();
+          if (always || r.bottom < 1 || r.top > innerHeight - 1) e.scrollIntoView({ block: 'center', behavior: 'instant' });
+        }, kind === 'hover');
         await page.evaluate(run, [plan.settleMs, plan.frameMs]);
         const box = found ? await target.boundingBox() : null;
         // Enter through the part a visitor can see. The middle of a wide target can lie outside the window.
         const edges = box && [Math.max(0, box.x), Math.max(0, box.y), Math.min(plan.width, box.x + box.width), Math.min(plan.height, box.y + box.height)];
         const inView = edges !== null && edges[2] - edges[0] >= 1 && edges[3] - edges[1] >= 1;
         if (inView) await page.mouse.move((edges[0] + edges[2]) / 2, (edges[1] + edges[3]) / 2);
+        if (inView && kind === 'press') { await page.mouse.down(); await page.mouse.up(); }
         let at = 0;
         for (const ms of plan.hoverMs) {
           await page.evaluate(run, [ms - at, plan.frameMs]);
           at = ms;
-          await shoot(`hover ${selector} ${ms} ms`, { hoverFound: box !== null, hoverInView: inView, hoverBox: inView ? edges : null });
+          await shoot(`${label}${selector} ${ms} ms`, { targetKind: kind, hoverFound: box !== null, hoverInView: inView, hoverBox: inView && kind === 'hover' ? edges : null });
         }
       }
       return { name, url, shots };

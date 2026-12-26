@@ -10,6 +10,9 @@ compared. A fragment that cannot be grouped stays unresolved.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -155,6 +158,60 @@ def test_two_equal_clone_paragraphs_are_ambiguous_and_stay_unresolved() -> None:
 
     assert resolved == []
     assert [e["fragments"] for e in unresolved] == [6]
+
+
+def test_a_visible_word_wrapper_does_not_show_its_hidden_letters() -> None:
+    letters = _impl_paragraph()
+    for letter in letters[1:]:
+        letter["signature"] = letter["signature"].replace(">span", ">div:nth-of-type(1)>div")
+    wrapper = {**letters[0], "idx": 90, "text": "eat", "signature": f"{IMPL_PARENT}>div:nth-of-type(1)"}
+    groups, _ = qm.group_split_fragments(_ref_fragments())
+
+    resolved, _ = qm.match_split_text_groups(groups, [*letters, wrapper])
+
+    assert [c["idx"] for c in resolved[0]["impl"]] == [1, 2, 3, 4, 5, 6]
+
+
+def test_the_paragraph_is_matched_by_its_tag_too() -> None:
+    link = {**_impl_paragraph(split=False)[0], "idx": 70, "signature": IMPL_PARENT.replace("p:nth", "a:nth")}
+    groups, _ = qm.group_split_fragments(_ref_fragments())
+
+    resolved, _ = qm.match_split_text_groups(groups, [link, *_impl_paragraph()])
+
+    assert resolved[0]["impl_parent"]["idx"] == 0
+
+
+@pytest.mark.skipif(not os.environ.get("UI_CLONE_CHROMIUM_PATH") or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_the_probe_groups_inline_div_letters_but_not_block_divs(tmp_path: Path) -> None:
+    letter = "<div style='display:inline-block;opacity:0'>{}</div>"
+    word = "<div style='display:inline-block'>{}</div>"
+    words = " ".join(word.format("".join(letter.format(ch) for ch in part)) for part in PARAGRAPH.split())
+    html = f"<main><h2>{words}</h2><section><div style='opacity:0'>one</div><div style='opacity:0'>two</div></section></main>"
+    runtime = json.dumps((Path(__file__).resolve().parents[1] / "scripts/extract/motion-runtime.mjs").as_uri())
+    script = f"import {{loadMotionRuntime}} from {runtime};" + """
+import {readFileSync} from 'node:fs';
+const {html, js} = JSON.parse(readFileSync(0, 'utf8'));
+const browser = await loadMotionRuntime().chromium.launch({executablePath: process.env.UI_CLONE_CHROMIUM_PATH});
+const page = await browser.newPage(); await page.setContent(html);
+process.stdout.write(await page.evaluate(js)); await browser.close();"""
+    (tmp_path / "probe.mjs").write_text(script, encoding="utf-8")
+    done = subprocess.run(["node", str(tmp_path / "probe.mjs")], input=json.dumps({"html": html, "js": qm._reveal_candidates_js([])}),
+                          capture_output=True, text=True, timeout=60, check=True)
+    groups, loose = qm.group_split_fragments(json.loads(done.stdout))
+
+    assert [(path.rsplit(">", 1)[-1], len(members), members[0]["parentText"]) for path, members in groups.items()] == [("h2:nth-of-type(1)", 6, PARAGRAPH)]
+    assert [c["text"] for c in loose] == ["one", "two"]
+
+
+def test_a_repeated_paragraph_is_matched_by_an_equal_full_path() -> None:
+    menu = _impl_paragraph(parent=REF_PARENT)
+    footer = [dict(c, idx=c["idx"] + 100) for c in _impl_paragraph()]
+    groups, _ = qm.group_split_fragments(_ref_fragments())
+
+    resolved, unresolved = qm.match_split_text_groups(groups, [*footer, *menu])
+
+    assert unresolved == []
+    assert [c["idx"] for c in resolved[0]["impl"]] == [1, 2, 3, 4, 5, 6]
 
 
 def test_group_without_parent_text_is_not_compared() -> None:

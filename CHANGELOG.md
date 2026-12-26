@@ -110,6 +110,23 @@
   `rotate`, `scale` and `translate`, and say that a build without requested
   recordings is delivered as `INCOMPLETE`.
 
+- Compare text that GSAP SplitText cuts into inline `div` letters by
+  paragraph in `reveal-trigger`. Only `span` letters were grouped, so 423 of
+  426 targets on esrbespoke.au stayed unmeasured. A visible word wrapper no
+  longer makes its hidden letters count as shown.
+
+- Report a steady difference below the QA limits as `clone-small` in `held`,
+  with exit code 3. It was called `conditions`, which blamed the moment of
+  the picture for a defect of the clone.
+
+- Add `held --press SELECTOR`. It compares both pages 100, 300 and 1000 ms
+  after a real click, and a second press can close what the first opened.
+
+- Name the page and both frame times when only one film fails to reach a
+  frame. A scroll check without a picture now gives the reason of the slice.
+
+- Tell the builder to install the exact library version that recon reports.
+
 ## [0.9.2] - 2026-12-25
 
 - Rewrite the README in four languages around what a new visitor needs first,

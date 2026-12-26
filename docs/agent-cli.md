@@ -495,12 +495,14 @@ with the page clock held, equal frames and each film in view at the same time.
 
 | Cause | Meaning | Next step |
 |---|---|---|
-| `conditions` | The pages match within the QA limits under equal conditions | Do not change the clone for this score. When the row adds that pixels still differ, look inside the box: a word moved by 300 px can stay within the limits |
+| `conditions` | The pages match within the QA limits under equal conditions | Do not change the clone for this score |
+| `clone-small` | Each page repeats itself, but the two differ by less than the QA limits | Look inside `box`. A word moved by 300 px can stay within the limits |
 | `clone` | Each page repeats itself, but the two differ | Repair what `box` shows |
 | `not-held` | A page differs from itself, or a film, font, image or offset was not equal | The cause is open. Read the listed problem |
 
 `--intro` compares the pages at times after they load, and `--hover` 100, 300 and 1000 ms after the
-pointer enters a control. `--moving` adds a comparison 200 ms after every scroll on the way to the
+pointer enters a control. `--press` does the same after a real click, and presses given
+in a row continue from each other: open a menu, then close it. `--moving` adds a comparison 200 ms after every scroll on the way to the
 offsets: without it, a reveal with a wrong delay or speed has ended before the picture is taken. None of them records video, so a busy computer does not matter. Moments
 between these times are not compared.
 
@@ -508,7 +510,7 @@ A preview server without byte ranges, such as `python -m http.server`, cannot mo
 A page that draws random numbers differs from itself. Do not mask such an area: the mask also
 hides wrong text under it. Run again with `--same-random`, which gives each line of code on both
 pages the same numbers, and compare the look of the random drawing itself by eye. `--click` presses one selector on both
-pages first, such as a consent button. The exit code is 0 for `conditions`, 3 for `clone`,
+pages first, such as a consent button. The exit code is 0 for `conditions`, 3 for `clone` and `clone-small`,
 2 for `not-held`, and 1 when the pages could not be read. The command explains a slice. It
 changes no QA score, verdict or completion.
 
