@@ -154,6 +154,10 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
   await page.setContent('<main style="height:3000px">Page</main><div class="z-19" style="position:fixed;bottom:0;width:100%">We use cookies '+
     '<button type="button"><span aria-hidden="true">\uF623</span> Decline</button></div>');
   const icon=await page.evaluate(script);
+  const button=(action,text)=>'<button class="b" data-consent-action="'+action+'">'+text+'</button>';
+  await page.setContent('<main style="height:3000px">Page</main><div class="cookie-consent" style="position:fixed;bottom:0;width:100%">We use cookies '+
+    button('custom','Customise')+button('reject','Decline All')+button('accept','Accept All')+'</div>');
+  const all=await page.evaluate(script);
   await page.setContent(scopedPage);
   const scoped=await page.evaluate(script);
   const resolved=await page.evaluate(rows=>(()=>rows.filter(f=>f.control).map(f=>{
@@ -184,7 +188,7 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
     const access=await page.evaluate(probe);
     checks.push([access.state,access.moving]);
   }
-  console.log(JSON.stringify({ordinary,banner,dutch,icon,unchanged,blocking,panels,resolved,behind,capability,additional,checks}));
+  console.log(JSON.stringify({ordinary,banner,dutch,icon,all,unchanged,blocking,panels,resolved,behind,capability,additional,checks}));
  } finally {await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
@@ -204,6 +208,9 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
     assert [f["label"] for f in data["dutch"]["findings"] if f["control"]] == ["Weiger", "Accepteer"]
     iconic = entry_survey.plan([dict(data["icon"], phase="late", atMs=15000)])
     assert [row["option"] for row in iconic["reviewCandidates"]] == ["decline"]
+    every = entry_survey.plan([dict(data["all"], phase="late", atMs=15000)])
+    assert [(row["option"], row["needsSelector"]) for row in every["reviewCandidates"]] == [("decline", False)]
+    assert 'button[data-consent-action="reject"]' in [f["selector"] for f in data["all"]["findings"]]
     buttons = [f for f in data["banner"]["findings"] if f["control"]]
     assert len(buttons) == 2 and all(f["kind"] == "consent" for f in buttons)
     assert buttons[0]["hit"] and buttons[0]["selector"] is None and not buttons[1]["button"]

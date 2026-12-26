@@ -400,7 +400,10 @@ def completion_tier(report: dict[str, Any]) -> dict[str, Any]:
             limit = slice_limit(row)
             if limit is None:
                 why = f" ({row['reason']}; no checker-limit reason)" if row.get("status") == "unmeasurable" and row.get("reason") else ""
-                incomplete.append(f"width {label}: slice offset {row.get('offset')} {row.get('status') or 'failed'}{why}")
+                verdict = row.get("status") or "failed"
+                if verdict == "failed" and failed_reference_calibration(row) is not None:
+                    verdict = "unmeasurable (the reference does not match itself)"
+                incomplete.append(f"width {label}: slice offset {row.get('offset')} {verdict}{why}")
             else:
                 limits.append({"row": f"slice@{label}:{row.get('offset')}", "width": width.get("width", key),
                                "offset": row.get("offset"), **limit})

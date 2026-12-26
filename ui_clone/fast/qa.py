@@ -3158,6 +3158,18 @@ def envelope_candidates(slices: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ][:ENVELOPE_MAX_EXTRA_SLICES]
 
 
+def scroll_takeover(landed: dict[str, float], again: dict[str, float], expected: float, last: float) -> bool:
+    """True when both pages moved the same scroll on to the same resting place.
+
+    A page can take over the scroll and carry the visitor to its next stop. A driver
+    that does not move the page never gets further down, so it is not one.
+    """
+    ref, impl = landed["reference"], landed["implementation"]
+    return (all(math.isfinite(value) for value in (ref, impl, *again.values()))
+            and abs(ref - impl) <= 2 and all(abs(again[side] - landed[side]) <= 2 for side in landed)
+            and ref > last + 2 and abs(ref - expected) < DEFAULT_VIEWPORT_HEIGHT)
+
+
 def _keep_progress(slice_dir: Path, width: int, offsets: list[int], rows: list[dict[str, Any]]) -> None:
     """Keep measured rows on disk, so a stopped run does not lose them. This is never a verdict."""
     last = rows[-1]
@@ -3304,6 +3316,7 @@ def run_width(
     grown_heights: dict[str, float] = {}
     planned_end = offsets[-1] if offsets else None
     pointer_aligned = _align_pointer(ref_session, impl_session)
+    last_landed = 0.0
     for offset in offsets:  # a page that grew while scrolling adds its new end below
         _scroll_to(ref_session, offset)
         _scroll_to(impl_session, offset)
@@ -3343,10 +3356,12 @@ def run_width(
                 scroll_issue = f"settled document heights differ at {offset}: {settled_heights}"
             if scroll_issue:
                 break
+        taken_over: dict[str, float] | None = None
         if offsets_override is None and not os.getenv(autoplay.ENV):
+            landed: dict[str, float] = {}
             for label, session_name, height in (("reference", ref_session, ref_h), ("implementation", impl_session, impl_h)):
                 expected = min(offset, max(0.0, height - DEFAULT_VIEWPORT_HEIGHT))
-                observed = _scroll_position(session_name)
+                observed = landed[label] = _scroll_position(session_name)
                 readable = math.isfinite(observed)
                 if readable and abs(observed - expected) > 2:
                     # Pinned and lazy sections can lengthen the page after its height was read.
@@ -3367,8 +3382,13 @@ def run_width(
                         f"expected {expected}, observed {observed}; "
                         "whole-page slices are unmeasurable with this scroll driver"
                     )
+            if scroll_issue and scroll_takeover(landed, {
+                "reference": _scroll_position(ref_session), "implementation": _scroll_position(impl_session),
+            }, min(offset, max(0.0, ref_h - DEFAULT_VIEWPORT_HEIGHT)), last_landed):
+                scroll_issue, taken_over = None, landed
             if scroll_issue:
                 break
+            last_landed = landed["reference"]
         row = capture_and_compare_slice(
             ref_session,
             impl_session,
@@ -3386,6 +3406,8 @@ def run_width(
             recapture_settle_ms=recapture_settle_ms,
         )
         row["offset"] = offset
+        if taken_over:
+            row["scrollTakenOver"] = taken_over
         if os.getenv(autoplay.ENV):
             row["autoplay"] = {
                 path.name: json.loads(path.read_text(encoding="utf-8"))
@@ -3953,6 +3975,8 @@ def build_markdown(report: dict[str, Any]) -> str:
                     + (f"; unstable offsets={unstable_offsets}" if unstable_offsets else "")
                 )
         for row in width_report.get("slices", []):
+            if row.get("scrollTakenOver"):
+                lines.append(f"  - slice offset={row.get('offset')}: compared at {row['scrollTakenOver']['reference']:g}, where both pages moved the scroll on their own")
             if slice_measurement_status(row) == "unmeasurable":
                 calibration = failed_reference_calibration(row) or {}
                 if row.get("status") == "unmeasurable":
@@ -3964,7 +3988,8 @@ def build_markdown(report: dict[str, Any]) -> str:
                     lines.append(
                         f"  - slice offset={row.get('offset')}: UNMEASURABLE — reference unstable "
                         f"(self-calibration diff={calibration.get('diffFraction')} "
-                        f"ssim={calibration.get('ssim')} path={calibration.get('path')})"
+                        f"ssim={calibration.get('ssim')} path={calibration.get('path')}); when the page picks content at random, "
+                        "`held --same-random` compares both pages with the same choice"
                     )
             elif slice_measurement_status(row) == "noise-bound":
                 lines.append(

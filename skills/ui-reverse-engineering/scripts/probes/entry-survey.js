@@ -33,6 +33,11 @@
     const leaf = keys(el);
     for (const q of [...leaf, el.localName]) if (unique(q)) return q;
     if (!el.matches(controls)) return null;
+    for (const {name, value} of el.attributes) {
+      if (!/^data-.*(?:action|consent|cookie|testid|button)/.test(name) || !value || value.length > 48) continue;
+      const named = el.localName + '[' + name + '="' + CSS.escape(value) + '"]';
+      if (unique(named)) return named;
+    }
     // A second copy may be in a separate preferences panel. Avoid positional guesses.
     const classes = el.getAttribute('class');
     if (classes && classes.length <= 96) {

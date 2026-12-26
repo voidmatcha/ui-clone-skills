@@ -87,6 +87,16 @@
 - Set the engine root from the loaded skill first, so that a session cannot pick
   another copy on the same computer.
 
+- Go on scoring in `qa` when a page takes over the scroll and both pages come to
+  rest at the same place further down. The report names that place. A scroll
+  that does not move the page still stops the check.
+
+- Call a slice `unmeasurable` in the completion list, not `failed`, when the
+  reference does not match itself, and name `held --same-random` there.
+
+- Recognize `Decline all` and like labels in the entry survey, and give consent
+  buttons a selector from their `data-` attributes.
+
 - Say `identical` in `held` when no pixel differs, and list its exit codes in
   `--help`.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -106,7 +107,7 @@ def _candidate(row: dict[str, Any]) -> str | None:
         return label.replace(" ", "-")
     if row["kind"] == "entry" and label in {"enter without sound", "enter silently"} and not row.get("privacy"):
         return "enter-silently"
-    if row["kind"] == "consent" and label in {"decline", "deny", "reject", "reject all", "reject all cookies"}:
+    if row["kind"] == "consent" and re.fullmatch(r"(?:decline|deny|reject|refuse)(?: all)?(?: cookies)?", label):
         return "decline"
     return None
 

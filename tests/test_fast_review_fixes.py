@@ -269,6 +269,37 @@ def test_renamed_scroll_elements_measure_lower_slices_and_still_require_progress
         assert report["scrollIssueCode"] is None
 
 
+@pytest.mark.parametrize(("impl_stop", "offsets"), [
+    (2059.0, [0, 900, 1800, 2700, 3261]),  # Both pages carry the visitor to the same stop.
+    (2300.0, [0, 900]),  # The clone stops somewhere else.
+])
+def test_a_page_that_takes_over_the_scroll_is_scored_where_it_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, impl_stop: float, offsets: list[int],
+) -> None:
+    _patch_run_width(monkeypatch, height=4161, inner=1440)
+    positions: dict[str, float] = {}
+
+    def scroll(session: str, offset: float) -> None:
+        stop = 2059.0 if session == "r" else impl_stop
+        positions[session] = stop if offset == 1800 else min(offset, 3261.0)
+
+    monkeypatch.setattr(qa, "_scroll_to", scroll)
+    monkeypatch.setattr(qa, "_scroll_position", lambda session: positions[session])
+    monkeypatch.setattr(qa, "repeated_slice_issue", lambda *a: (None, None))
+    monkeypatch.setattr(qa, "run_independent_calibration", lambda *a, **k: None)
+    report = qa.run_width(
+        "r", "i", 1440, ref_url="https://ref", impl_url="http://impl", ref_root=tmp_path,
+        recon=None, intro_settle_ms=None,
+        slice_threshold=qa.DEFAULT_SLICE_THRESHOLD, ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD,
+    )
+    assert [min(row["offset"], 3261) for row in report["slices"]] == offsets
+    taken = [row["scrollTakenOver"] for row in report["slices"] if "scrollTakenOver" in row]
+    if impl_stop == 2059:
+        assert report["scrollIssue"] is None and taken == [{"reference": 2059.0, "implementation": 2059.0}]
+    else:
+        assert "did not reach requested scroll offset 1800" in report["scrollIssue"] and taken == []
+
+
 @pytest.mark.parametrize("grown,issue,expected", [
     ({"r": 3000.0, "i": 3000.0}, None, [0, 900, 1800, 2700]),
     ({"r": 3000.0, "i": 2000.0}, "document heights differ after scrolling", [0, 900, 1800]),
