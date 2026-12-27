@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from copy import deepcopy
 from pathlib import Path
@@ -354,3 +355,35 @@ def test_a_clock_without_sample_times_is_compared_as_text() -> None:
     ref, impl = _clock(10000), _clock(10004)
     del impl["sampleTimes"]
     assert qa_text.compare_text(ref, impl)["status"] == "fail"
+
+
+def _in_parts(capture: dict[str, Any]) -> dict[str, Any]:
+    """The same page with one element for each number and colon of its clock."""
+    def split(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        parts = re.split("(:)", re.findall(r"[0-9:]{8}", records[1]["text"])[0])
+        return [records[0], *(_record(part, slot=f"div>span:nth-of-type({index})::run(1)") for index, part in enumerate(parts, 1)),
+                _record("KRW", slot="p")]
+    samples = [split(sample) for sample in capture["samples"]]
+    return {**capture, "samples": samples, "records": samples[-1], "blocks": [record["text"] for record in samples[-1]]}
+
+
+@pytest.mark.parametrize(("clone", "status"), [({}, "pass"), ({"runs": 0}, "fail"), ({"zone_s": 7200}, "fail")])
+def test_a_clock_with_an_element_for_each_number_is_one_clock(clone: dict[str, Any], status: str) -> None:
+    ref, impl = _in_parts(_clock(10000)), _in_parts(_clock(10004, **clone))
+    assert qa_text.compare_text(ref, impl)["status"] == status
+    impl["samples"] = [[*sample[:-1], {**sample[-1], "text": "USD"}] for sample in impl["samples"]]
+    assert qa_text.compare_text(ref, impl)["status"] == "fail"
+
+
+@pytest.mark.parametrize(("slots", "status"), [
+    (["a", "ab", "b"], "pass"), (["a", "ab", "a"], "fail"), (["a", "ab", "ab", "b"], "fail"), (["ab", "b", "b"], "fail"), (["a", "abc", "b"], "fail"),
+])
+def test_a_text_seen_twice_while_slides_hand_over_is_not_a_second_copy(slots: list[str], status: str) -> None:
+    def page(shown: list[str]) -> dict[str, Any]:
+        capture = _capture(["Hero", "Read more"])
+        capture["samples"] = [[_record("Hero", slot="h1"), *(_record("Read more", slot=slot) for slot in names)]
+                              for names in [shown[0], *shown, *[shown[-1]] * 4]]
+        capture["records"] = capture["samples"][-1]
+        capture["blocks"] = [record["text"] for record in capture["records"]]
+        return {**capture, "phaseSampleStartIndex": 4}
+    assert qa_text.compare_text(page(["a", "a", "b"]), page(slots))["status"] == status

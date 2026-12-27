@@ -591,6 +591,24 @@ def _cut_texts(capture: dict[str, Any]) -> set[str]:
     return seen - kept
 
 
+def _overlapping_texts(capture: dict[str, Any], peak: Counter[str], other: Counter[str]) -> set[str]:
+    """Texts shown once too often in a single sample, while one slide handed over to the next.
+
+    The sample before shows the text in the old slot, the sample after in the
+    new one, and only the sample between shows both. A real copy stays.
+    """
+    places = [Counter((record["text"], record["slot"]) for record in sample) for sample in capture["samples"]]
+    found: set[str] = set()
+    for text in (peak - other):
+        most = [index for index, seen in enumerate(places) if sum(count for (shown, _), count in seen.items() if shown == text) == peak[text]]
+        if peak[text] != other[text] + 1 or not other[text] or len(most) != 1 or not 0 < most[0] < len(places) - 1:
+            continue
+        before, during, after = ({slot for shown, slot in places[at] if shown == text} for at in (most[0] - 1, most[0], most[0] + 1))
+        if before != after and during == before | after and len(during) == peak[text] and len(before) == len(after) == other[text]:
+            found.add(text)
+    return found
+
+
 def _slot_runs(capture: dict[str, Any]) -> dict[str, list[tuple[str, int]]]:
     """Per slot, the texts it showed in order and for how many samples each stayed."""
     runs: dict[str, list[tuple[str, int]]] = {}
@@ -658,6 +676,27 @@ def _without_blinking(capture: dict[str, Any], pairs: set[tuple[str, str]]) -> d
 CLOCK = re.compile(r"(?<![\d:])(\d{1,2}):([0-5]\d):([0-5]\d)(?![\d:])")
 # A page may draw a second late, and each page rounds its own.
 CLOCK_SLACK_S = 2.0
+
+
+def _join_clocks(capture: dict[str, Any]) -> dict[str, Any]:
+    """Read a clock whose hours, colons, minutes and seconds each have their own element as one text."""
+    def joined(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        at = 0
+        while at < len(records):
+            parts = records[at:at + 5]
+            text = "".join(str(part["text"]).strip() for part in parts)
+            if (len(parts) == 5 and [part["text"].strip() for part in parts[1::2]] == [":", ":"] and CLOCK.fullmatch(text)
+                    and len({part["slot"].rpartition(">")[0] for part in parts}) == 1):
+                rows.append({**parts[0], "text": text})
+                at += 5
+            else:
+                rows.append(records[at])
+                at += 1
+        return rows
+    records = joined(capture["records"])
+    return {**capture, "records": records, "blocks": [record["text"] for record in records],
+            "samples": [joined(sample) for sample in capture["samples"]]}
 
 
 def _apart(first: float, second: float) -> float:
@@ -777,6 +816,7 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
     phase: dict[str, Any] = {"accepted": False, "reason": "exact-match"}
     ref_page, impl_page = ref, impl
     if not violations:
+        ref, impl = _join_clocks(ref), _join_clocks(impl)
         ref_clocks, impl_clocks = _live_clocks(ref), _live_clocks(impl)
         running = {around for around, ahead in ref_clocks.items()
                    if around in impl_clocks and _apart(ahead, impl_clocks[around]) <= CLOCK_SLACK_S}
@@ -793,8 +833,8 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
         ref_catalog, impl_catalog = _catalog(ref), _catalog(impl)
         ref_peak, ref_orders = _scroll_catalog(ref)
         impl_peak, impl_orders = _scroll_catalog(impl)
-        only_ref_text = set(ref_peak - impl_peak) - _growing_texts(ref) - _cut_texts(ref)
-        only_impl_text = set(impl_peak - ref_peak) - _growing_texts(impl) - _cut_texts(impl)
+        only_ref_text = set(ref_peak - impl_peak) - _growing_texts(ref) - _cut_texts(ref) - _overlapping_texts(ref, ref_peak, impl_peak)
+        only_impl_text = set(impl_peak - ref_peak) - _growing_texts(impl) - _cut_texts(impl) - _overlapping_texts(impl, impl_peak, ref_peak)
         if only_ref_text or only_impl_text:
             violations.append({"kind": "scroll-window-text-catalog-mismatch", "onlyReference": sorted(only_ref_text)[:8],
                                "onlyImplementation": sorted(only_impl_text)[:8]})

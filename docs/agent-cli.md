@@ -240,6 +240,12 @@ For a long document with at least three distinct scroll offsets, a sweep whose
 reference and clone slices are all pixel-identical or perceptually identical
 has `scrollStatus: unmeasurable` and cannot pass the width; a fixed overlay can
 otherwise hide the page beneath it.
+A failing slice whose receipts show another image or film state on the two pages, as a
+carousel does, is photographed again with both page clocks held (`held_recheck.py`). It passes only when each page
+repeats itself, the pages differ no more than two visits to one page may, and the same comparison
+passes on those pictures. When both pages draw random numbers and the reference does not repeat itself, they are
+photographed once more with the same numbers, as with `held --same-random`. The row then says `gradedBy: held-clock` and keeps the live scores in `liveVisit`. The speed of
+the carousel is not verified by that. `UI_CLONE_QA_HELD=0` turns it off.
 Fast QA calibrates each slice against a second same-session reference frame,
 which cannot see per-load randomness or time-based animation. A failing row
 that calibration left unwidened triggers K reference reloads per width (default 3,

@@ -62,6 +62,7 @@ from ui_clone.fast import (
     fidelity,
     frame_uniformity,
     gpu_track,
+    held_recheck,
     intro_readiness,
     machine,
     motion_inventory,
@@ -3560,12 +3561,17 @@ def run_width(
     if scroll_issue is None and offsets_override is None:
         scroll_issue_code, scroll_issue = repeated_slice_issue(slices, ref_h)
 
+    # One slice without a picture, such as a film that cannot be sought, does not make the others less random.
+    gradable = scroll_issue is None or scroll_issue_code == "slice-evidence-unreadable"
+    held_receipt = held_recheck.recheck(
+        slices, ref_url=ref_url, impl_url=impl_url, width=width, slice_dir=slice_dir,
+        slice_threshold=slice_threshold, ssim_threshold=ssim_threshold, compare_slice=compare_slice,
+    ) if gradable and variant is None and entry is None and not required_entry and not band else None
+
     # Per-load randomness and time-based animation are invisible to the
     # same-session calibration. Reference variants already re-roll on reload
     # and are aligned separately, so they never take this path.
     reload_stats: dict[str, Any] = {}
-    # One slice without a picture, such as a film that cannot be sought, does not make the others less random.
-    gradable = scroll_issue is None or scroll_issue_code == "slice-evidence-unreadable"
     if gradable and variant is None:
         run_independent_calibration(
             ref_session, slices, stats=reload_stats, entry=entry, width=width, slice_dir=slice_dir, ref_root=ref_root,
@@ -3649,6 +3655,7 @@ def run_width(
     return {
         "noiseBound": {"offsets": noise_offsets, "count": len(noise_offsets), "only": only_noise_bound},
         "independentReloads": reload_stats,
+        "heldRecheck": held_receipt,
         "stochastic": {
             **detection,
             "source": {k: v for k, v in stochastic_source.items() if k != "sourceCompare"} if stochastic_source else None,
@@ -4003,7 +4010,8 @@ def build_markdown(report: dict[str, Any]) -> str:
             "it does not certify full motion, interaction, or route fidelity."
         )
         if not eligible:
-            lines.append("Targeted iteration only — not final acceptance; run the full final QA and applicable motion checks.")
+            lines.append("Not accepted: rows below fail or could not be measured." if scope.get("mode") == "final"
+                         else "Targeted iteration only — not final acceptance; run the full final QA and applicable motion checks.")
     health = report.get("health")
     if health is not None:
         lines.append(f"health: {'PASS' if health.get('pass') else 'FAIL'}")
@@ -4137,6 +4145,12 @@ def build_markdown(report: dict[str, Any]) -> str:
                     "raw pixel metrics remain failures, and a synchronized static-media comparison "
                     "is separate from playback/visibility verification"
                 )
+            if row.get("gradedBy") == "held-clock":
+                live = row.get("liveVisit") or {}
+                lines.append(f"  - slice offset={row.get('offset')}: pass on a held clock{' with the same random numbers' if row['heldRecheck'].get('sameRandom') else ''} (ssim {row.get('ssim'):.3f}). The live visits showed "
+                             f"different states of an image or a film (ssim {live.get('ssim'):.3f}), so the timing itself is not verified")
+            elif row.get("heldRecheck"):
+                lines.append(f"  - slice offset={row.get('offset')}: on a held clock too, {row['heldRecheck'].get('cause')}: {row['heldRecheck'].get('explanation')}")
             image_phase = row.get("imagePhase") or {}
             rendered_image_phase = (row.get("rendered") or {}).get("imagePhase") or {}
             if not row.get("pass") and slice_measurement_status(row) != "unmeasurable":

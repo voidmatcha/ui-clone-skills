@@ -223,6 +223,19 @@
 
 - Recognize a decline button in more European languages in the entry survey.
 
+- Photograph a failed slice again with both page clocks held in `qa` when its
+  receipts show another image or film state on the two pages. A carousel
+  that turned between the two pictures used to fail a right clone, at
+  another offset on every run. The live scores stay in the report. Pages
+  that draw random sizes on each load get the same random numbers.
+
+- Accept a text that `qa` caught twice in one sample while a slide handed
+  over to the next.
+
+- Say "targeted iteration only" in the `qa` report only for a narrowed run.
+
+- Read a clock that has one element for each number as one clock in `qa`.
+
 - Name a decline option that is a link in the entry survey message, and say
   in the stop message to wait for a `qa` run that is in progress.
 
