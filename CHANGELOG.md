@@ -34,6 +34,9 @@
 - When a page shows a second copy of a layer that stays for good, such as a fixed
   logo, stop waiting for the first one to leave once the intro is over. Fast QA
   ended with `intro readiness not established` and measured nothing.
+- Hide a canvas beside a hover target while its hover is recorded. The crop has a
+  margin, and a running canvas in it differed on every visit, so an equal button
+  failed. A canvas that the target touches is still compared.
 - Name a hover target by the words a visitor can read. A `<style>` inside a
   button used to be part of its name, so a clone that keeps that style in its
   stylesheet got `no matching hover target identity`.

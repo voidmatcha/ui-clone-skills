@@ -18,7 +18,13 @@ tests/test_click_self_calibration_wiring.py.
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "verify" / "video-transition-compare.sh"
@@ -79,5 +85,25 @@ def test_other_callers_do_not_opt_in() -> None:
     transition = (
         REPO / "skills" / "visual-debug" / "scripts" / "transition-compare.sh"
     ).read_text(encoding="utf-8")
-    assert "UI_CLONE_VMC_HIDE_CANVAS" not in hover
+    assert 'UI_CLONE_VMC_HIDE_CANVAS="${UI_CLONE_VMC_HIDE_CANVAS:-beside}"' in hover
     assert "UI_CLONE_VMC_HIDE_CANVAS" not in transition
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node unavailable")
+def test_only_canvases_beside_the_hover_target_are_hidden(tmp_path: Path) -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    helper = source[source.index("hide_canvas_beside_target() {"):]
+    helper = helper[:helper.index("\n}\n") + 3]
+    rect = tmp_path / "rect.json"
+    rect.write_text(json.dumps(json.dumps({"rect": {"x": 1240, "y": 0, "width": 200, "height": 60}, "actionRect": None})), encoding="utf-8")
+    browser = tmp_path / "agent-browser"
+    browser.write_text("#!/usr/bin/env node\nconst box=(id,left,top,right,bottom)=>({id,style:{setProperty:(k,v)=>console.error(id+' '+k+' '+v)},"
+                       "getBoundingClientRect:()=>({left,top,right,bottom})});\n"
+                       "global.document={querySelectorAll:()=>[box('below',0,60,1440,900),box('under',0,0,1440,900),box('inside',1250,10,1300,40)]};\n"
+                       "console.log(eval(process.argv.at(-1)));\n", encoding="utf-8")
+    browser.chmod(0o755)
+    # The helper discards the browser's messages, so keep them in a file.
+    script = helper.replace("2>/dev/null", f"2>'{tmp_path}/log'") + f"\nhide_canvas_beside_target s '{rect}'"
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=20, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    assert done.stdout.strip() == "canvases hidden beside the target: 1", done.stderr
+    assert (tmp_path / "log").read_text(encoding="utf-8").split() == ["below", "visibility", "hidden"]

@@ -61,6 +61,7 @@ set -uo pipefail
 # the caller explicitly overrides.
 : "${AGENT_BROWSER_COLOR_SCHEME:=light}"
 export AGENT_BROWSER_COLOR_SCHEME
+export UI_CLONE_VMC_HIDE_CANVAS="${UI_CLONE_VMC_HIDE_CANVAS:-beside}"  # a canvas that the target touches stays
 
 # Source the timeout shim so macOS gets a working `timeout` cmd even when
 # coreutils isn't installed. See scripts/lib/timeout-shim.sh.

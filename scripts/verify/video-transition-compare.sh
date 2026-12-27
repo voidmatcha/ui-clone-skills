@@ -1148,6 +1148,31 @@ $(hover_state_snapshot_js)
     echo "  selector has no visible in-viewport match: $selector" >&2
     return 1
   fi
+  if [ "${UI_CLONE_VMC_HIDE_CANVAS:-0}" = "beside" ]; then hide_canvas_beside_target "$session" "$out"; fi
+}
+
+# The crop around a target has a margin. A running canvas next to the target shows in it in another phase on every
+# visit. Hide only canvases that do not touch the target: a hover may drive one that lies under it.
+hide_canvas_beside_target() {
+  local js
+  js="$(python3 - "$2" <<'PY'
+import json
+import sys
+
+value = json.loads(open(sys.argv[1], encoding="utf-8").read())
+while isinstance(value, str):
+    value = json.loads(value)
+rects = [r for r in (value.get("rect"), value.get("actionRect")) if isinstance(r, dict)]
+print("(() => { const rects = " + json.dumps(rects) + """; let hidden = 0;
+  for (const canvas of document.querySelectorAll('canvas')) {
+    const c = canvas.getBoundingClientRect();
+    if (rects.some(r => c.left < r.x + r.width && c.right > r.x && c.top < r.y + r.height && c.bottom > r.y)) continue;
+    canvas.style.setProperty('visibility', 'hidden', 'important'); hidden++;
+  }
+  return 'canvases hidden beside the target: ' + hidden; })()""")
+PY
+)" || return 0
+  agent-browser --session "$1" eval "$js" 2>/dev/null | head -1 || true
 }
 
 target_center_from_rect() {
