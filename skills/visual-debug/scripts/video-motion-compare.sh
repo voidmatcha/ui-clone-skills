@@ -71,6 +71,8 @@ COMPARE="${UI_CLONE_VMC_COMPARE_SCRIPT:-$PROJECT_ROOT/scripts/verify/video-trans
 . "$PROJECT_ROOT/scripts/verify/lib/position-compare.sh"
 # shellcheck source=lib/intro-settle.sh
 . "$_SCRIPT_DIR/lib/intro-settle.sh"
+# shellcheck source=../../../scripts/lib/python.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/lib/python.sh"
 VIDEO_COMPARE_DYNAMIC_SELECTORS="$(dynamic_selectors_from_spec "$REF_DIR/transition-spec.json")"
 export VIDEO_COMPARE_DYNAMIC_SELECTORS
 
@@ -346,7 +348,7 @@ NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
   echo "# video-motion-compare"
   echo "# generated: $NOW"
   if [ -f "$REF_DIR/fast-qa.json" ] && [ -f "$REF_DIR/transition-spec.json" ]; then
-    PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.experience \
+    PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" ui_clone_python -m ui_clone.fast.experience \
       "$REF_DIR" video "$ORIG_URL" "$IMPL_URL"
   fi
   echo "# signals: scrollScrub=$HAS_SCROLL splash=$HAS_SPLASH ioCandidate=$HAS_IO_CANDIDATE waapiCandidate=$HAS_WAAPI_CANDIDATE"
@@ -577,7 +579,7 @@ PY
     if [ "$mode" = "splash" ]; then
       # Receipt when load latency explains the failure (never a pass); the clone's lifecycle
       # summary comes from UI_CLONE_IMPL_LIFECYCLE or <ref-root>/../impl-recon/<component>-impl.
-      PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.motion_receipts splash \
+      PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" ui_clone_python -m ui_clone.fast.motion_receipts splash \
         "$REF_DIR" "$mode_dir" "$mode_log" ${UI_CLONE_IMPL_LIFECYCLE:+"$UI_CLONE_IMPL_LIFECYCLE"} >> "$RESULT" 2>&1 || true
     fi
   fi

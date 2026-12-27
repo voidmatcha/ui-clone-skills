@@ -133,6 +133,8 @@ export VIDEO_COMPARE_DYNAMIC_SELECTORS
 # so gated intros finish before targets are probed (recon.json introSettleMs).
 # shellcheck source=lib/intro-settle.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/intro-settle.sh"
+# shellcheck source=../../../scripts/lib/python.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/lib/python.sh"
 if [ -z "${UI_CLONE_INTRO_SETTLE_MS:-}" ]; then
   UI_CLONE_INTRO_SETTLE_MS="$(intro_settle_wait_ms "$REF_DIR" 0)"
   export UI_CLONE_INTRO_SETTLE_MS
@@ -1696,7 +1698,7 @@ NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
   echo "# hover-state-compare"
   echo "# generated: $NOW"
   if [ -f "$REF_DIR/fast-qa.json" ] && [ -f "$REF_DIR/transition-spec.json" ]; then
-    PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.experience \
+    PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" ui_clone_python -m ui_clone.fast.experience \
       "$REF_DIR" hover "$ORIG_URL" "$IMPL_URL"
   fi
   echo "# max targets: $MAX_HOVER_TARGETS"

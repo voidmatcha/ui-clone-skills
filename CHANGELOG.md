@@ -247,6 +247,9 @@
   come to rest at the same place further down. `qa` stopped at the first such
   place before. A clone that rests elsewhere is still unmeasurable from there.
 
+- Run the scroll entry, click binding and motion receipt steps with Python 3.11 when
+  `python3` is older. Under the 3.9 of macOS they crashed, and the report blamed
+  incomplete scroll evidence.
 - Hold autoplaying loops while a screen is compared, as script-played ones already
   were. A page that restarts its paused films every few seconds left those
   screens unmeasurable.
