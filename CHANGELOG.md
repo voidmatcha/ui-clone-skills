@@ -310,6 +310,8 @@
 - Accept a count-up in `qa` that was read at other numbers on the two pages
   when it starts and ends at the same numbers in about the same time.
 
+- Find the Python environment of shell checks when `HOME` is not set.
+
 - Say "targeted iteration only" in the `qa` report only for a narrowed run.
 
 - Read a clock that has one element for each number as one clock in `qa`.

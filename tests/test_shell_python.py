@@ -47,3 +47,10 @@ def test_modules_that_need_a_modern_python_use_the_helper() -> None:
               for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
               if any(f"python3 -m {module}" in line for module in MODERN)]
     assert direct == []
+
+
+def test_the_environment_is_found_without_home(tmp_path: Path) -> None:
+    script = f'unset HOME XDG_CACHE_HOME UI_CLONE_HOOK_VENV; set -u; . "{ROOT}/scripts/lib/python.sh"; '
+    done = _run(tmp_path, script + "ui_clone_python -c \"import os; print(os.environ['UV_PROJECT_ENVIRONMENT'])\"")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith("/") and done.stdout.endswith("/.cache/ui-clone-skills/hook-venv\n")

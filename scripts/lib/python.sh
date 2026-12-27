@@ -5,7 +5,7 @@
 # falls back to. Then use the environment of the hooks. The caller sets
 # PYTHONPATH.
 ui_clone_python() {
-  local root modern='import sys; raise SystemExit(sys.version_info < (3, 11))'
+  local home root modern='import sys; raise SystemExit(sys.version_info < (3, 11))'
   if python3 -c "import PIL; $modern" >/dev/null 2>&1; then
     python3 "$@"
     return
@@ -20,6 +20,7 @@ ui_clone_python() {
     return 2
   fi
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 2
-  UV_PROJECT_ENVIRONMENT="${UI_CLONE_HOOK_VENV:-${XDG_CACHE_HOME:-$HOME/.cache}/ui-clone-skills/hook-venv}" \
+  home=~ # Also known when HOME is not set.
+  UV_PROJECT_ENVIRONMENT="${UI_CLONE_HOOK_VENV:-${XDG_CACHE_HOME:-$home/.cache}/ui-clone-skills/hook-venv}" \
     uv run --project "$root" --no-dev --frozen python "$@"
 }
