@@ -122,7 +122,9 @@ def explain(shots: dict[str, dict[str, Any]], same_random: bool = False, asked: 
             problems.append(f"the fonts on the {side} did not finish loading")
         kind = shots[name].get("targetKind", "hover")
         if shots[name].get("hoverFound") is False:
-            problems.append(f"the {kind} target was not found on the {side}")
+            several = (shots[name].get("hoverPoint") or {}).get("status") == "ambiguous"
+            problems.append(f"the {kind} selector matches several elements on the {side}: name exactly one" if several
+                            else f"the {kind} target was not found on the {side}")
         elif shots[name].get("hoverInView") is False:
             problems.append(f"the {kind} target is outside the window on the {side}, so the pointer never entered it: choose an offset or a target in view")
         if shots[name].get("scrollScheduleTruncated") is True:

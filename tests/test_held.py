@@ -129,6 +129,11 @@ def test_a_missing_hover_target_names_its_page(tmp_path: Path, name: str, side: 
     assert (row["cause"], row["problems"]) == ("not-held", [f"the hover target was not found on the {side}"])
 
 
+def test_a_selector_with_several_matches_is_not_called_missing(tmp_path: Path) -> None:
+    row = held.explain(shots(tmp_path, SAME, hoverFound=False, hoverPoint={"status": "ambiguous"}))
+    assert row["cause"] == "not-held" and "matches several elements on the implementation: name exactly one" in " ".join(row["problems"])
+
+
 def test_a_hover_target_outside_the_window_is_not_a_match(tmp_path: Path) -> None:
     row = held.explain(shots(tmp_path, SAME, hoverFound=True, hoverInView=False))
     assert row["cause"] == "not-held" and "outside the window on the implementation" in row["problems"][0]

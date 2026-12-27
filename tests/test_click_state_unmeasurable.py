@@ -130,8 +130,16 @@ def test_other_recording_problems_do_not_stop_the_remaining_targets(tmp_path: Pa
     assert result.count("stub compare called") == 4
 
 
+def test_recording_stops_after_three_targets_with_missing_frames(tmp_path: Path) -> None:
+    _, result = _run(tmp_path, compare_exit_code=2, more_targets=4,
+                     say="UNMEASURABLE: the clip around the action has no usable source cadence, or frames are missing while it moves")
+    assert result.count("stub compare called") == 3 and "5/5 UNMEASURABLE" in result
+    assert result.count("not recorded: recordings of three targets in a row lacked frames") == 2
+
+
 @pytest.mark.parametrize(("logs", "stopped"), [
     ("behind/behind behind/behind", True),
+    ("behind/lost lost/behind", True),
     ("behind/behind behind/other", False),  # the retry got further
     ("behind/behind behind/none", False),  # not retried, so measured
     ("behind/behind other/other behind/behind", False),  # not in a row
@@ -140,7 +148,8 @@ def test_the_hover_recorder_stops_only_after_two_failed_retries_in_a_row(tmp_pat
     source = (SCRIPT.parent / "hover-state-compare.sh").read_text(encoding="utf-8")
     start = source.index("    # The retry failed for the same reason")
     block = source[start:source.index("    # Calibration needs the full sequences", start)]
-    say = {"behind": f"UNMEASURABLE: {BEHIND}", "other": "UNMEASURABLE: recorder stop failed"}
+    say = {"behind": f"UNMEASURABLE: {BEHIND}", "other": "UNMEASURABLE: recorder stop failed",
+           "lost": "UNMEASURABLE: the clip around the action has no usable source cadence, or frames are missing while it moves"}
     lines = ["set -euo pipefail", "ENCODER_BEHIND=0; RECORDER_LIMIT="]
     for index, pair in enumerate(logs.split()):
         first, again = pair.split("/")
@@ -150,7 +159,7 @@ def test_the_hover_recorder_stops_only_after_two_failed_retries_in_a_row(tmp_pat
         lines += [f"TARGET_DIR=t{index}; RETRY_DIR={'' if again == 'none' else f'r{index}'}", block]
     done = subprocess.run(["bash", "-c", "\n".join([*lines, 'echo "limit=$RECORDER_LIMIT"'])], cwd=tmp_path, capture_output=True, text=True, timeout=20)
     assert done.returncode == 0, done.stderr
-    assert ("fell behind on two targets" in done.stdout) is stopped
+    assert ("two targets in a row lacked frames" in done.stdout) is stopped
 
 
 def test_noise_bound_roi_is_unmeasurable_by_noise_never_pass_or_divergence(tmp_path: Path) -> None:

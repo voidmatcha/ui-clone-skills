@@ -478,6 +478,9 @@ def _scroll_status(ref_dir: Path, text: str) -> tuple[dict[str, Any], list[str]]
                 return _family(state, "; ".join(detail)), problems + issues
     except (OSError, ValueError, KeyError, TypeError) as error:
         return _family("incomplete", str(error)), problems + [f"motion scroll: {error}"]
+    if problems == ["motion scroll: failing or unmeasurable scroll row"] and not any(
+            line.startswith("❌ Scroll-driven motion") and "UNMEASURABLE" not in line for line in lines):
+        return _family("unmeasurable", "the scroll recording was unmeasurable"), ["motion scroll: the scroll recording was unmeasurable"]
     if problems:
         return _family("fail", "; ".join(problems)), problems
     return _family("pass"), []

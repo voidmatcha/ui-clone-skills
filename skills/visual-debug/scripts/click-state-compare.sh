@@ -353,6 +353,7 @@ FAIL_COUNT=0
 UNMEASURABLE_COUNT=0
 RECORDER_LIMIT=""  # set once the installed recorder cannot reach the frame rate, or cannot keep up
 ENCODER_BEHIND=0  # targets in a row that could not be recorded because the encoder fell behind
+FRAMES_LOST=0  # targets in a row without a usable recording, for that reason or for missing frames
 RUN_COUNT=0
 
 # Build viewport list. Empty VIEWPORTS = single iteration (back-compat).
@@ -428,9 +429,11 @@ for VP in "${VP_LIST[@]}"; do
     rm -f "$COMPARE_LOG"
     case "$COMPARE_CAUSE" in
       *"has no record --fps option"*) RECORDER_LIMIT="$COMPARE_CAUSE" ;;
-      *"encoder fell behind"*) ENCODER_BEHIND=$((ENCODER_BEHIND + 1)) ;;
-      *) ENCODER_BEHIND=0 ;;
+      *"encoder fell behind"*) ENCODER_BEHIND=$((ENCODER_BEHIND + 1)); FRAMES_LOST=$((FRAMES_LOST + 1)) ;;
+      *"no usable source cadence"*) ENCODER_BEHIND=0; FRAMES_LOST=$((FRAMES_LOST + 1)) ;;
+      *) ENCODER_BEHIND=0; FRAMES_LOST=0 ;;
     esac
+    [ "$FRAMES_LOST" -lt 3 ] || RECORDER_LIMIT="recordings of three targets in a row lacked frames; compare them with held --press, or run this again when the computer is less busy"
     [ "$ENCODER_BEHIND" -lt 2 ] || RECORDER_LIMIT="the recording encoder fell behind on two targets in a row; run it again when the computer is less busy"
     # video-transition-compare.sh's exit-code contract: 0=clean, 1=measured
     # SSIM divergence, 2=UNMEASURABLE (ROI/setup/recording failure — no

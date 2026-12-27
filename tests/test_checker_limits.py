@@ -773,6 +773,10 @@ def test_scroll_pass_is_read_from_its_own_line_not_the_closing_summary(tmp_path:
     (ref_dir / "transitions" / "video-motion-result.txt").write_text(
         text.replace("✅ Scroll-driven motion clean", "❌ Scroll-driven motion divergence — inspect"))
     assert motion_receipts.motion_coverage(ref_dir)["families"]["scroll"]["status"] == "fail"
+    (ref_dir / "transitions" / "video-motion-result.txt").write_text(
+        text.replace("✅ Scroll-driven motion clean", "❌ Scroll-driven motion UNMEASURABLE (setup/extraction/window error, exit 2)"))
+    coverage = motion_receipts.motion_coverage(ref_dir)
+    assert coverage["families"]["scroll"]["status"] == "unmeasurable" and coverage["unresolved"]
 
 
 def test_click_divergence_is_covered_only_by_a_validated_network_receipt(tmp_path: Path) -> None:

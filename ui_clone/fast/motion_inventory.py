@@ -7,6 +7,7 @@ promote or demote the canonical QA tier.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -232,9 +233,21 @@ def _audit(folder: Path, spec: Record, reference: str, candidate: str) -> Record
     )
 
 
+def _same_site_page(left: Any, right: Any) -> bool:
+    """Whether two addresses differ only in http/https, a leading www. or a final slash, as after a redirect."""
+    if not isinstance(left, str) or not isinstance(right, str):
+        return False
+    one, two = (re.sub(r"^https?://(www\.)?", "", url).rstrip("/") for url in (left, right))
+    return bool(one) and one == two
+
+
 def review(folder: Path, report: Record) -> Record:
     """Show gaps without deriving the expected interactions from the clone."""
     ref = report.get("refUrl")
+    # Recon records the address that the page redirected to, while QA may have been given the original one.
+    with contextlib.suppress(OSError, ValueError, AttributeError, RecursionError):
+        recorded = _read(folder / "motion-inventory.json").get("reference")
+        ref = recorded if _same_site_page(recorded, ref) else ref
     summary: Record = {
         "diagnosticOnly": True,
         "acceptanceEligible": False,

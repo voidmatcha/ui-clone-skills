@@ -262,3 +262,13 @@ def test_saved_observations_cannot_override_canonical_qa(
     assert mismatched["motionReview"]["different"] == 1
     assert mismatched["completion"] == report["completion"]
     assert mismatched["pass"] is row_pass
+
+
+def test_a_redirect_to_www_does_not_invalidate_the_plan(tmp_path: Path) -> None:
+    recorded = "https://www.site.test/"
+    save(tmp_path / "motion-inventory.json", mi.collect(recorded, dict(starts=dict(events=[], writes=[], dropped=0, writesLimited=False)), {}))
+    save(tmp_path / "motion-targets.json", dict(reference=recorded, targets=[dict(id="hero", trigger="autoplay")]))
+    result = mi.review(tmp_path, dict(REPORT, refUrl="http://site.test"))
+    assert (result["discovery"], result["plan"]) == ("recorded", "declared")
+    for other in ("https://www.site.test/about", "https://shop.site.test/", ""):
+        assert mi.review(tmp_path, dict(REPORT, refUrl=other))["discovery"] == "unavailable"

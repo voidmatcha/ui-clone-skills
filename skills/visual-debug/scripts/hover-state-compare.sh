@@ -2134,7 +2134,7 @@ fi
 FAIL_COUNT=0
 UNMEASURABLE_COUNT=0
 RECORDER_LIMIT=""  # set once the installed recorder cannot reach the frame rate, or cannot keep up
-ENCODER_BEHIND=0  # targets in a row that could not be recorded because the encoder fell behind
+ENCODER_BEHIND=0  # targets in a row whose recording and retry both lacked frames
 DISCRETE_COUNT=0
 RUN_COUNT=0
 # Review-2 finding 2: per-entry coverage accounting. Every measured
@@ -2568,13 +2568,13 @@ PY
         ;;
     esac
     # The retry failed for the same reason, so further targets would only take the same minutes again.
-    if [ -n "$RETRY_DIR" ] && grep -q 'encoder fell behind' "$TARGET_DIR/capture.log" \
-        && grep -q 'encoder fell behind' "$RETRY_DIR/capture.log"; then
+    if [ -n "$RETRY_DIR" ] && grep -qE 'encoder fell behind|no usable source cadence' "$TARGET_DIR/capture.log" \
+        && grep -qE 'encoder fell behind|no usable source cadence' "$RETRY_DIR/capture.log"; then
       ENCODER_BEHIND=$((ENCODER_BEHIND + 1))
     else
       ENCODER_BEHIND=0
     fi
-    [ "$ENCODER_BEHIND" -lt 2 ] || RECORDER_LIMIT="the recording encoder fell behind on two targets in a row; run it again when the computer is less busy"
+    [ "$ENCODER_BEHIND" -lt 2 ] || RECORDER_LIMIT="recordings of two targets in a row lacked frames, on the retry too; compare them with held --hover, or run this again when the computer is less busy"
     # Calibration needs the full sequences; prune only after the final verdict.
     for RETENTION_DIR in "$TARGET_DIR" "$RETRY_DIR"; do
       [ -d "$RETENTION_DIR" ] || continue

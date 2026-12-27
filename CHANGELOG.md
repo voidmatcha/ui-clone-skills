@@ -28,8 +28,9 @@
   on the same text. `held` calls four identical pictures identical even when a
   playing film could not be moved to a set time.
 - Stop hover and click recordings after two targets in a row for which the
-  recording encoder fell behind, and say so. Each further target used to take
-  minutes and end the same way.
+  recording encoder fell behind or frames kept missing (three for clicks, which are
+  not retried), and name `held` instead. Each further target used to take minutes
+  and end the same way.
 - When a scroll position differs, `transition-trajectory-compare.sh` visits the
   reference again. A page that tilts cards at random or runs a marquee differs from
   itself there, so the position is reported as unmeasurable, never as a pass, and
@@ -48,6 +49,9 @@
   has another root element.
 - The QA verdict line names the checks that did not pass, and the repair plan says
   which classification the scroll recorder needs before it starts.
+- A motion plan stays valid when QA gets the address that redirects to the recorded
+  one, an unmeasurable scroll recording is no longer reported as a failure, and
+  `held` says when a selector matches several elements.
 - Name a hover target by the words a visitor can read. A `<style>` inside a
   button used to be part of its name, so a clone that keeps that style in its
   stylesheet got `no matching hover target identity`.
