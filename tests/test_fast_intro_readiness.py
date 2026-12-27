@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -328,3 +330,112 @@ console.log(JSON.stringify(eval(process.argv[3])));
         assert sample["unmeasurable"] is True
         assert sample["ambiguousMatches"] == [{"selector": selector, "reason":
             "captured-identity-mismatch" if kind == "reused-hero" else "captured-identity-unavailable"}]
+
+
+def _layer(classes: list[str], exit_ms: float | None) -> dict[str, Any]:
+    return {"selector": "div." + ".".join(classes), "exitMs": exit_ms, "identity": {
+        "schemaVersion": 1, "tag": "div", "id": "", "classes": sorted(classes), "attributes": {},
+        "childTags": ["picture"], "truncated": False}}
+
+
+@pytest.mark.parametrize(("rows", "stacked"), [
+    # Two slides hidden in one step, and the slide that stayed.
+    ([_layer(["slide"], 607.9), _layer(["slide"], 608.0), _layer(["slide", "active"], None)], {0, 1}),
+    # A cover that leaves alone may be a loader.
+    ([_layer(["slide"], 607.9), _layer(["slide", "active"], None)], set()),
+    # Two covers that leave one after the other.
+    ([_layer(["slide"], 607.9), _layer(["slide"], 1900.0), _layer(["slide", "active"], None)], set()),
+    # Nothing like them stayed.
+    ([_layer(["slide"], 607.9), _layer(["slide"], 608.0), _layer(["photo"], None)], set()),
+])
+def test_a_slide_stack_is_not_waited_for_as_a_loader(tmp_path: Path, rows: list[dict[str, Any]], stacked: set[int]) -> None:
+    assert intro_readiness._stacked_layers(rows) == stacked
+    (tmp_path / "load-lifecycle-summary.json").write_text(json.dumps({"overlays": rows}))
+    assert ("div.slide" in intro_readiness.probe(tmp_path)) is not bool(stacked)
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node unavailable")
+@pytest.mark.parametrize(("shown", "ready"), [(["embed", "video"], True), (["embed"], False), (["embed", "other"], False)])
+def test_a_layer_that_recon_saw_stay_is_not_the_loader_that_shares_its_class(tmp_path: Path, shown: list[str], ready: bool) -> None:
+    rows = [_layer(["embed"], 4503.8), _layer(["embed", "video"], None)]
+    (tmp_path / "load-lifecycle-summary.json").write_text(json.dumps({"overlays": rows}))
+    harness = r"""
+const {names,probe}=JSON.parse(require('fs').readFileSync(0,'utf8'));global.innerWidth=1440;global.innerHeight=900;global.CSS={escape:s=>s};
+const node={id:'',className:names.join(' '),classList:names,tagName:'DIV',attributes:[],parentElement:null,getAttribute:()=>null,
+ children:[{tagName:'PICTURE'}],getBoundingClientRect:()=>({left:0,top:0,right:1440,bottom:900,width:1440,height:900})};
+global.getComputedStyle=()=>({display:'block',visibility:'visible',opacity:'1',position:'absolute'});
+global.document={body:{},readyState:'complete',fonts:{status:'loaded'},querySelectorAll:s=>s==='div.embed'?[node]:[]};
+console.log(JSON.stringify(eval(probe)));
+"""
+    (tmp_path / "harness.js").write_text(harness, encoding="utf-8")
+    result = subprocess.run(["node", str(tmp_path / "harness.js")], capture_output=True,
+                            input=json.dumps({"names": shown, "probe": intro_readiness.probe(tmp_path)}), text=True, check=True, timeout=10)
+    assert json.loads(result.stdout)["ready"] is ready
+
+
+@pytest.mark.skipif(not os.environ.get("UI_CLONE_CHROMIUM_PATH") or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_a_loader_element_that_the_page_keeps_is_over_when_it_is_clear(tmp_path: Path) -> None:
+    keep = {"schemaVersion": 1, "tag": "div", "id": "preloader", "classes": ["wrap"], "attributes": {}, "childTags": [], "truncated": False}
+    seen = {"status": "captured", "scanLimited": True, "overlaysTruncated": False, "overlays": [
+        {**_layer(["cover"], 300.0), "lastSeenMs": 200.0}, {"selector": "#preloader", "identity": keep, "exitMs": None, "lastSeenMs": 5000.0}]}
+    never = {**seen, "overlays": [seen["overlays"][1]]}  # type: ignore[index]
+    page = """<style>#preloader{{position:fixed;inset:0;pointer-events:none;{style}}}.preloader-logo{{position:absolute;width:90px;height:26px}}
+.preloader-cover{{position:absolute;inset:0;background:navy}}</style><main>Story</main>
+<div id="preloader" class="wrap"><div class="preloader-logo">Logo</div>{extra}</div>"""
+    cases = [(seen, "", "", 1500, True), (seen, "", "", 0, False), (never, "", "", 1500, False), (seen, "background:white", "", 1500, False),
+             (seen, "pointer-events:auto", "", 1500, False), (seen, "", '<div class="preloader-cover"></div>', 1500, False)]
+    plan = []
+    for index, (data, style, extra, wait, _) in enumerate(cases):
+        folder = tmp_path / str(index)
+        folder.mkdir()
+        (folder / "load-lifecycle-summary.json").write_text(json.dumps(data), encoding="utf-8")
+        plan.append({"html": page.format(style=style, extra=extra), "wait": wait, "probe": intro_readiness.probe(folder)})
+    runtime = json.dumps((Path(__file__).resolve().parents[1] / "scripts/extract/motion-runtime.mjs").as_uri())
+    (tmp_path / "probe.mjs").write_text(f"import {{loadMotionRuntime}} from {runtime};" + """
+import {readFileSync} from 'node:fs';
+const browser = await loadMotionRuntime().chromium.launch({executablePath: process.env.UI_CLONE_CHROMIUM_PATH});
+const found = [];
+for (const {html, wait, probe} of JSON.parse(readFileSync(0, 'utf8'))) {
+  const page = await browser.newPage(); await page.setContent(html); await page.waitForTimeout(wait);
+  found.push((await page.evaluate(probe)).ready); await page.close();
+}
+process.stdout.write(JSON.stringify(found)); await browser.close();""", encoding="utf-8")
+    done = subprocess.run(["node", str(tmp_path / "probe.mjs")], input=json.dumps(plan), capture_output=True, text=True, timeout=60, check=True)
+    assert json.loads(done.stdout) == [ready for *_, ready in cases]
+
+
+@pytest.mark.skipif(not os.environ.get("UI_CLONE_CHROMIUM_PATH") or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_elements_that_share_the_class_of_a_gone_loader_do_not_hold_the_page_back(tmp_path: Path) -> None:
+    parts = """<style>.bg{position:absolute;inset:0;background:navy}nav{position:absolute;width:64px;height:46px}main{position:relative;height:900px}</style>
+<main><span class="bg hero"></span>Story</main><nav><span class="bg"></span></nav><main><span class="bg"></span></main>"""
+    loader = '<span class="bg" style="position:fixed"></span>'
+    gone = {**_layer(["bg"], 6601.8), "selector": "span.bg", "bbox": {"x": 0, "y": 0, "width": 1440, "height": 900}}
+    gone["identity"] = {**gone["identity"], "tag": "span", "childTags": []}
+    runtime = json.dumps((Path(__file__).resolve().parents[1] / "scripts/extract/motion-runtime.mjs").as_uri())
+    (tmp_path / "probe.mjs").write_text(f"import {{loadMotionRuntime}} from {runtime};" + """
+import {readFileSync} from 'node:fs';
+const browser = await loadMotionRuntime().chromium.launch({executablePath: process.env.UI_CLONE_CHROMIUM_PATH});
+const found = [];
+for (const {html, width, probe} of JSON.parse(readFileSync(0, 'utf8'))) {
+  const page = await browser.newPage({viewport: {width, height: 900}}); await page.setContent(html);
+  found.push(await page.evaluate(probe)); await page.close();
+}
+process.stdout.write(JSON.stringify(found)); await browser.close();""", encoding="utf-8")
+
+    def see(plan: list[dict[str, Any]]) -> list[Any]:
+        done = subprocess.run(["node", str(tmp_path / "probe.mjs")], input=json.dumps(plan), capture_output=True, text=True, timeout=60, check=True)
+        found: list[Any] = json.loads(done.stdout)
+        return found
+
+    def probe(row: dict[str, Any]) -> str:
+        (tmp_path / "load-lifecycle-summary.json").write_text(json.dumps({"overlays": [row]}), encoding="utf-8")
+        return intro_readiness.probe(tmp_path)
+
+    noted, covered = deepcopy(gone), deepcopy(gone)
+    intro_readiness.record_remaining(lambda script: see([{"html": parts, "width": 1440, "probe": script}])[0], [noted])
+    intro_readiness.record_remaining(lambda script: see([{"html": parts + loader, "width": 1440, "probe": script}])[0], [covered])
+    assert [(layer["classes"], layer["like"]) for layer in noted["remaining"]] == [(["bg", "hero"], False), (["bg"], True)]
+    assert "remaining" not in covered  # The loader is still there, so nothing is known about its namesakes.
+    # An older recon has no note. Its shared selector decides nothing, as with slides that share one class.
+    plan = [{"html": html, "width": width, "probe": probe(row)} for html, width, row in (
+        (parts, 1440, gone), (parts, 1440, noted), (parts + loader, 1440, noted), (parts + loader, 390, noted), (parts, 390, noted))]
+    assert [result["ready"] for result in see(plan)] == [True, True, False, False, True]

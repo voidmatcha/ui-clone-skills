@@ -15,6 +15,7 @@ from ui_clone.fast import qa, qa_browser, qa_gpu
 @pytest.fixture
 def capture_stubs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[Path]:
     monkeypatch.setattr(qa_gpu, "wait_intro_settle", lambda *_a: True)
+    monkeypatch.setattr(qa_gpu, "_surface_shown", lambda *_a: True)
     monkeypatch.setattr(qa_gpu, "gpu_sample_context", lambda _s: {
         "status": "observed", "hidden": False, "visibilityState": "visible",
     })
@@ -267,6 +268,51 @@ def test_gpu_sample_carries_only_current_validated_reference_aliases(
     assert "validatedAliases" not in result["liveReferenceRect"]
 
 
+@pytest.mark.parametrize("shown,expected", [({2700.0, 3600.0, 4500.0}, 4500.0), ({3600.0}, 0.0), (set(), 0.0)])
+def test_a_surface_that_mounts_on_scroll_is_measured_where_it_shows(
+    shown: set[float], expected: float, capture_stubs: list[Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    at = {"ref": 0.0, "impl": 0.0}
+    monkeypatch.setattr(qa_gpu, "_scroll_to", lambda session, y: at.update({session: float(y)}))
+    monkeypatch.setattr(qa_gpu, "scroll_reachability", lambda *_a: {})
+    monkeypatch.setattr(qa_gpu, "_surface_shown", lambda session, _names: True if at[session] in shown else None)
+
+    def shoot(session: str, path: Path) -> bool:  # A section covers the layer at 3600.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        level = {2700.0: 5, 4500.0: 40}.get(at[session], 0) if path.stem != "hidden" else 0
+        Image.new("RGB", (8, 8), (level, level, level)).save(path)
+        return True
+
+    monkeypatch.setattr(qa_gpu, "_screenshot", shoot)
+    monkeypatch.setattr(qa_gpu, "_eval_text", lambda *_a: "true")
+
+    def measure(_session: str, selector: str, aliases: list[str]) -> dict[str, Any]:
+        if at["ref"] not in shown:
+            raise ValueError("reference surface selector is missing, ambiguous, or unmeasurable")
+        assert selector == "canvas.ink"
+        return {"x": 0, "y": 0, "width": 1440, "height": 900, "validatedAliases": aliases}
+
+    monkeypatch.setattr(qa_gpu, "surface_viewport_rect", measure)
+    row = {"selector": "body > canvas:nth-of-type(2)", "bbox": {"x": 0, "y": 0, "width": 1440, "height": 900}, "fixed": True,
+           "range": {"top": 0, "bottom": 9000}, "semanticAliases": ["canvas.ink"]}
+    result = qa.check_gpu_surface("ref", "impl", row, tmp_path, ref_url="https://ref", impl_url="http://impl")
+    assert (result["verdict"], result["captureScrollY"]) == ("pass" if expected else "incomplete", expected)
+    assert result["selector"] == row["selector"]
+    if expected:
+        assert at == {"ref": expected, "impl": expected}
+
+
+def test_an_alias_that_names_the_parent_finds_a_canvas_with_its_own_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    alias = "div[class~='Container'] > canvas"
+    ref = {**gpu_reference(), "selector": "html > body > canvas", "semanticAliases": [alias]}
+    rows = [aliased_candidate("canvas.one", "canvas[class~='h-full']")]
+    assert qa_gpu.gpu_liveness(ref, rows, validated_reference_aliases=[alias])[0] is False
+    for count, live in ((2, False), (1, True)):
+        monkeypatch.setattr(qa_gpu, "_eval_text", lambda *_a, count=count: json.dumps([{"alias": alias, "count": count, "row": 0}]))
+        qa_gpu._add_live_aliases("impl", rows, [alias])
+        assert qa_gpu.gpu_liveness(ref, rows, validated_reference_aliases=[alias])[0] is live
+
+
 def aliased_candidate(selector: str, *aliases: str, y: float = 0) -> dict[str, Any]:
     return {**gpu_candidate(selector, y=y), "semanticAliases": list(aliases),
             "semanticAliasMatches": [{"selector": alias, "count": 1} for alias in aliases]}
@@ -376,31 +422,23 @@ def test_gpu_liveness_accepts_unique_identity_or_unique_geometry_only() -> None:
     assert qa_gpu.gpu_liveness(ref, [gpu_candidate("canvas.rebuilt"), gpu_candidate("canvas.distant", y=1800)])[0] is True
 
 
-def test_both_pages_rest_equally_long_before_their_canvas_is_sampled(
-    capture_stubs: list[Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+@pytest.mark.parametrize(("bottom", "draws", "expected", "verdict"), [
+    (7690.0, True, 5093.0, "pass"), (7690.0, False, 3293.0, "incomplete"), (3000.0, True, 2300.0, "incomplete"),
+])
+def test_a_sticky_surface_below_the_top_of_its_section_is_scrolled_into_view(
+    bottom: float, draws: bool, expected: float, verdict: str, capture_stubs: list[Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    """Sampling the reference takes seconds. An implementation scrolled at the same moment used to be
-    filmed long after its entrance had ended, so only the reference showed the tail of that entrance."""
-    clock = {"now": 0.0}
-    arrived: dict[str, float] = {}
-    rested: dict[str, float] = {}
-    monkeypatch.setattr(qa_gpu.time, "monotonic", lambda: clock["now"])
-    monkeypatch.setattr(qa_gpu.time, "sleep", lambda seconds: clock.update(now=clock["now"] + seconds))
-    monkeypatch.setattr(qa_gpu, "_scroll_to", lambda session, _y: arrived.update({session: clock["now"]}))
+    at = {"ref": 0.0, "impl": 0.0}
+    monkeypatch.setattr(qa_gpu, "_scroll_to", lambda session, y: at.update({session: float(y)}))
     monkeypatch.setattr(qa_gpu, "scroll_reachability", lambda *_a: {})
-    monkeypatch.setattr(qa_gpu, "surface_viewport_rect", lambda *_a: {"x": 0, "y": 0, "width": 1440, "height": 900})
-    film = qa_gpu.capture_motion_frames
-
-    def frames(session: str, out_dir: Path, **kwargs: Any) -> list[Path]:
-        rested[session] = clock["now"] - arrived[session]
-        clock["now"] += 2.6
-        return film(session, out_dir, **kwargs)
-
-    monkeypatch.setattr(qa_gpu, "capture_motion_frames", frames)
-    result = qa.check_gpu_surface("ref", "impl", surface(), tmp_path, ref_url="https://ref", impl_url="http://impl")
-    assert result["verdict"] == "pass"
-    assert rested["ref"] >= 0.3
-    assert rested["impl"] == pytest.approx(rested["ref"], abs=0.05)
+    monkeypatch.setattr(qa_gpu, "surface_viewport_rect", lambda *_a: {"x": 20, "y": max(0.0, 3293 - at["ref"]), "width": 1400, "height": 900})
+    monkeypatch.setattr(qa_gpu, "_surface_shown", lambda *_a: True)
+    monkeypatch.setattr(qa_gpu, "_surface_drawn", lambda *_a: 0.2 if draws and at["ref"] == 5093 else 0.0)
+    row = {"selector": "#wheel", "bbox": {"x": 20, "y": 3293, "width": 1400, "height": 900}, "fixed": True, "range": {"top": 2300, "bottom": bottom}}
+    result = qa.check_gpu_surface("ref", "impl", row, tmp_path, ref_url="https://ref", impl_url="http://impl")
+    assert (result["captureScrollY"], result["verdict"]) == (expected, verdict)
+    if verdict == "pass":
+        assert at == {"ref": expected, "impl": expected}
 
 
 REGION = {"x": 0, "y": 0, "width": 1440, "height": 900}

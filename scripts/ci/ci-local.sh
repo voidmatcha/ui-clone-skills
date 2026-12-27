@@ -119,6 +119,7 @@ MOTION_TESTS=(
   tests/test_capture_ready.py::test_recorded_failure_reaches_the_report_without_retry
   'tests/test_curve_fit.py::test_curve_library_node_regressions[browser]'
   tests/test_transition_property_observation.py::test_settled_hover_and_reset_observe_declared_layout_and_svg_properties
+  tests/test_fast_qa_text.py::test_sweep_ends_where_the_page_can_scroll
 )
 MOTION_IGNORE=()
 for target in "${MOTION_TESTS[@]}"; do

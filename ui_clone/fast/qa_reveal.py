@@ -69,12 +69,13 @@ _ARTICLE_IDENTITY_JS = (
 )
 
 
-# A leaf <span> holding one word or character (split-text animation) names the nearest text-bearing
-# ancestor, skipping word-wrapper spans, so its siblings can be compared as one paragraph.
+# A leaf <span>, or an inline <div> as GSAP SplitText writes, holding one word or character names the nearest
+# text-bearing ancestor, skipping word wrappers, so its siblings can be compared as one paragraph.
 _SPLIT_PARENT_JS = (
-    " const splitParentOf = (el, text) => { if (el.tagName !== 'SPAN' || el.children.length || /\\s/.test(text)) return {};"
+    " const inlinePiece = (el) => el.tagName === 'SPAN' || (el.tagName === 'DIV' && getComputedStyle(el).display.startsWith('inline'));"
+    " const splitParentOf = (el, text) => { if (!inlinePiece(el) || el.children.length || /\\s/.test(text)) return {};"
     "  let p = el.parentElement;"
-    "  while (p && p.tagName === 'SPAN' && !/\\s/.test((p.innerText || '').trim())) p = p.parentElement;"
+    "  while (p && inlinePiece(p) && !/\\s/.test((p.innerText || '').trim())) p = p.parentElement;"
     "  if (!p || SKIP.has(p.tagName)) return {};"
     "  const parentText = (p.innerText || '').trim().slice(0, 80).toLowerCase();"
     "  if (!parentText || parentText === text) return {};"

@@ -38,7 +38,7 @@ MOVED = {"ref-1": 20, "ref-2": 20, "impl-1": 150, "impl-2": 150}
 
 def test_equal_pages_were_only_photographed_at_different_moments(tmp_path: Path) -> None:
     row = held.explain(shots(tmp_path, SAME))
-    assert (row["cause"], row["differenceRemains"], row["explanation"]) == ("conditions", False, held.EXPLANATION["conditions"])
+    assert (row["cause"], row["differenceRemains"], row["explanation"]) == ("conditions", False, held.IDENTICAL)
 
 
 def test_a_difference_under_equal_conditions_is_the_clones(tmp_path: Path) -> None:
@@ -77,10 +77,10 @@ def test_ssim_and_changed_pixels_must_both_agree(tmp_path: Path, monkeypatch: py
 
 
 def test_a_small_remaining_difference_is_disclosed_with_its_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _results(monkeypatch, EQUAL, {"diffFraction": 0.01, "ssim": 0.99, "changedPixels": 9, "box": [1, 2, 3, 4]})
+    _results(monkeypatch, EQUAL, {"diffFraction": held.HELD_DIFF, "ssim": held.HELD_SSIM, "changedPixels": 9, "box": [1, 2, 3, 4]})
     row = held.explain(shots(tmp_path, SAME))
-    assert (row["cause"], row["differenceRemains"]) == ("conditions", True)
-    assert row["explanation"].startswith(held.EXPLANATION["conditions"]) and "[1, 2, 3, 4]" in row["explanation"]
+    assert (row["cause"], row["differenceRemains"]) == ("clone-small", True)
+    assert row["explanation"].startswith(held.EXPLANATION["clone-small"]) and "[1, 2, 3, 4]" in row["explanation"]
 
 
 def test_ssim_is_measured_from_the_two_pictures(tmp_path: Path) -> None:
@@ -90,7 +90,8 @@ def test_ssim_is_measured_from_the_two_pictures(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("ssim", "diff", "cause"), [
-    (held.DEFAULT_SSIM_THRESHOLD, held.DEFAULT_SLICE_THRESHOLD, "conditions"),
+    (held.DEFAULT_SSIM_THRESHOLD, held.DEFAULT_SLICE_THRESHOLD, "clone-part"),
+    (held.HELD_SSIM - 1e-5, 0.001, "clone-part"), (1.0, held.HELD_DIFF + 1e-5, "clone-part"), (held.HELD_SSIM, held.HELD_DIFF, "clone-small"),
     (held.DEFAULT_SSIM_THRESHOLD - 1e-5, 0.0, "clone"), (1.0, held.DEFAULT_SLICE_THRESHOLD + 1e-5, "clone"),
 ])
 def test_the_limits_are_the_ones_qa_uses(
@@ -128,6 +129,23 @@ def test_a_missing_hover_target_names_its_page(tmp_path: Path, name: str, side: 
     assert (row["cause"], row["problems"]) == ("not-held", [f"the hover target was not found on the {side}"])
 
 
+def test_a_hover_target_outside_the_window_is_not_a_match(tmp_path: Path) -> None:
+    row = held.explain(shots(tmp_path, SAME, hoverFound=True, hoverInView=False))
+    assert row["cause"] == "not-held" and "outside the window on the implementation" in row["problems"][0]
+    assert held.explain(shots(tmp_path, SAME, hoverFound=True, hoverInView=True))["cause"] == "conditions"
+
+
+def test_a_capture_that_runs_out_of_time_says_how_far_it_came(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    def late(command: list[str], **options: Any) -> None:
+        raise subprocess.TimeoutExpired(command, options["timeout"], stderr=b"70.1 s ref-1: 900\n")
+
+    monkeypatch.setattr(held.subprocess, "run", late)
+    assert held.main(["https://a.test/", "https://b.test/", "--offsets", "900", "--out", str(tmp_path / "out")]) == 1
+    assert "70.1 s ref-1: 900" in capsys.readouterr().err
+
+
 def test_changed_pixels_are_counted_on_the_same_scale_as_in_qa(tmp_path: Path) -> None:
     faint, strong = QUIET - 20, QUIET.copy()
     strong[:90] -= 40
@@ -140,6 +158,7 @@ def test_changed_pixels_are_counted_on_the_same_scale_as_in_qa(tmp_path: Path) -
 @pytest.mark.parametrize("lefts", [SAME, MOVED])
 @pytest.mark.parametrize(("changed", "text"), [
     ({"films": [{"held": False, "canSeek": False}]}, "byte ranges"),
+    ({"films": [{"held": False, "canSeek": False, "loaded": False}]}, "loaded nothing"),
     ({"films": [{"held": False, "canSeek": True}]}, "could not be moved"),
     ({"films": [{"held": False, "canSeek": False, "playable": False}]}, "cannot play"),
     ({"imagesReady": False}, "image"), ({"fontsReady": False}, "fonts"),
@@ -228,6 +247,20 @@ def test_the_qa_report_points_to_this_command_only_when_a_slice_failed() -> None
 
 
 @pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+@pytest.mark.parametrize(("left", "cause"), [(1240, "clone"), (1600, "not-held")])
+def test_the_pointer_enters_the_visible_part_of_a_wide_target(tmp_path: Path, left: int, cause: str) -> None:
+    urls = []
+    for name, color in (("reference", "navy"), ("wrong", "red")):
+        file = tmp_path / f"{name}.html"
+        file.write_text(f"""<style>a{{position:fixed;left:{left}px;top:0;width:800px;height:900px;background:teal}}
+a:hover{{background:{color}}}</style><a></a>""", encoding="utf-8")
+        urls.append(file.as_uri())
+    held.main([*urls, "--hover", "a", "--intro-ms", "100", "--settle-ms", "100", "--out", str(tmp_path / "out")])
+    rows = json.loads((tmp_path / "out" / "held.json").read_text(encoding="utf-8"))["slices"]
+    assert {row["cause"] for row in rows} == {cause}
+
+
+@pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
 def test_the_same_random_numbers_show_what_lies_under_random_drawing(tmp_path: Path) -> None:
     page = """<body style="margin:0"><h1 style="margin:200px 0 0 {left}px;font:120px sans-serif">Title</h1>
 <canvas id="c" width="1440" height="900" style="position:fixed;inset:0;opacity:.6"></canvas><script>
@@ -250,7 +283,7 @@ document.title=new Date().toISOString();</script>"""
     assert cause("same")[0] == "not-held"
     assert cause("same", "--same-random") == ("conditions", False)
     # The title moved 300 px. That is within the QA limits for a whole screen, so the row must say it.
-    assert cause("moved", "--same-random") == ("conditions", True)
+    assert cause("moved", "--same-random") == ("clone-part", True)
 
 
 @pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
@@ -276,12 +309,15 @@ def test_a_reveal_without_its_delay_is_found_while_the_page_moves(tmp_path: Path
 
 
 @pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None or shutil.which("ffmpeg") is None, reason="needs Node, ffmpeg and UI_CLONE_CHROMIUM_PATH")
-def test_a_film_that_the_page_starts_again_is_still_held(tmp_path: Path) -> None:
+@pytest.mark.parametrize("shadow", [False, True])
+def test_a_film_that_the_page_starts_again_is_still_held(tmp_path: Path, shadow: bool) -> None:
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x240:r=25:d=6", "-c:v", "libvpx", "-g", "10", str(tmp_path / "film.webm")],
                    check=True, timeout=60)
     page = tmp_path / "page.html"
-    page.write_text("""<body style="margin:0"><video id="v" src="film.webm" muted autoplay loop></video>
-<script>v.addEventListener('pause',()=>v.play())</script>""", encoding="utf-8")
+    player = "const v=document.createElement('video');Object.assign(v,{src:'film.webm',muted:true,autoplay:true,loop:true});"
+    root = "p.attachShadow({mode:'open'}).append(v);" if shadow else "p.append(v);"
+    page.write_text(f"""<body style="margin:0"><div id="p"></div><script>{player}{root}
+v.addEventListener('pause',()=>v.play())</script>""", encoding="utf-8")
     out = tmp_path / "out"
     assert held.main([page.as_uri(), page.as_uri(), "--intro", "100,400", "--intro-ms", "400", "--out", str(out)]) == 0
     rows = json.loads((out / "held.json").read_text(encoding="utf-8"))["slices"]
@@ -364,3 +400,111 @@ def test_time_budget_grows_with_the_intro_and_the_settles() -> None:
     assert held._budget_s(3, 0, 0) == 180
     assert held._budget_s(3, 12000, 1000) >= 600
     assert held._budget_s(1, 100, 0) < 160
+
+
+
+
+def test_a_small_wrong_target_is_not_hidden_by_the_equal_rest_of_the_window(tmp_path: Path) -> None:
+    def hovered(folder: str, tilt: int) -> dict[str, dict[str, Any]]:
+        (tmp_path / folder).mkdir()
+        taken = {}
+        for name in held.VISITS:
+            pixels = np.full((900, 1440, 3), 240, dtype=np.uint8)
+            top = 400 + (tilt if name.startswith("impl") else 0)
+            pixels[top:top + 40, 600:760] = (240, 110, 200)
+            file = tmp_path / folder / f"{name}.png"
+            Image.fromarray(pixels).save(file)
+            taken[name] = {"file": str(file), "reached": 0, "imagesReady": True, "fontsReady": True, "films": [],
+                           "hoverFound": True, "hoverInView": True, "hoverBox": [600, 400, 760, 440]}
+        return taken
+
+    wrong = held.explain(hovered("wrong", 12))
+    assert held.within_limits(wrong["heldPair"]) and wrong["cause"] == "clone"
+    assert "around the hovered target" in wrong["explanation"]
+    assert wrong["hoverTarget"]["box"] == [600, 400, 760, 452]
+    assert held.explain(hovered("same", 0))["cause"] == "conditions"
+
+
+@pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_a_click_that_reloads_the_page_is_followed(tmp_path: Path) -> None:
+    file = tmp_path / "page.html"
+    file.write_text("""<body style="margin:0;background:teal"><button onclick="setTimeout(() => {
+location.search = 'done'; }, 100)">Weiger</button><script>if (location.search) document.body.innerHTML = '<p>Welcome</p>';</script>""",
+                    encoding="utf-8")
+    out = tmp_path / "out"
+    assert held.main([file.as_uri(), file.as_uri(), "--click", "button", "--offsets", "0", "--intro-ms", "100",
+                      "--settle-ms", "100", "--out", str(out)]) == 0
+    row = json.loads((out / "held.json").read_text(encoding="utf-8"))["slices"][0]
+    with Image.open(row["visits"]["ref-1"]["file"]) as image:
+        # Teal everywhere in the button's corner: the picture shows the page after the reload.
+        assert image.convert("RGB").getpixel((4, 4)) == (0, 128, 128)
+
+
+@pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_a_press_is_compared_while_a_menu_opens_and_closes(tmp_path: Path) -> None:
+    page = """<body style="margin:0;height:3000px"><style>#m{{position:fixed;top:200px;left:0;width:600px;height:600px;background:navy;transform:translateX(-600px);transition:transform {time} linear}}.on #m{{transform:none}}</style>
+<button id="b" style="position:fixed;top:20px;left:20px;width:100px;height:60px" onclick="document.body.classList.toggle('on')"></button><div id="m"></div>"""
+    urls = {}
+    for name, time in (("reference", "500ms"), ("same", ".5s"), ("slow", "900ms")):
+        file = tmp_path / f"{name}.html"
+        file.write_text(page.format(time=time), encoding="utf-8")
+        urls[name] = file.as_uri()
+
+    def pressed(name: str) -> tuple[int, dict[str, str]]:
+        out = tmp_path / name
+        code = held.main([urls["reference"], urls[name], "--press", "#b", "--press", "#b", "--intro-ms", "100", "--settle-ms", "200", "--out", str(out)])
+        found = json.loads((out / "held.json").read_text(encoding="utf-8"))["slices"]
+        return code, {row["moment"]: row["cause"] for row in found}
+
+    moments = [f"press {turn} #b {ms} ms" for turn in (1, 2) for ms in (100, 300, 1000)]
+    assert pressed("same") == (0, dict.fromkeys(moments, "conditions"))
+    code, causes = pressed("slow")
+    assert code == 3
+    assert [causes[moment] for moment in moments if moment.endswith("1000 ms")] == ["conditions", "conditions"]
+    assert all(causes[moment].startswith("clone") for moment in moments if not moment.endswith("1000 ms"))
+    with Image.open(tmp_path / "same" / "ref-1-2.png") as opened, Image.open(tmp_path / "same" / "ref-1-5.png") as closed:
+        assert opened.convert("RGB").getpixel((300, 500)) == (0, 0, 128) and closed.convert("RGB").getpixel((300, 500)) == (255, 255, 255)
+
+
+@pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_a_lazy_film_without_an_address_is_nothing_to_hold(tmp_path: Path) -> None:
+    file = tmp_path / "page.html"
+    file.write_text('<video width="400" height="300"><source src=""></video><video width="400" height="300" data-src="later.mp4"></video>', encoding="utf-8")
+    out = tmp_path / "out"
+    assert held.main([file.as_uri(), file.as_uri(), "--offsets", "0", "--intro-ms", "100", "--settle-ms", "100", "--out", str(out)]) == 0
+    broken = tmp_path / "broken.html"
+    broken.write_text('<video width="400" height="300" src="missing.mp4"></video>', encoding="utf-8")
+    assert held.main([broken.as_uri(), broken.as_uri(), "--offsets", "0", "--intro-ms", "100", "--settle-ms", "100", "--out", str(tmp_path / "bad")]) == 2
+
+
+def test_an_offset_that_no_visit_reached_is_not_compared(tmp_path: Path) -> None:
+    top = shots(tmp_path, SAME)
+    for shot in top.values():
+        shot["reached"] = 0
+    row = held.explain(top, asked=1360)
+    assert row["cause"] == "not-held" and "no visit left the top" in row["problems"][0]
+    assert held.explain(top, asked=0)["cause"] == held.explain(top)["cause"] == "conditions"
+    assert held.explain(shots(tmp_path, SAME), asked=1360)["cause"] == "conditions"
+
+
+@pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_a_page_that_scrolls_by_its_own_code_is_compared_with_the_wheel(tmp_path: Path) -> None:
+    urls = []
+    for name, color in (("reference", "navy"), ("wrong", "red")):
+        file = tmp_path / f"{name}.html"
+        file.write_text(f"""<style>body{{margin:0;overflow:hidden}}#s{{position:fixed;inset:0}}#s div{{height:900px;background:teal}}
+#s div+div{{background:{color}}}</style><div id="s"><div></div><div></div></div><script>let y=0;
+addEventListener('wheel',e=>{{y=Math.min(900,y+e.deltaY);s.style.transform=`translateY(${{-y}}px)`}})</script>""", encoding="utf-8")
+        urls.append(file.as_uri())
+    held.main([*urls, "--offsets", "900", "--wheel", "0,900", "--intro-ms", "100", "--settle-ms", "100", "--out", str(tmp_path / "out")])
+    rows = json.loads((tmp_path / "out" / "held.json").read_text(encoding="utf-8"))["slices"]
+    assert {row["moment"]: row["cause"] for row in rows} == {"900": "not-held", "wheel 0 px": "conditions", "wheel 900 px": "clone"}
+
+
+@pytest.mark.parametrize(("boxes", "said"), [([[0, 542, 1440, 874]] * 3 + [[0, 0, 9, 9]], True), ([[0, 542, 1440, 874]] * 2, False), ([None] * 4, False)])
+def test_one_fixed_element_that_differs_everywhere_is_named(boxes: list[Any], said: bool) -> None:
+    same = {"ssim": 1.0}
+    rows = [{"moment": str(at), "cause": "clone", "explanation": "", "problems": [], "samePage": {"reference": same, "implementation": same},
+             "heldPair": {"box": box, "ssim": 0.5, "changedPixels": 9}} for at, box in enumerate(boxes)]
+    text = held.markdown({"sameRandom": False, "slices": rows})
+    assert ("differs in 3 rows" in text and "--click" in text) is said

@@ -557,14 +557,19 @@ times cannot prove equal content. A repeatable cross-page time difference stays
 
 | Cause | Meaning | Next step |
 |---|---|---|
-| `conditions` | The pages match within the QA limits under equal conditions | Do not change the clone for this score. When the row adds that pixels still differ, look inside the box: a word moved by 300 px can stay within the limits |
+| `conditions` | The pages match within the QA limits under equal conditions | Do not change the clone for this score |
+| `clone-part` | The whole window is within the QA limits, but more differs than between two visits to one page | Open the pictures at `box`. A missing or moved heading looks like this |
+| `clone-small` | Each page repeats itself, and the two differ by no more than two visits to one page may | Look inside `box` when the part matters, such as a small label |
 | `clone` | Each page repeats itself, but the two differ | Repair what `box` shows |
 | `not-held` | A page differs from itself, or a film, font, image or offset was not equal | The cause is open. Read the listed problem |
 
 `--intro` compares load times. `--hover` samples 100, 300 and 1000 ms after
 pointer entry. Use one unique CSS target per page, including in an open shadow
 root. For a child with pointer events disabled, use the same interactive owner.
-The center must be reachable on both sides. A covered center stays unresolved. The probe checks the
+The pointer enters at the middle of the visible part. If that point is covered, the row stays unresolved.
+`--press` does the same after a real click, and presses given in a row continue
+from each other: open a menu, then close it. Hovers run after the last offset, so
+check a header that hides on scroll in a run without offsets. The probe checks the
 [hit target](https://playwright.dev/docs/actionability#receives-events) and native pointer delivery.
 `--moving` samples at 200 ms after each scroll step. Replace it with
 `--moving-at 64,160,288` for up to eight distinct times from 16 through 320 ms.
@@ -581,8 +586,12 @@ on each capture and `reached` against `requested`.
 A preview server without byte ranges, such as `python -m http.server`, cannot move a film.
 A page that draws random numbers differs from itself. Do not mask such an area: the mask also
 hides wrong text under it. Run again with `--same-random`, which gives each line of code on both
-pages the same numbers, and compare the look of the random drawing itself by eye. `--click` presses one selector on both
-pages first, such as a consent button. The exit code is 0 for `conditions`, 3 for `clone`,
+pages the same numbers, and compare the look of the random drawing itself by eye. The numbers belong to the place in the code that asks: a clone
+that draws three values in one helper gets others than a page that asks in three places. Native smooth
+scrolling runs outside the held clock, so its path cannot be compared. Some pages draw their own scroll in a window as
+high as the screen, and no offset moves them: `--wheel 1400,2800` turns a real mouse wheel that far on
+both pages. `--click` presses one selector on both
+pages first, such as a consent button. The exit code is 0 for `conditions`, 3 for `clone`, `clone-part` and `clone-small`,
 2 for `not-held`, and 1 when the pages could not be read. The command explains a slice. It
 changes no QA score, verdict or completion.
 

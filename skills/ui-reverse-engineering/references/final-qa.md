@@ -13,12 +13,13 @@ python -m ui_clone.fast qa <url> <impl-url> <component> <session> --impl-root im
 
 `held` samples equal clock times. Choose times inside effects and unique, reachable
 controls. For staggered reveals replace `--moving` with `--moving-at 64,160,288`.
-Inspect residual differences and repair confirmed `clone` rows. For missing targets or
-canvases preserve the reference class on the corresponding element and verify behavior.
+Repair confirmed `clone` rows. For missing targets or canvases keep the reference
+class on the corresponding element and verify behavior.
+If ordinary visits agree but `held` differs, match the visits and report.
 Do not retry `UNMEASURABLE` rows unchanged or wait for lower load.
 To name the elements behind a wrong delay, easing or stagger, run
 `node "$UI_CLONE_ROOT/bin/ui-clone" find-motion --url <url> --copy <impl-url> --watch-ms 3000 --out <new dir>`
-from load, and again with `--scroll-to <px>` or `--click <css>`. It is diagnostic and changes no row.
+from load, and again with `--scroll-to <px>` or `--click <css>`. It changes no row.
 
 Require React entry/authored components and conflict-free Tailwind. Static HTML/
 TypeScript or page-sized strings in React do not prove component reconstruction.
@@ -69,7 +70,8 @@ endpoints, CSS timing and trajectory.
 ## 2. Motion recordings
 
 When verifying a full clone follow [recordings](motion-recordings.md).
-Honor narrower requests and disclose unchecked families.
+Honor narrower requests; disclose unchecked families.
+Without recordings deliver as `INCOMPLETE`.
 
 ## 3. Repair loop
 
@@ -91,12 +93,10 @@ editing. Diagnostics cannot close gaps.
 
 Read diagnosis before `nextCommand`.
 Click subsets use `CLICK_TARGET_IDS`. `queueEmpty` requires fresh scoped QA/motion;
-`needsFullVerification` stays true. Remeasure wrong specs, repair components and reproduce checker defects separately. Rerun affected checks.
+`needsFullVerification` stays true. Remeasure wrong specs and reproduce checker defects separately.
 After two unexplained failures use
 [visual diagnosis](field-guide.md#capture-and-diagnosis). When handling GPU motion follow
 [tool routing](field-guide.md#render-order) before another
 whole-page comparison. Freeze implementation/checker bytes before full QA; edits require new receipts.
-On interruption keep
-partial evidence, phase, next command, `NOTRUN`/`UNMEASURABLE` checks and storage
-receipt. Resolve constraints before resuming. Run families
-sequentially with lossless deduplication/live reserve guard. 
+On interruption keep partial evidence, phase, next command, open checks and storage
+receipt. Run families sequentially.

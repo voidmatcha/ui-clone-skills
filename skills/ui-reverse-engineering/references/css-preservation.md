@@ -137,6 +137,13 @@ user wants a maintainable rebuild or a specific stack.
    breakpoint. With separate Tailwind v4 imports, apply the same unused
    `prefix(ucs)` to both theme and utilities and use the prefix only for
    authored classes. Keep the captured selectors intact.
+   Set `build.cssMinify: false` in Vite and keep the preserved stylesheet out of
+   the file that imports Tailwind. Lightning CSS drops `rotate`, `scale` and
+   `translate` when `transform` follows in the same rule. Hover motion then
+   disappears without an error.
+   When the preserved stylesheet is itself compiled Tailwind, reuse its classes.
+   Report that your own Tailwind build generates nothing until you author
+   prefixed utilities.
    For a fresh v4 entry, call `capturedUtilityEntry(document.documentElement,
    './motion.ts')` from the same helper. Write the returned `css` into the new
    entry and use its `prefix` on authored utilities. Do not replace an
@@ -186,7 +193,8 @@ user wants a maintainable rebuild or a specific stack.
    emits one TSX file per measured section. Capturing CSS first lets the
    transpiler release responsive and stateful properties back to the original
    cascade instead of baking the 1440px computed value inline. Treat the output
-   as generated source: preserve its text and structure while wiring state and
+   as generated source: many computed values and 1440px sizes can remain inline, so
+   on a page with few sections, writing the components by hand is often quicker. Preserve its text and structure while wiring state and
    motion in authored code. Compare section order, tops and document height with
    recon: preserve scroller ancestors and pinned containers. Reset proven
    animation-owned transforms/opacity through rebuilt state, including labels;

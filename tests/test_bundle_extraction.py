@@ -605,10 +605,51 @@ def test_parse_bundles_integration(fixture_ref_dir: Path) -> None:
     assert plan["unresolved"] == []
 
 
+@pytest.mark.parametrize(("call", "found"), [
+    ("new x.default({easing:a=>Math.min(1,1-Math.pow(2,-10*a)),autoRaf:!0,duration:1.2,smoothWheel:!0,touchMultiplier:2})", True),
+    ("new Foo({duration:1.2,easing:b})", False),
+    ("new Foo({duration:1.2,smoothWheel:!0})", False),
+])
+def test_a_renamed_lenis_class_is_known_by_its_options(tmp_path: Path, call: str, found: bool) -> None:
+    mod = _load_module()
+    (tmp_path / "bundles").mkdir()
+    (tmp_path / "bundles" / "app.js").write_text(f"let a={call};")
+    sites = mod.parse_bundles(tmp_path)["extractions"].get("lenis", [])
+    assert [(row["options"]["duration"], row["options"]["touchMultiplier"]) for row in sites] == ([("1.2", "2")] if found else [])
+
+
+def test_webflow_config_with_minified_values_is_linked(tmp_path: Path) -> None:
+    mod = _load_module()
+    bundles = tmp_path / "bundles"
+    bundles.mkdir()
+    (bundles / "webflow.js").write_text(
+        'Webflow.require("ix2").init({events:{"e-1":{id:"e-1",eventTypeId:"MOUSE_OVER",action:{actionTypeId:"GENERAL_START_ACTION",'
+        'config:{actionListId:"a-1",playInReverse:!1}},target:{id:"t"},createdOn:0x19541caa71c}},'
+        'actionLists:{"a-1":{id:"a-1",actionItemGroups:[{actionItems:[{id:"i",actionTypeId:"STYLE_OPACITY",'
+        'config:{value:1,target:{useEventTarget:!0}}}]}]}}});'
+    )
+    plan = mod.parse_bundles(tmp_path)
+    ix2 = plan["extractions"]["webflowIX2"]
+    assert ix2["unresolvedConfigs"] == []
+    assert [(row["eventTarget"]["id"], row["config"]["target"]["useEventTarget"]) for row in ix2["associations"]] == [("t", True)]
+    assert "1 linked to an event target" in "\n".join(mod.list_calls(plan))
+
+
+@pytest.mark.parametrize("value", ["!x", "!2", "!0.5", "0x", "0xZZ", "a()"])
+def test_expressions_are_still_not_read_as_values(value: str) -> None:
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ix2_literals", Path("scripts/extract/_ix2_literals.py"))
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with pytest.raises(ValueError):
+        module.parse_literal("{a:" + value + "}")
+
+
 def test_parse_bundles_flags_swiper_as_unresolved(tmp_path: Path) -> None:
     """A1 dispatch-on-gap: Swiper carousel config (nested breakpoint maps) is not
     regex-extractable, so the parser flags its PRESENCE under `unresolved` for the
-    bundle-analyzer LLM instead of silently shipping a config-less carousel."""
+    agent to read instead of silently shipping a config-less carousel."""
     mod = _load_module()
     bundles = tmp_path / "bundles"
     bundles.mkdir()
@@ -622,7 +663,7 @@ def test_parse_bundles_flags_swiper_as_unresolved(tmp_path: Path) -> None:
     assert "swiper" not in plan["extractions"]
     swiper = next(u for u in plan["unresolved"] if u["library"] == "swiper")
     assert swiper["source"] == "bundles/slider.js"
-    assert "bundle-analyzer" in swiper["reason"]
+    assert "read the constructor call" in swiper["reason"]
 
 
 def test_parse_bundles_flags_splide_via_dom_class_marker(tmp_path: Path) -> None:
@@ -676,8 +717,8 @@ def test_extract_framer_minified_scroll_scrub(tmp_path: Path) -> None:
 def test_parse_bundles_flags_unresolved_framer_scroll_gap(tmp_path: Path) -> None:
     """Turbopack can preserve Framer hook names while moving the options object
     away from the hook call. If deterministic extraction resolves zero scroll
-    sites despite strong scroll markers, Step 5d must dispatch the
-    bundle-analyzer instead of treating the bundle as fully parsed."""
+    sites despite strong scroll markers, the gap must be reported
+    instead of treating the bundle as fully parsed."""
     mod = _load_module()
     bundles = tmp_path / "bundles"
     bundles.mkdir()
@@ -692,7 +733,7 @@ def test_parse_bundles_flags_unresolved_framer_scroll_gap(tmp_path: Path) -> Non
     assert "framerMotion" not in plan["extractions"]
     gap = next(u for u in plan["unresolved"] if u["library"] == "framer-motion")
     assert gap["source"] == "bundles/page.js"
-    assert "bundle-analyzer" in gap["reason"]
+    assert "source file" in gap["reason"]
 
 
 def test_hover_size_expansion_extracted(tmp_path: Path) -> None:

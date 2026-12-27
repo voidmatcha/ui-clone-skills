@@ -78,6 +78,76 @@ process.stdout.write(JSON.stringify({
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required")
+def test_plain_blocks_are_sections_when_the_named_ones_cover_little(tmp_path: Path) -> None:
+    result = _run_node(tmp_path, r"""
+const { tokensProbe } = require(process.argv[2]);
+const make = (tag, name, top, height, children = [], position = 'static') => {
+  const node = { nodeType: 1, tagName: tag.toUpperCase(), id: '', className: name, textContent: '', children, parentElement: null, position,
+    contains(other) { return other === node || children.some((child) => child.contains(other)); },
+    getBoundingClientRect() { return { x: 0, y: top, top, left: 0, width: 1440, height, bottom: top + height, right: 1440 }; } };
+  children.forEach((child) => { child.parentElement = node; });
+  return node;
+};
+const run = (body, height) => {
+  const all = [];
+  (function walk(node) { all.push(node); node.children.forEach(walk); })(body);
+  const steps = (selector) => selector.split(' > ').map((part) => part.match(/^([a-z]+)((?:\[class~='[^']+'\])*)(?::nth-of-type\((\d+)\))?$/));
+  const fits = (node, parts) => {
+    for (let i = parts.length - 1, at = node; i >= 0; i -= 1, at = at.parentElement) {
+      if (!at || !parts[i] || at.tagName.toLowerCase() !== parts[i][1]) return false;
+      const names = Array.from(parts[i][2].matchAll(/'([^']+)'/g), (match) => match[1]);
+      if (!names.every((name) => at.className.split(' ').includes(name))) return false;
+      if (parts[i][3] && at.parentElement.children.filter((peer) => peer.tagName === at.tagName).indexOf(at) + 1 !== Number(parts[i][3])) return false;
+    }
+    return true;
+  };
+  global.document = { body, documentElement: { scrollHeight: height }, styleSheets: [],
+    querySelector: (selector) => all.find((node) => fits(node, steps(selector))) || null,
+    querySelectorAll: (selector) => selector === '*' ? all : /^main > /.test(selector) ? all.filter((node) => node.tagName === 'SECTION')
+      : all.filter((node) => fits(node, steps(selector))) };
+  body.querySelectorAll = document.querySelectorAll;
+  return tokensProbe({ minCount: 1 }).page.sections.map((row) => [row.top, row.height, document.querySelector(row.selector).getBoundingClientRect().top]);
+};
+global.window = { innerWidth: 1440, innerHeight: 900, devicePixelRatio: 1, scrollY: 0 };
+global.location = { href: 'https://example.test/' };
+global.getComputedStyle = (node) => new Proxy({}, { get: (_t, key) => key === 'position' ? node.position : '0px' });
+const page = () => make('body', '', 0, 4240, [make('div', 'menu', 0, 300, [], 'fixed'), make('div', 'wrap', 0, 4240, [
+  make('div', 'row', 0, 900), make('div', 'gap', 900, 40), make('div', 'row', 940, 2800), make('section', 'foot', 3740, 500)])]);
+const named = make('body', '', 0, 2000, [make('section', 'a', 0, 1200), make('div', 'b', 1200, 800)]);
+const short = make('body', '', 0, 900, [make('div', 'error', 0, 900)]);
+process.stdout.write(JSON.stringify({ blocks: run(page(), 4240), named: run(named, 2000), short: run(short, 900) }));
+""", str((PROBES / "tokens-probe.js").resolve()))
+    assert result == {
+        "blocks": [[0, 900, 0], [940, 2800, 940], [3740, 500, 3740]],
+        "named": [[0, 1200, 0]],
+        "short": [],  # An empty error page must stay without sections.
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required")
+def test_surface_probe_enters_open_shadow_roots(tmp_path: Path) -> None:
+    result = _run_node(tmp_path, r"""
+const { surfaceMap } = require(process.argv[2]);
+const box = () => ({ x: 0, y: 0, left: 0, top: 0, right: 52, bottom: 52, width: 52, height: 52 });
+const canvas = { tagName: 'CANVAS', id: '', className: '', parentElement: null, getBoundingClientRect: box, closest() { return null; } };
+const host = { tagName: 'DOTLOTTIE-WC', id: 'smiley', className: '', parentElement: null, getBoundingClientRect: box };
+const inner = { tagName: 'X-INNER', id: '', className: '', parentElement: null };
+inner.shadowRoot = { querySelectorAll: (s) => s === 'canvas' ? [canvas] : [] };
+host.shadowRoot = { querySelectorAll: (s) => s === '*' ? [inner] : s === 'canvas' ? [canvas] : [] };
+canvas.ownerDocument = null;
+global.window = { innerWidth: 800, innerHeight: 600, devicePixelRatio: 1 };
+global.document = { title: '', body: {}, documentElement: { classList: { contains() { return false; } } },
+  querySelector() { return null; }, querySelectorAll: (s) => s === '*' || s === "[id='smiley']" ? [host] : [] };
+global.location = { href: 'https://example.test/' };
+global.getComputedStyle = () => ({ zIndex: '0', position: 'static', pointerEvents: 'auto', scrollSnapType: 'none' });
+const report = surfaceMap();
+process.stdout.write(JSON.stringify({ counts: report.counts.shadowCanvas,
+  hosts: report.surfaces.map((row) => row.inShadowRoot), selector: report.surfaces[0].selector }));
+""", str((PROBES / "surface-map.js").resolve()))
+    assert result == {"counts": 2, "hosts": ["dotlottie-wc", "x-inner"], "selector": "[id='smiley'] >> canvas"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required")
 def test_surface_probe_does_not_create_a_context_on_an_unused_canvas(tmp_path: Path) -> None:
     result = _run_node(
         tmp_path,

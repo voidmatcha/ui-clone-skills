@@ -33,6 +33,11 @@
     const leaf = keys(el);
     for (const q of [...leaf, el.localName]) if (unique(q)) return q;
     if (!el.matches(controls)) return null;
+    for (const {name, value} of el.attributes) {
+      if (!/^(?:aria-label$|data-.*(?:action|consent|cookie|testid|button))/.test(name) || !value || value.length > 96) continue;
+      const named = el.localName + '[' + name + '="' + CSS.escape(value) + '"]';
+      if (unique(named)) return named;
+    }
     // A second copy may be in a separate preferences panel. Avoid positional guesses.
     const classes = el.getAttribute('class');
     if (classes && classes.length <= 96) {
@@ -61,12 +66,13 @@
     const text = (caption.slice(0, 240) + ' ' + (el.getAttribute('aria-label') || '').slice(0, 120))
       .replace(/\s+/g, ' ').trim();
     let context = '', overlay = false, opacity = 1, centralCover = false;
-    let centralPanel = false, lockedPanel = false;
+    let centralPanel = false, lockedPanel = false, consentPanel = false;
     for (let n = el; n && n !== root; n = n.parentElement) {
       const css = getComputedStyle(n);
       opacity *= Number(css.opacity);
       const floating = css.position === 'fixed' || n.matches(dialog);
       overlay ||= floating;
+      consentPanel ||= floating && n !== body && /cookie|consent/i.test(n.id + ' ' + n.getAttribute('class'));
       if (n !== body && n.contains(center) && !n.matches('main,[role="main"]')) {
         if (floating) {
           centralPanel = true;
@@ -79,10 +85,14 @@
       if (floating && n !== body) context += ' ' + (n.innerText || '').slice(0, 240);
     }
     if (!opacity) continue;
-    const label = el.getAttribute('aria-label') || caption;
+    // Icon fonts put private-use glyphs in front of the words.
+    const words = s => s.replace(/[\uE000-\uF8FF]/g, '').trim();
+    const label = words(el.getAttribute('aria-label') || caption);
     const entry = /^(?:enter\b|start (the )?(experience|tour)\b|click to (enter|begin)\b|입장|들어가기)/i;
     const choice = /^(?:accept|decline|deny|reject|allow|manage preferences|거절|동의|허용)/i;
     const privacy = consent.test(context + ' ' + text);
+    // Any language: a control of the consent panel itself, but not its links to other pages.
+    const panelControl = control && consentPanel && !/^(?!#)./.test(el.getAttribute('href') || '');
     let kind;
     if (el.matches('iframe,object,embed')) {
       kind = 'embedded';
@@ -93,7 +103,7 @@
     } else if (control && /^(?:sound|audio|mute|unmute)\b/i.test(label.trim()) && (locked || overlay)) {
       kind = 'audio';
     } else if (privacy && (overlay || locked || (control && choice.test(label.trim()))) &&
-        (control ? choice.test(label.trim()) || consent.test(text) : el.matches(dialog) ||
+        (control ? panelControl || choice.test(label.trim()) || consent.test(text) : el.matches(dialog) ||
          /cookie|consent/i.test(el.id + ' ' + el.className) && clipped(el) > 0.025)) {
       kind = 'consent';
     } else if (!control && /(?:need|require|support|enable|unavailable|disabled).{0,36}web(?:gl|gpu)|web(?:gl|gpu).{0,36}(?:unavailable|unsupported|disabled|not supported|required)/i.test(text)
@@ -113,7 +123,7 @@
       !el.matches(':disabled') && !el.closest('a[href],[inert],[aria-disabled="true"]');
     const normalize = s => s.trim().replace(/\s+/g,' ').toLowerCase();
     const conflictingLabel = control && [caption, el.title].some(s =>
-      s && normalize(s) && normalize(s) !== normalize(label));
+      s && normalize(words(s)) && normalize(words(s)) !== normalize(label));
     // A centered consent panel can hide the primary target even when small.
     const blocksView = (kind === 'dialog' && centralCover) || (control && !!hit && el.contains(hit) &&
       ((kind === 'entry' && (centralCover || lockedPanel)) || (kind === 'consent' && centralPanel)));
@@ -122,11 +132,28 @@
       hit: !!hit && el.contains(hit), button, privacy, overlay});
     if (findings.length >= 24) { scanLimited = true; break; }
   }
+  // An age gate is often made of plain elements. Name its choices for review, without calling it a blocker.
+  if (locked && !findings.some(f => f.control)) {
+    let cover = null;
+    for (let n = center; n && n !== body && n !== root; n = n.parentElement)
+      if (getComputedStyle(n).position === 'fixed' && clipped(n) >= .9 && !n.matches('main,[role="main"]')) cover = n;
+    const inside = cover && (cover.innerText || '').trim().length <= 400 ? [...cover.querySelectorAll('div,span,p,li,b')].slice(0, 400) : [];
+    const plain = inside.filter(n => getComputedStyle(n).cursor === 'pointer' && getComputedStyle(n).visibility === 'visible' && clipped(n) > 0 &&
+      getComputedStyle(n.parentElement).cursor !== 'pointer' && !n.closest('a[href],button,form') && /^.{1,24}$/.test((n.innerText || '').trim()));
+    if (plain.length && plain.length <= 4) for (const n of plain) {
+      const place = [...n.parentElement.children].indexOf(n) + 1;
+      const q = keys(n).concat(keys(n).map(k => k + ':nth-child(' + place + ')')).find(k => document.querySelectorAll(k).length === 1);
+      findings.push({kind: 'entry', selector: selector(n) || q || null, control: true, blocksView: false, button: false,
+        label: n.innerText.trim(), conflictingLabel: false, hit: true, privacy: false, overlay: true});
+    }
+  }
   const all = body.getElementsByTagName('*');
   for (let i = 0; i < Math.min(all.length, 12000); i++) {
     const host = all[i];
     if (!host.shadowRoot || !clipped(host) || getComputedStyle(host).visibility !== 'visible') continue;
-    if (findings.length < 24) findings.push({kind:'embedded', selector:selector(host), control:false});
+    // A film player such as <mux-video> hides only its film there, not an entry screen.
+    if (host.shadowRoot.querySelector('video,audio') && !host.shadowRoot.querySelector('iframe,' + dialog)) continue;
+    if (findings.length < 24) findings.push({kind:'embedded', selector:selector(host), tag:host.localName, control:false});
     else scanLimited = true;
     break;
   }

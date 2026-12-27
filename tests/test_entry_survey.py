@@ -147,6 +147,18 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
     '<div class="main"><button class="negative">Deny</button></div>'+
     '<div class="settings" hidden><button class="negative">Deny</button></div>'+
     '<button id="conflict" aria-label="Reject">Accept</button></div>');
+  const scopedPage=await page.content();
+  await page.setContent('<main style="height:3000px">Pagina</main><div style="position:fixed;bottom:0;width:100%" class="rd-cookie-banner">'+
+    'Koekje erbij? <a href="#">Weiger</a><a href="#">Accepteer</a><a href="/privacy">Lees meer</a></div>');
+  const dutch=await page.evaluate(script);
+  await page.setContent('<main style="height:3000px">Page</main><div class="z-19" style="position:fixed;bottom:0;width:100%">We use cookies '+
+    '<button type="button"><span aria-hidden="true">\uF623</span> Decline</button></div>');
+  const icon=await page.evaluate(script);
+  const button=(action,text)=>'<button class="b" data-consent-action="'+action+'">'+text+'</button>';
+  await page.setContent('<main style="height:3000px">Page</main><div class="cookie-consent" style="position:fixed;bottom:0;width:100%">We use cookies '+
+    button('custom','Customise')+button('reject','Decline All')+button('accept','Accept All')+'</div>');
+  const all=await page.evaluate(script);
+  await page.setContent(scopedPage);
   const scoped=await page.evaluate(script);
   const resolved=await page.evaluate(rows=>(()=>rows.filter(f=>f.control).map(f=>{
     const matches=document.querySelectorAll(f.selector);
@@ -155,6 +167,12 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
   await page.setContent('<div role="dialog" style="position:fixed;inset:0"><button id="go">Enter without cookies</button></div>'+
     '<div style="position:fixed;inset:0">Loading</div>');
   const behind=await page.evaluate(script);
+  const gates=[];
+  for(const [lock,text] of [['hidden','Are you of legal age?'],['auto','Are you of legal age?'],['hidden','Story '.repeat(100)]]){
+    await page.setContent('<body style="overflow:'+lock+'"><div style="position:fixed;inset:0"><p>'+text+'</p>'+
+      '<div class="action" style="cursor:pointer">Yes</div><div class="action" style="cursor:pointer">No</div></div></body>');
+    gates.push((await page.evaluate(script)).findings.map(f=>[f.kind,f.label,f.selector,f.blocksView]));
+  }
   await page.setContent('<main style="position:fixed;inset:0"><p>This site requires WebGPU.</p></main>');
   const capability=await page.evaluate(script);
   await page.setContent('<div style="position:fixed;inset:0"><input type=button value="Enter"></div>' +
@@ -176,7 +194,7 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
     const access=await page.evaluate(probe);
     checks.push([access.state,access.moving]);
   }
-  console.log(JSON.stringify({ordinary,banner,unchanged,blocking,panels,resolved,behind,capability,additional,checks}));
+  console.log(JSON.stringify({ordinary,banner,dutch,icon,all,unchanged,blocking,panels,resolved,behind,gates,capability,additional,checks}));
  } finally {await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
@@ -191,8 +209,15 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
     assert entry_survey.plan([initial])["blockingWidths"] == [390]
     assert data["panels"] == [True, True, False, False]
     assert not any(f["blocksView"] for f in data["banner"]["findings"])
+    assert data["gates"] == [[["entry", "Yes", "div.action:nth-child(2)", False], ["entry", "No", "div.action:nth-child(3)", False]], [], []]
     assert entry_survey.plan([initial, free])["blockingWidths"] == []
     assert entry_survey.plan([free, dict(initial, phase="sweep", width=768)])["blockingWidths"] == [768]
+    assert [f["label"] for f in data["dutch"]["findings"] if f["control"]] == ["Weiger", "Accepteer"]
+    iconic = entry_survey.plan([dict(data["icon"], phase="late", atMs=15000)])
+    assert [row["option"] for row in iconic["reviewCandidates"]] == ["decline"]
+    every = entry_survey.plan([dict(data["all"], phase="late", atMs=15000)])
+    assert [(row["option"], row["needsSelector"]) for row in every["reviewCandidates"]] == [("decline", False)]
+    assert 'button[data-consent-action="reject"]' in [f["selector"] for f in data["all"]["findings"]]
     buttons = [f for f in data["banner"]["findings"] if f["control"]]
     assert len(buttons) == 2 and all(f["kind"] == "consent" for f in buttons)
     assert buttons[0]["hit"] and buttons[0]["selector"] is None and not buttons[1]["button"]
@@ -205,6 +230,16 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
     assert data["checks"] == [[state, True] for state in (
         "reachable", "tooltip", "dismiss", "unreviewed", "covered", "reachable",
     )]
+
+
+@pytest.mark.parametrize(("label", "found"), [
+    ("Rejeitar todos", True), ("Alle ablehnen", True), ("Tout refuser", True), ("Rechazar todo", True), ("Rifiuta tutti", True),
+    ("Permitir todos", False), ("Alle akzeptieren", False), ("Rejeitar e sair", False),
+])
+def test_a_decline_button_is_recognized_in_other_languages(label: str, found: bool) -> None:
+    first = observation(15000, phase="late")
+    first["findings"] = [{"kind": "consent", "label": label, "hit": True, "button": True, "selector": "#no"}]
+    assert bool(entry_survey.plan([first])["reviewCandidates"]) is found
 
 
 def test_first_visit_options_exclude_opt_in_and_preserve_ambiguity() -> None:
@@ -226,5 +261,7 @@ def test_first_visit_options_exclude_opt_in_and_preserve_ambiguity() -> None:
         {"option": "enter-without-cookies", "observation": 0, "finding": 1, "needsSelector": False},
         {"option": "decline", "observation": 0, "finding": 4, "needsSelector": True},
     ]
+    first["findings"][3].update(control=True, selector="a.no")
+    assert entry_survey.decline_links(entry_survey.plan([first])) == ["Deny (a.no)"]
     first["scanLimited"] = True
     assert not entry_survey.plan([first])["reviewCandidates"]

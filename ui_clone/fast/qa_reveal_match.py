@@ -140,7 +140,8 @@ def match_reveal_by_text(
     map of numeric phase/travel measurements; matching native scroll offsets
     alone cannot establish virtual-page alignment. Callers must capture these
     measurements with the inventory, not infer them from requested offsets.
-    Existing callers without such evidence retain their conservative behavior.
+    Without such evidence, only an equal full DOM path together with an equal
+    tag, position and size breaks a tie. Anything less stays unresolved.
     """
 
     def finite(value: Any) -> bool:
@@ -201,6 +202,18 @@ def match_reveal_by_text(
             int(ref.get("ariaHidden") != impl.get("ariaHidden")),
         )
 
+    def same_element(ref: dict[str, Any], pool: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """The one candidate with the same full DOM path, tag, position and size, if only this reference has them too."""
+        def identity(candidate: dict[str, Any]) -> tuple[Any, ...] | None:
+            path, tag, box = candidate.get("signature"), _candidate_tag(candidate), geometry(candidate)
+            return (path, tag, box) if isinstance(path, str) and path.startswith("html") and tag and box else None
+
+        wanted = identity(ref)
+        if wanted is None or sum(identity(candidate) == wanted for candidate in ref_candidates) != 1:
+            return None
+        twins = [impl for impl in pool if identity(impl) == wanted]
+        return twins[0] if len(twins) == 1 else None
+
     choices: dict[int, tuple[int, tuple[int, float, int, int]]] = {}
     for ref in ref_candidates:
         text = normalize_text(ref.get("text"))
@@ -224,6 +237,9 @@ def match_reveal_by_text(
                               and geometry(candidate) == geometry(exact[0])]
                 if len(reciprocal) == 1:
                     best = exact
+        if len(best) > 1:
+            twin = same_element(ref, best)
+            best = [twin] if twin is not None else best
         if len(best) == 1:
             choices[int(ref["idx"])] = (int(best[0]["idx"]), best_score)
 
@@ -302,15 +318,22 @@ def match_split_text_groups(
         if not first.get("parentText"):
             unresolved.append(_group_unresolved(parent, members))
             continue
-        paragraph = {"idx": -1, "text": first["parentText"], "articleHeading": first.get("articleHeading"), "sectionKey": first.get("sectionKey"),
+        paragraph = {"idx": -1, "text": first["parentText"], "signature": parent, "articleHeading": first.get("articleHeading"), "sectionKey": first.get("sectionKey"),
                      "sectionHeading": first.get("sectionHeading"), "w": first.get("parentW"), "h": first.get("parentH")}
         match = match_reveal_by_text([paragraph], impl_candidates).get(-1)
+        if match is None:
+            # A paragraph shown twice, in a menu and in the footer, is told apart by an equal full path. Order alone is no proof.
+            match = match_reveal_by_text([paragraph], [c for c in impl_candidates if c.get("signature") == parent]).get(-1)
         impl_parent = next((c for c in impl_candidates if int(c.get("idx", -1)) == match), None) if match is not None else None
         if impl_parent is None:
             unresolved.append(_group_unresolved(parent, members))
             continue
         prefix = f"{impl_parent.get('signature')}>"
         fragments = [c for c in impl_candidates if str(c.get("signature") or "").startswith(prefix)]
+        # A word wrapper stays visible while its letters are hidden, so only the innermost elements count.
+        wrappers = {path.rsplit(">", depth)[0] for path in (str(c["signature"]) for c in fragments)
+                    for depth in range(1, path.count(">") - prefix.count(">") + 1)}
+        fragments = [c for c in fragments if c["signature"] not in wrappers]
         if not fragments and not inventory_complete and len(impl_candidates) >= MAX_TEXT_CANDIDATES:
             unresolved.append(_group_unresolved(parent, members, "clone candidate list was cut off before the matched paragraph's fragments"))
             continue

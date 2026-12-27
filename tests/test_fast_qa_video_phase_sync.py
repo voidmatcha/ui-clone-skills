@@ -135,7 +135,7 @@ def _captured_seek_script(monkeypatch: pytest.MonkeyPatch) -> str:
 def _run_seek_in_node(script: str, current_time: float) -> dict[str, object]:
     harness = f"""
     const video = {{
-      currentTime: {current_time}, seeking: false, readyState: 4, paused: false,
+      tagName: 'VIDEO', currentTime: {current_time}, seeking: false, readyState: 4, paused: false,
       pause() {{ this.paused = true; }},
       // A paused video at the target phase presents no frame: never fire.
       requestVideoFrameCallback(cb) {{
@@ -254,6 +254,17 @@ def test_failed_seek_range_diagnosis_identifies_only_supported_side(
         assert receipt["reason"] == "looping-video seek or decoded frame failed"
 
 
+@pytest.mark.parametrize("side", ["ref", "impl"])
+def test_a_seek_that_fails_on_one_page_names_the_page_and_both_times(monkeypatch: pytest.MonkeyPatch, side: str) -> None:
+    observed = {"status": "captured", "videos": [_video()]}
+    monkeypatch.setattr(qa_page_state, "_seek_looping_video", lambda session, _index, target: {
+        "ok": session != side, "reason": "Error: decoded frame timeout", "currentTime": target, "readyState": 4,
+        "seeked": True, "paused": True, "lastPresentedTime": 1.5 if session == side else target})
+    reason = qa_page_state.sync_looping_video_phase("ref", "impl", observed, observed)["reason"]
+    assert f"only {side} failed: asked for the frame at 2.000000 s it showed the one at 1.500000 s" in reason
+    assert ("repaired film" in reason) is (side == "impl")
+
+
 def test_successful_seek_is_not_overridden_by_range_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
     observed = {"status": "captured", "videos": [_video()]}
     monkeypatch.setattr(qa_page_state, "_seek_looping_video", lambda _session, _index, target: {
@@ -304,12 +315,37 @@ def test_reels_without_an_equal_partner_are_compared_as_before(
 ) -> None:
     receipt, calls = _sync_reels(monkeypatch, [_reel()], impl)
     assert (receipt["status"], calls) == ("no-paired-looping-video", [])
+    assert receipt["scriptedReelsNotPaired"]
+
+
+def test_a_reel_of_another_length_is_named_in_the_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    receipt, _ = _sync_reels(monkeypatch, [_reel(duration=5.143)], [_reel(duration=5.009)])
+    row = {"offset": 1800, "pass": False, "status": "fail", "diffFraction": 0.2, "ssim": 0.8, "videoPhaseSync": receipt,
+           "mediaPhase": {"status": "visible-video-phase-unverified"}}
+    text = qa.build_markdown({"component": "site", "refUrl": "r", "implUrl": "i", "pass": False,
+                              "widths": {"1440": {"width": 1440, "pass": False, "docHeightRef": 900,
+                                                  "docHeightImpl": 900, "slices": [row]}}})
+    assert "reference 5.143 s, implementation 5.009 s, limit 0.033 s" in text
 
 
 def test_reels_that_cannot_be_held_play_on_and_are_compared_as_before(monkeypatch: pytest.MonkeyPatch) -> None:
     receipt, calls = _sync_reels(monkeypatch, [_reel()], [_reel()], seek_ok=False)
     assert (receipt["status"], calls) == ("no-paired-looping-video", ["hold", "hold", "release", "release"])
     assert "seek" in receipt["scriptedReelsNotHeld"]
+
+
+@pytest.mark.parametrize(("bare", "status"), [
+    (("ref", "impl"), "no-paired-looping-video"), (("ref",), "unmeasurable"), (("impl",), "unmeasurable")])
+def test_a_reel_whose_source_was_removed_has_no_phase(monkeypatch: pytest.MonkeyPatch, bare: tuple[str, ...], status: str) -> None:
+    unloaded = {**_video(0.0), "duration": None, "readyState": 0, "noSource": True}
+    receipt, _ = _sync_reels(monkeypatch, *([unloaded] if side in bare else [_video()] for side in ("ref", "impl")))
+    assert receipt["status"] == status
+
+
+def test_a_reel_that_did_not_load_stays_unmeasurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    broken = {**_video(0.0), "duration": None, "readyState": 0, "noSource": False}
+    receipt, _ = _sync_reels(monkeypatch, [broken], [broken])
+    assert receipt["status"] == "unmeasurable"
 
 
 def test_script_reels_do_not_excuse_a_missing_autoplay_reel(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -381,3 +417,31 @@ width:300px;height:200px;background:repeating-linear-gradient(45deg,#036 0 12px,
     finally:
         for name in sessions:
             browser(name, "close")
+
+
+@pytest.mark.skipif(not os.environ.get("UI_CLONE_CHROMIUM_PATH") or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_a_film_in_a_player_element_is_found_in_page_order(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    survey = (root / "skills/ui-reverse-engineering/scripts/probes/entry-survey.js").read_text(encoding="utf-8")
+    video = '<video width="200" height="100" loop autoplay title="{}"></video>'
+    html = (f"<mux-video id=player></mux-video>{video.format('light')}<script>player.attachShadow({{mode:'open'}}).innerHTML=`{video.format('shadow')}`;</script>")
+    script = f"import {{loadMotionRuntime}} from {json.dumps((root / 'scripts/extract/motion-runtime.mjs').as_uri())};" + """
+import {readFileSync} from 'node:fs';
+const {html, scripts} = JSON.parse(readFileSync(0, 'utf8'));
+const browser = await loadMotionRuntime().chromium.launch({executablePath: process.env.UI_CLONE_CHROMIUM_PATH});
+const page = await browser.newPage(); await page.setContent(html);
+const found = []; for (const js of scripts) found.push(await page.evaluate(js));
+process.stdout.write(JSON.stringify(found)); await browser.close();"""
+    (tmp_path / "probe.mjs").write_text(script, encoding="utf-8")
+
+    def evaluate(*scripts: str) -> list[Any]:
+        done = subprocess.run(["node", str(tmp_path / "probe.mjs")], input=json.dumps({"html": html, "scripts": scripts}),
+                              capture_output=True, text=True, timeout=60, check=True)
+        return list(json.loads(done.stdout))
+
+    monkeypatch.setattr(qa_page_state, "_eval_text", lambda _session, js: evaluate(js)[0])
+    state = qa_page_state._visible_video_state("ref")
+    assert [(video["index"], video["bounds"]["width"]) for video in state["videos"]] == [(0, 200), (1, 200)]
+    names, found = evaluate(f"({qa_page_state._ALL_VIDEOS_JS}).map(video => video.title)", survey)
+    assert names == ["shadow", "light"]
+    assert [row for row in found["findings"] if row["kind"] == "embedded"] == []

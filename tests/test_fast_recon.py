@@ -9,7 +9,8 @@ from typing import Any, cast
 
 import pytest
 
-from ui_clone.fast import recon
+from ui_clone import teardown
+from ui_clone.fast import qa, recon
 
 # ---------------------------------------------------------------------------
 # Pure-function unit tests (no subprocess, no browser)
@@ -237,6 +238,22 @@ def test_describe_gpu_surfaces_preserves_distinct_identity_and_geometry() -> Non
     assert len({row["selector"] for row in rows}) == 2
     assert [row["bbox"]["y"] for row in rows] == [10, 600]
     assert [row["range"]["top"] for row in rows] == [10, 600]
+
+
+def test_a_canvas_that_a_lagging_scrub_still_shows_shrunk_is_kept() -> None:
+    surfaces = [{"id": name, "selector": f"#{name}", "surface": "WEBGL2", "rect": {"x": 0, "y": 0, "w": 215, "h": 153}} for name in ("model", "icon")]
+    widths = iter([215, 330, 430, 430])
+
+    class LaggingBrowser(FakeBrowser):
+        def eval_json(self, script: str) -> Any:
+            if "const sels = " not in script:
+                return super().eval_json(script)
+            width = next(widths)
+            return [{"id": name, "found": True, "fixed": True, "bbox": {"x": 0, "y": 0, "width": size, "height": size * 0.71}, "range": None}
+                    for name, size in (("model", width), ("icon", 215))]
+
+    rows = recon.describe_gpu_surfaces(cast(recon.AgentBrowser, LaggingBrowser("surfaces")), surfaces)
+    assert [(row["id"], row["bbox"]["width"]) for row in rows] == [("model", 430)]
 
 
 def test_describe_gpu_surfaces_keeps_unaddressable_effect_obligations() -> None:
@@ -666,6 +683,26 @@ def test_run_recon_happy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, r
     assert {"build-bundle", "open", "intro-settle", "settle-scroll", "surface-map", "motion-probe", "section-specs", "close"} <= step_names
 
 
+@pytest.mark.parametrize(("landed", "recorded"), [
+    ("https://www.example.org/", "https://www.example.org/"), ("https://example.com/home", None)])
+def test_recon_records_a_redirect_to_another_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, landed: str, recorded: str | None,
+) -> None:
+    monkeypatch.setattr(recon, "build_bundle", lambda path: path.write_text("// fixture"))
+    monkeypatch.setattr(recon, "measure_intro_settle", lambda browser: 0)
+    monkeypatch.setattr(recon, "detect_reference_variants", lambda *args: {"distinct": 1})
+
+    class RedirectedBrowser(FakeBrowser):
+        def eval_json(self, script: str) -> Any:
+            if script == recon.capture_block.PAGE_STATE_SCRIPT:
+                return {"url": landed, "status": 200, "title": "Home", "text": "x" * 300}
+            return super().eval_json(script)
+
+    manifest = recon.run_recon("https://example.com", "redirected", "redirect-session", ref_root=tmp_path,
+                               widths=[1440], timeout_ms=5000, browser_factory=RedirectedBrowser)
+    assert manifest.get("finalUrl") == recorded
+
+
 def test_persistent_cover_with_no_sections_records_gate_notice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -1084,7 +1121,39 @@ def test_reference_variants_detects_random_per_load_themes(tmp_path: Path) -> No
 def test_reference_variants_single_theme(tmp_path: Path) -> None:
     browser = _ThemeBrowser([(20, 20, 20)])
     result = recon.detect_reference_variants(browser, tmp_path, 0)  # type: ignore[arg-type]
-    assert result["distinct"] == 1
+    assert result["distinct"] == 1 and result["imageSets"] == 0
+
+
+@pytest.mark.parametrize(("height", "found"), [(900, True), (30824, False), (30017, False), (None, False)])
+def test_sections_below_the_document_mean_the_page_scrolls_by_its_own_code(height: Any, found: bool) -> None:
+    sections: list[dict[str, Any]] = [{"top": 17507}, {"top": 30017}, {"top": None}]
+    assert (recon.own_scroll(sections, height) is not None) is found
+
+
+def test_mostly_missing_pictures_are_a_blocker() -> None:
+    browser = _ThemeBrowser([(20, 20, 20)])
+    browser.eval_json = lambda _script: {"total": 4, "broken": 3, "hosts": ["cdn.test"]}  # type: ignore[attr-defined]
+    media = recon.broken_media(browser)  # type: ignore[arg-type]
+    assert media and media["mostlyMissing"] is True
+    assert any("blocker" in line and "3 of 4 pictures" in line for line in teardown._clonability_section(None, {"brokenMedia": media}))
+    browser.eval_json = lambda _script: {"total": 20, "broken": 3, "hosts": ["cdn.test"]}  # type: ignore[attr-defined]
+    few = recon.broken_media(browser)  # type: ignore[arg-type]
+    assert few and few["mostlyMissing"] is False
+
+
+def test_a_random_gallery_with_one_palette_is_noticed(tmp_path: Path) -> None:
+    browser = _ThemeBrowser([(20, 20, 20)])
+    browser.eval_json = lambda _script: [["a.jpg", "b.jpg"], ["b.jpg", "a.jpg"], ["a.jpg", "b.jpg"], ["c.jpg"]][browser.load]  # type: ignore[attr-defined]
+    result = recon.detect_reference_variants(browser, tmp_path, 0)  # type: ignore[arg-type]
+    assert (result["distinct"], result["imageSets"]) == (1, 3)
+    rows = teardown._clonability_section(None, {"referenceVariants": result})
+    assert any("3 sets of images in 4 loads" in line for line in rows)
+    width = {"width": 1440, "pass": False, "heightPass": True, "docHeightRef": 900, "docHeightImpl": 900, "checks": [], "sections": [],
+             "slices": [{"offset": 0, "pass": False, "diffFraction": 0.5, "ssim": 0.2}], "referenceImageSets": 3}
+    report = qa.build_report("page", "https://ref", "http://impl", {"1440": width}, [])
+    assert "Add `--same-random`" in qa.build_markdown(report)
+    width["referenceImageSets"] = 1
+    assert "Add `--same-random`" not in qa.build_markdown(qa.build_report("page", "https://ref", "http://impl", {"1440": width}, []))
 
 
 def test_nested_clip_does_not_hide_later_siblings() -> None:

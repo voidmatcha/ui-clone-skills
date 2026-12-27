@@ -11,9 +11,11 @@ import subprocess  # noqa: S404 - fixed-arg agent-browser invocation, no shell
 import tempfile
 import time
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image
 
 from ui_clone import canvas_motion
@@ -33,6 +35,7 @@ from ui_clone.fast.qa_browser import (
     wait_intro_settle,
 )
 from ui_clone.fast.qa_compare import REFERENCE_BBOX_WIDTH
+from ui_clone.fast.qa_slice import _both
 
 GPU_FRAME_COUNT = 6
 GPU_FRAME_WINDOW_S = 2.0
@@ -221,6 +224,79 @@ def scroll_reachability(session: str, requested_offset: float) -> dict[str, Any]
     return result
 
 
+def _surface_shown(session: str, selectors: list[str]) -> bool | None:
+    """True when a selector finds one visible node, False when it is hidden, None when no selector finds one."""
+    script = (
+        "(() => { for (const selector of " + json.dumps(selectors) + ") {"
+        " const nodes = document.querySelectorAll(selector); if (nodes.length !== 1) continue;"
+        " const r = nodes[0].getBoundingClientRect(); let shown = getComputedStyle(nodes[0]).visibility === 'visible' &&"
+        " r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;"
+        " for (let n = nodes[0]; n; n = n.parentElement) shown = shown && Number(getComputedStyle(n).opacity) > 0.01;"
+        " return {shown}; } return {}; })()"
+    )
+    data = _unwrap_eval_json(_eval_text(session, script))
+    return data.get("shown") is True if isinstance(data, dict) and "shown" in data else None
+
+
+LATE_SURFACE_MIN_DRAWN = 0.5
+# A thin line across the window changes about 0.2 levels on average.
+LINE_MIN_DRAWN = 0.1
+
+
+def _surface_drawn(session: str, selector: str, folder: Path) -> float:
+    """Mean change of the picture, in levels of 255, when this node alone is hidden. Other motion is taken off.
+
+    A layer can be mounted and opaque under a section that covers it. Two pictures of the cover prove nothing.
+    """
+    hide = ("(() => { const node = document.querySelector(" + json.dumps(selector) + "); if (!node) return false;"
+            " %s return true; })()")
+    shots = [folder / name for name in ("shown.png", "again.png", "hidden.png")]
+    taken = _screenshot(session, shots[0]) and _screenshot(session, shots[1])
+    _eval_text(session, hide % "node.dataset.uiCloneVisibility = node.style.visibility; node.style.visibility = 'hidden';")
+    try:
+        taken = _screenshot(session, shots[2]) and taken
+    finally:
+        _eval_text(session, hide % "node.style.visibility = node.dataset.uiCloneVisibility || ''; delete node.dataset.uiCloneVisibility;")
+    if not taken:
+        return 0.0
+    shown, again, hidden = (np.asarray(Image.open(path).convert("RGB"), dtype=np.int16) for path in shots)
+    if not shown.shape == again.shape == hidden.shape:
+        return 0.0
+    return float(np.abs(hidden - again).mean() - np.abs(again - shown).mean())
+
+
+def _late_surface_offset(session: str, selectors: list[str], bottom: float, folder: Path,
+                         start: float = DEFAULT_VIEWPORT_HEIGHT, least: float = LATE_SURFACE_MIN_DRAWN) -> tuple[float, str] | None:
+    """Scroll down to where a fixed surface that mounts late, or a sticky one, draws most, and return that offset and its selector."""
+    best: tuple[float, float, str] | None = None
+    offset = float(start)
+    while offset <= bottom - DEFAULT_VIEWPORT_HEIGHT:
+        _scroll_to(session, offset)
+        time.sleep(0.3)
+        name = next((name for name in selectors if _surface_shown(session, [name])), None)
+        if name is not None:
+            drawn = _surface_drawn(session, name, folder / f"{offset:06.0f}")
+            if drawn >= least and (best is None or drawn > best[0]):
+                best = (drawn, offset, name)
+        offset += DEFAULT_VIEWPORT_HEIGHT
+    return best[1:] if best else None
+
+
+def _sticky_offset(session: str, selector: str, names: list[str], offset: float, bottom: float) -> float | None:
+    """The offset that brings a surface to the top of the window when less than half of it shows at `offset`."""
+    try:
+        rect = surface_viewport_rect(session, selector, names) if names else surface_viewport_rect(session, selector)
+        y, height = float(rect["y"]), float(rect["height"])
+    except (KeyError, TypeError, ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+        return None  # The measurement below reports the reason.
+    if not (math.isfinite(y) and math.isfinite(height)) or height <= 0:
+        return None
+    shown = min(y + height, DEFAULT_VIEWPORT_HEIGHT) - max(y, 0.0)
+    if y <= 0 or shown >= min(height, DEFAULT_VIEWPORT_HEIGHT) / 2 or offset + y >= bottom:
+        return None
+    return offset + y
+
+
 def check_gpu_surface(
     ref_session: str,
     impl_session: str,
@@ -276,15 +352,45 @@ def check_gpu_surface(
         if result["referenceVariant"].get("unmeasurable"):
             result.update(verdict="incomplete", reason="UNMEASURABLE: variant reload intro not ready")
             return result
-    arrived = time.monotonic()
-    _scroll_to(ref_session, scroll_y)
+    aliases = surface.get("semanticAliases")
+    names = [alias for alias in aliases if isinstance(alias, str)] if isinstance(aliases, list) else []
+    bottom = span.get("bottom")
+    if surface.get("fixed") and names and isinstance(bottom, int | float) and math.isfinite(bottom):
+        # Recon scrolls the whole page first, so it can record a layer that a new visit has not mounted yet.
+        _scroll_to(ref_session, scroll_y)
+        time.sleep(0.3)
+        if _surface_shown(ref_session, names) is None:
+            late = _late_surface_offset(ref_session, names, float(bottom), out_root / "gpu" / slug / "late")
+            if late is not None:
+                scroll_y, selector = late
+                result.update(captureScrollY=scroll_y, mountsOnScroll=True)
+                for offset in range(DEFAULT_VIEWPORT_HEIGHT, int(scroll_y), DEFAULT_VIEWPORT_HEIGHT):
+                    _scroll_to(impl_session, offset)
+                    time.sleep(0.3)
+    if surface.get("fixed") and isinstance(bottom, int | float) and math.isfinite(bottom):
+        # A sticky surface can start far below the top of its section, so the section's top does not show it.
+        _scroll_to(ref_session, scroll_y)
+        time.sleep(0.3)
+        lower = _sticky_offset(ref_session, selector, names, scroll_y, float(bottom))
+        if lower is not None:
+            # It can arrive empty and draw only further down.
+            drawing = _late_surface_offset(ref_session, names or [selector], float(bottom), out_root / "gpu" / slug / "sticky", lower, LINE_MIN_DRAWN)
+            result.update(captureScrollY=drawing[0] if drawing else lower, belowSectionTop=True)
+            if drawing is None:
+                result.update(verdict="incomplete", reason="UNMEASURABLE: the surface was not seen to draw at any offset of its section")
+                return result
+            scroll_y, selector = drawing
+            for offset in range(DEFAULT_VIEWPORT_HEIGHT, int(scroll_y), DEFAULT_VIEWPORT_HEIGHT):
+                _scroll_to(impl_session, offset)
+                time.sleep(0.3)
+    # Both pages arrive and are photographed together: an entrance that has ended on one side is not a difference.
+    _both(partial(_scroll_to, ref_session, scroll_y), partial(_scroll_to, impl_session, scroll_y))
     time.sleep(0.3)
     result["scrollReachability"] = scroll_reachability(ref_session, scroll_y)
 
     try:
-        aliases = surface.get("semanticAliases")
         if isinstance(aliases, list):
-            live_rect = surface_viewport_rect(ref_session, selector, [alias for alias in aliases if isinstance(alias, str)])
+            live_rect = surface_viewport_rect(ref_session, selector, names)
             if not isinstance(live_rect.get("validatedAliases"), list):
                 raise ValueError("reference semantic alias validation is unavailable")
             result["validatedReferenceAliases"] = live_rect.pop("validatedAliases")
@@ -306,15 +412,10 @@ def check_gpu_surface(
         result.update(verdict="incomplete", reason=f"surface crop is unmeasurable: {exc}")
         return result
 
-    # The pages are filmed one after the other, so each arrives at the surface just before its own turn.
-    # Otherwise an entrance still ending on the reference is long over on the implementation.
-    rest = time.monotonic() - arrived
-    ref_frames, ref_context = capture_gpu_sample(ref_session, out_root / "gpu" / slug / "ref")
-    arrived = time.monotonic()
-    _scroll_to(impl_session, scroll_y)
-    time.sleep(max(0.0, rest - (time.monotonic() - arrived)))
-    result["restBeforeSamplingMs"] = round(rest * 1000)
-    impl_frames, impl_context = capture_gpu_sample(impl_session, out_root / "gpu" / slug / "impl")
+    (ref_frames, ref_context), (impl_frames, impl_context) = _both(
+        partial(capture_gpu_sample, ref_session, out_root / "gpu" / slug / "ref"),
+        partial(capture_gpu_sample, impl_session, out_root / "gpu" / slug / "impl"),
+    )
     result["samplingContext"] = {"ref": ref_context, "impl": impl_context}
     context_problems = [f"{side} sampling visibility {context['visibility']}"
                         for side, context in result["samplingContext"].items()
@@ -370,10 +471,29 @@ GPU_OVERLAP_MIN = 0.3
 STACKED_CANVASES = "ambiguous implementation surface geometry: multiple canvases overlap the reference region"
 
 
+def _add_live_aliases(session: str, rows: list[dict[str, Any]], aliases: list[str]) -> None:
+    """Ask the page which canvas a reference alias finds. The surface map names a canvas with a class by that class only."""
+    locators = [row.get("selector") for row in rows]
+    script = (
+        "(() => { const one = selector => { try { const nodes = document.querySelectorAll(selector);"
+        " return {count: nodes.length, node: nodes.length === 1 ? nodes[0] : null}; } catch (_) { return {count: 0, node: null}; } };"
+        " const own = " + json.dumps(locators) + ".map(selector => selector ? one(selector).node : null);"
+        " return " + json.dumps(aliases) + ".map(alias => { const found = one(alias);"
+        " return {alias, count: found.count, row: found.node ? own.indexOf(found.node) : -1}; }); })()"
+    )
+    found = _unwrap_eval_json(_eval_text(session, script))
+    for item in found if isinstance(found, list) else []:
+        at = item.get("row") if isinstance(item, dict) else None
+        if type(at) is not int or not 0 <= at < len(rows) or item.get("count") != 1 or item.get("alias") not in aliases:
+            continue
+        known = rows[at].get("semanticAliases")
+        rows[at]["semanticAliases"] = sorted({*(known if isinstance(known, list) else []), item["alias"]})
+
+
 def impl_gpu_surfaces(
     session: str, impl_url: str, init_wrapper: Path, settle_ms: int | None,
     *, scroll_y: float = 0.0, target_rect: dict[str, Any] | None = None,
-    viewport_width: int = REFERENCE_BBOX_WIDTH,
+    viewport_width: int = REFERENCE_BBOX_WIDTH, aliases: list[str] | None = None,
 ) -> list[dict[str, Any]] | None:
     """Surface map of the clone at the reference capture offset.
 
@@ -400,6 +520,8 @@ def impl_gpu_surfaces(
             if isinstance(data, dict) and isinstance(data.get("captureState"), dict):
                 for row in rows:
                     row["captureState"] = data["captureState"]
+            if aliases:
+                _add_live_aliases(session, rows, aliases)
             if target_rect is None or gpu_liveness(
                 {"contextType": "WEBGL2"}, rows, live_reference_rect=target_rect,
             )[0] or time.monotonic() >= deadline:

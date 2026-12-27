@@ -11,7 +11,7 @@ from PIL import Image
 
 from . import entry_survey, qa
 
-# Match one visible, non-submitting button. A responsive layout can omit
+# Match one visible, non-submitting button, or an element that acts as one. A responsive layout can omit
 # the gate entirely. Do not dismiss overlays by mutating the document.
 _PROBE = r"""(() => {
   const matches = [...document.querySelectorAll(SELECTOR)];
@@ -22,14 +22,21 @@ _PROBE = r"""(() => {
   });
   if (!nodes.length) return {state:'absent', url:location.href};
   const el = nodes[0], r = el.getBoundingClientRect();
-  for (let parent = el; parent; parent = parent.parentElement) {
-    if (Number(getComputedStyle(parent).opacity) === 0) {
-      return {state:'blocked', url:location.href};
-    }
-  }
+  let clear = false;
+  for (let parent = el; parent; parent = parent.parentElement)
+    clear ||= Number(getComputedStyle(parent).opacity) === 0;
+  // A page can draw the control on a canvas and lay a clear element over it for the pointer.
+  const drawn = [...document.querySelectorAll('canvas')].some(n => {
+    const c = n.getBoundingClientRect(), x = r.left+r.width/2, y = r.top+r.height/2;
+    return c.left <= x && x <= c.right && c.top <= y && y <= c.bottom && getComputedStyle(n).visibility === 'visible';
+  });
+  if (clear && !drawn) return {state:'blocked', url:location.href};
+  const control = el instanceof HTMLButtonElement ||
+    (el instanceof HTMLElement && !el.matches('a,area,input,select,textarea,label,iframe') &&
+     (el.getAttribute('role') === 'button' || getComputedStyle(el).cursor === 'pointer'));
   const hit = document.elementFromPoint(r.left+r.width/2, r.top+r.height/2);
-  const ok = matches.length === 1 && el instanceof HTMLButtonElement && !el.matches(':disabled') &&
-    !el.form && !el.closest('a[href], [inert], [aria-disabled="true"]') && hit && el.contains(hit);
+  const ok = matches.length === 1 && control && !el.matches(':disabled') &&
+    !el.closest('form') && !el.form && !el.closest('a[href], [inert], [aria-disabled="true"]') && hit && el.contains(hit);
   return {state:ok?'button':'blocked', url:location.href};
 })()"""
 
@@ -66,6 +73,20 @@ def _access(session: str, probe: str, url: str) -> tuple[str, float]:
     return ("absent" if value["count"] == 0 else value["state"], value["origin"])
 
 
+# A pressed gate often fades for a second or two after its button is gone.
+GATE_LEAVE_S = 5.0
+
+
+def _access_after_leaving(session: str, probe: str, url: str, origin: float) -> tuple[str, float]:
+    """Wait a bounded time for the target. The last observation is returned either way."""
+    deadline = time.monotonic() + GATE_LEAVE_S
+    while True:
+        state, found = _access(session, probe, url)
+        if state == "reachable" or found != origin or time.monotonic() >= deadline:
+            return state, found
+        time.sleep(0.1)
+
+
 def measure(
     reference: str, implementation: str, selector: str, folder: Path,
     slice_threshold: float, ssim_threshold: float, *, target: str | None = None,
@@ -77,6 +98,11 @@ def measure(
         folder.mkdir(parents=True, exist_ok=True)
         sessions = {"ref": reference, "impl": implementation}
         before = {k: _state(s, selector) for k, s in sessions.items()}
+        # A loader can still lie over the gate when the page counts as ready.
+        deadline = time.monotonic() + GATE_LEAVE_S
+        while any(x.get("state") == "blocked" for x in before.values()) and time.monotonic() < deadline:
+            time.sleep(0.1)
+            before = {k: _state(s, selector) for k, s in sessions.items()}
         row["before"] = before
         if all(x.get("state") == "absent" for x in before.values()):
             return {**row, "pass": True, "status": "pass", "detail": "both layouts have no visible entry"}
@@ -125,7 +151,9 @@ def measure(
                 if attempt:
                     time.sleep(.15)
                 for key, session in sessions.items():
-                    state, origin = _access(session, probe, before[key]["url"])
+                    url = before[key]["url"]
+                    state, origin = (_access(session, probe, url) if attempt
+                                     else _access_after_leaving(session, probe, url, origins[key]))
                     row["access"][key].append(state if origin == origins[key] else "navigation")
                     if origin != origins[key] or state != "reachable":
                         return {**row, "detail": key + " entry did not reveal the intended target"}
@@ -158,7 +186,7 @@ def resume_after_reload(session: str, entry: dict[str, Any], side: str, folder: 
             if not entry_survey.access_proven(entry):
                 return False
             probe = entry_survey.target_probe(entry["target"])
-            first = _access(session, probe, before["url"])
+            first = _access_after_leaving(session, probe, before["url"], _access(session, probe, before["url"])[1])
             time.sleep(.15)
             return first[0] == "reachable" and _access(session, probe, before["url"]) == first
         return arrived

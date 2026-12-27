@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 import uuid
 from collections import Counter
@@ -336,12 +337,13 @@ _COLLECT_JS = r"""(() => {
     });
     // The tree walker already visits text in document order.
     const records = entries.map(({ anchor, ...entry }) => entry);
-    state.samples.push({ records, ms: performance.now() });
+    state.samples.push({ records, ms: performance.now(), atMs: Date.now() });
     return JSON.stringify({
       blocks: records.map(({ text }) => text),
       records,
       samples: state.samples.map(({ records: sample }) => sample),
       sampleTimesMs: state.samples.map(({ ms }) => ms),
+      sampleTimes: state.samples.map(({ atMs }) => atMs),
       phaseSampleStartIndex: state.phaseSampleStartIndex,
       blockCount: records.length,
       actualUrl: location.href,
@@ -374,19 +376,20 @@ _SWEEP_JS = r"""(async () => {
   const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
   const stableNeeded = 3;
   const started = performance.now();
+  // A body pulled up by a negative margin is taller than the page can scroll.
+  // Its height counts only when the body scrolls by itself, which this sweep
+  // cannot do, so that such a page stays incomplete.
+  const pageHeight = () => {
+    const root = document.scrollingElement || document.documentElement;
+    const body = document.body;
+    const ownScroller = body !== root && /auto|scroll/.test(getComputedStyle(body).overflowY) &&
+      getComputedStyle(document.documentElement).overflowY !== "visible";
+    return ownScroller ? Math.max(root.scrollHeight, body.scrollHeight) : root.scrollHeight;
+  };
   const stepPx = Math.max(320, Math.floor(innerHeight * 0.7));
   // 48 steps reach about 30,000 px on a desktop. Give a longer page the steps
   // it needs, within one bounded call; past that it still reports "incomplete".
-  const pageHeight = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
-  // Overflow can make the body report more than the window can scroll. A body that
-  // scrolls itself keeps its own height, so an unread page still counts as incomplete.
-  const lastY = () => {
-    const root = document.documentElement;
-    const own = document.scrollingElement !== root || /auto|scroll/.test(getComputedStyle(document.body).overflowY);
-    const range = root.scrollHeight - innerHeight;
-    return Math.max(0, range > 0 && !own ? range : Math.max(document.body.scrollHeight, root.scrollHeight) - innerHeight);
-  };
-  const maxSteps = Math.min(96, Math.max(48, Math.ceil(pageHeight / stepPx) + stableNeeded + 1));
+  const maxSteps = Math.min(96, Math.max(48, Math.ceil(pageHeight() / stepPx) + stableNeeded + 1));
   const maxMs = 250 * maxSteps;
   let mutations = 0;
   let stable = 0;
@@ -402,23 +405,21 @@ _SWEEP_JS = r"""(async () => {
   try {
     window.__uiCloneCollectRuntimeText?.();
     while (steps < maxSteps && performance.now() - started < maxMs) {
-      const maxY = lastY();
+      const height = pageHeight();
+      const maxY = Math.max(0, height - innerHeight);
       const nextY = Math.min(maxY, scrollY + stepPx);
       window.scrollTo(0, nextY);
       await nextFrame();
       await sleep(180);
       await nextFrame();
       window.__uiCloneCollectRuntimeText?.();
-      const currentHeight = Math.max(
-        document.body.scrollHeight,
-        document.documentElement.scrollHeight,
-      );
+      const currentHeight = pageHeight();
       const signature = [
         currentHeight,
         (document.body.innerText || "").length,
         document.getElementsByTagName("*").length,
       ].join(":");
-      const atEnd = scrollY >= lastY() - 2;
+      const atEnd = scrollY >= Math.max(0, currentHeight - innerHeight) - 2;
       if (atEnd && mutations === 0 && signature === previous) stable += 1;
       else stable = 0;
       previous = signature;
@@ -429,7 +430,7 @@ _SWEEP_JS = r"""(async () => {
   } finally {
     observer.disconnect();
   }
-  const reachedEnd = scrollY >= lastY() - 2;
+  const reachedEnd = scrollY >= Math.max(0, pageHeight() - innerHeight) - 2;
   window.__uiCloneCollectRuntimeText?.();
   // Phase comparison must start from a settled top-of-page state. Captured
   // pages commonly set `scroll-behavior: smooth`; a single 250 ms wait then
@@ -510,7 +511,7 @@ _SWEEP_JS = r"""(async () => {
     phaseSamples,
     quiescent: stable >= stableNeeded,
     reachedEnd,
-    finalHeight: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight),
+    finalHeight: pageHeight(),
   });
 })()"""
 
@@ -550,9 +551,187 @@ def capture_text(session: str) -> dict[str, Any]:
     return result
 
 
+# A page has a scramble effect when at least this many slots show it.
+SCRAMBLED_SLOTS = 3
+SETTLED_SAMPLES = 3
+
+
 def _catalog(capture: dict[str, Any]) -> set[tuple[str, ...]]:
     start = capture["phaseSampleStartIndex"]
     return {tuple(r["text"] for r in sample) for sample in capture["samples"][start:]}
+
+
+def _handover_catalogs(capture: dict[str, Any]) -> set[tuple[str, ...]]:
+    """Find states caught once while the page changed from one state to the next.
+
+    Every text in such a sample stands at the same slot in the sample before or
+    after it, and those two differ. A text of its own is never a handover.
+    """
+    samples = capture["samples"][capture["phaseSampleStartIndex"]:]
+    if any(len(_slotted(sample)) != len(sample) for sample in samples):
+        return set()
+    rows = [[(r["slot"], r["text"]) for r in sample] for sample in samples]
+    catalogs = [tuple(r["text"] for r in sample) for sample in samples]
+    return {
+        catalogs[i] for i in range(1, len(rows) - 1)
+        if catalogs.count(catalogs[i]) == 1 and catalogs[i - 1] != catalogs[i + 1]
+        and set(rows[i]) <= set(rows[i - 1]) | set(rows[i + 1])
+    }
+
+
+def _growing_texts(capture: dict[str, Any]) -> set[str]:
+    """Texts seen only while a letter-by-letter reveal was still adding to them.
+
+    Each time such a text was seen, the next sample shows a longer text at the same
+    slot that starts with it. A text that stays, or that ends the visit, is not one.
+    """
+    samples = [{r["slot"]: r["text"] for r in _slotted(sample)} for sample in capture["samples"]]
+    seen: set[str] = set()
+    kept: set[str] = set()
+    for index, sample in enumerate(samples):
+        following = samples[index + 1] if index + 1 < len(samples) else {}
+        for slot, text in sample.items():
+            later = following.get(slot, "")
+            (seen if len(later) > len(text) and later.startswith(text) else kept).add(text)
+    return seen - kept
+
+
+def _cut_texts(capture: dict[str, Any]) -> set[str]:
+    """Texts seen only while their element was partly outside the window, such as `]` of `[X/Twitter]`.
+
+    Every slot that showed one did so in a single sample, and showed a longer text
+    that starts or ends with it in more samples. A text that stays is not one.
+    """
+    seen: set[str] = set()
+    kept: set[str] = set()
+    counts: dict[str, dict[str, int]] = {}
+    for sample in capture["samples"]:
+        for record in _slotted(sample):
+            shown = counts.setdefault(record["slot"], {})
+            shown[record["text"]] = shown.get(record["text"], 0) + 1
+    for shown in counts.values():
+        for text, count in shown.items():
+            whole = any(other > count and len(longer) > len(text) and (longer.startswith(text) or longer.endswith(text))
+                        for longer, other in shown.items())
+            (seen if count == 1 and whole else kept).add(text)
+    return seen - kept
+
+
+def _slotted(sample: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Records that say which element showed them. Without that, nothing about a change over time is proven."""
+    return [record for record in sample if record.get("slot")]
+
+
+def _slot_runs(capture: dict[str, Any]) -> dict[str, list[tuple[str, int]]]:
+    """Per slot, the texts it showed in order and for how many samples each stayed."""
+    runs: dict[str, list[tuple[str, int]]] = {}
+    for sample in capture["samples"]:
+        for record in _slotted(sample):
+            row = runs.setdefault(record["slot"], [])
+            if row and row[-1][0] == record["text"]:
+                row[-1] = (record["text"], row[-1][1] + 1)
+            else:
+                row.append((record["text"], 1))
+    return runs
+
+
+def _without_scramble(capture: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Replace random letters of a scramble effect by the text around them, and count the slots that prove one.
+
+    Only an interlude counts: the slot shows a text for several samples, then other
+    texts that do not stay, then the first text again for several samples.
+    """
+    seen: dict[str, list[tuple[int, str]]] = {}
+    for index, sample in enumerate(capture["samples"]):
+        for record in _slotted(sample):
+            seen.setdefault(record["slot"], []).append((index, record["text"]))
+    calm: dict[tuple[int, str], str] = {}
+    proven = 0
+    for slot, shown in seen.items():
+        runs: list[list[tuple[int, str]]] = []
+        for item in shown:
+            if runs and runs[-1][-1][1] == item[1]:
+                runs[-1].append(item)
+            else:
+                runs.append([item])
+        stays = [position for position, run in enumerate(runs) if len(run) >= SETTLED_SAMPLES]
+        for start, end in zip(stays, stays[1:]):
+            between = [item for run in runs[start + 1:end] for item in run]
+            if not between or runs[start][0][1] != runs[end][0][1]:
+                continue
+            proven += len({text for _, text in between}) > 1
+            calm.update({(index, slot): runs[start][0][1] for index, _ in between})
+    samples = [[{**record, "text": calm.get((index, record.get("slot", "")), record["text"])} for record in sample]
+               for index, sample in enumerate(capture["samples"])]
+    return {**capture, "samples": samples}, proven
+
+
+def _blinking(capture: dict[str, Any]) -> set[tuple[str, str]]:
+    """Pairs of texts that one slot shows in turn and that differ in marks only, like 09:30 and 09 30."""
+    pairs: set[tuple[str, str]] = set()
+    for row in _slot_runs(capture).values():
+        for (first, _), (second, _), (third, _) in zip(row, row[1:], row[2:]):
+            if (first == third and len(first) == len(second) and any(char.isalnum() for char in first)
+                    and all(a == b or not (a.isalnum() or b.isalnum()) for a, b in zip(first, second))):
+                pairs.add((min(first, second), max(first, second)))
+    return pairs
+
+
+def _without_blinking(capture: dict[str, Any], pairs: set[tuple[str, str]]) -> dict[str, Any]:
+    one = {second: first for first, second in pairs}
+    def same(record: dict[str, Any]) -> dict[str, Any]:
+        return {**record, "text": one.get(record["text"], record["text"])}
+    return {**capture, "blocks": [one.get(text, text) for text in capture["blocks"]],
+            "records": [same(record) for record in capture["records"]],
+            "samples": [[same(record) for record in sample] for sample in capture["samples"]]}
+
+
+CLOCK = re.compile(r"(?<![\d:])(\d{1,2}):([0-5]\d):([0-5]\d)(?![\d:])")
+# A page may draw a second late, and each page rounds its own.
+CLOCK_SLACK_S = 2.0
+
+
+def _apart(first: float, second: float) -> float:
+    """Seconds between two times of day."""
+    gap = abs(first - second) % 86400
+    return min(gap, 86400 - gap)
+
+
+def _live_clocks(capture: dict[str, Any]) -> dict[str, float]:
+    """Texts with a clock that runs, as the text around it and how far it is from the time of its samples.
+
+    One slot must show at least two times, all of them equally far from the
+    computer's clock. A stopped clock or a counter does not do that.
+    """
+    times = capture.get("sampleTimes")
+    if not isinstance(times, list) or len(times) != len(capture["samples"]):
+        return {}
+    shown: dict[tuple[str, str], list[tuple[str, float]]] = {}
+    for at, sample in zip(times, capture["samples"]):
+        for record in _slotted(sample):
+            found = CLOCK.findall(record["text"])
+            if len(found) == 1:
+                hours, minutes, seconds = (int(part) for part in found[0])
+                ahead = hours * 3600 + minutes * 60 + seconds - at / 1000
+                shown.setdefault((record["slot"], CLOCK.sub("<clock>", record["text"])), []).append((record["text"], ahead % 86400))
+    clocks: dict[str, float] = {}
+    broken: set[str] = set()
+    for (_, around), rows in shown.items():
+        if len({text for text, _ in rows}) < 2 or any(_apart(ahead, rows[0][1]) > CLOCK_SLACK_S for _, ahead in rows) \
+                or _apart(clocks.get(around, rows[0][1]), rows[0][1]) > CLOCK_SLACK_S:
+            broken.add(around)
+        clocks[around] = rows[0][1]
+    return {around: ahead for around, ahead in clocks.items() if around not in broken}
+
+
+def _without_clocks(capture: dict[str, Any], around: set[str]) -> dict[str, Any]:
+    def same(text: str) -> str:
+        bare = CLOCK.sub("<clock>", text)
+        return bare if bare in around else text
+    def calm(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{**record, "text": same(record["text"])} for record in records]
+    return {**capture, "blocks": [same(text) for text in capture["blocks"]], "records": calm(capture["records"]),
+            "samples": [calm(sample) for sample in capture["samples"]]}
 
 
 def _scroll_catalog(
@@ -627,24 +806,37 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
                 }
             )
     phase: dict[str, Any] = {"accepted": False, "reason": "exact-match"}
+    ref_page, impl_page = ref, impl
+    if not violations:
+        ref_clocks, impl_clocks = _live_clocks(ref), _live_clocks(impl)
+        running = {around for around, ahead in ref_clocks.items()
+                   if around in impl_clocks and _apart(ahead, impl_clocks[around]) <= CLOCK_SLACK_S}
+        if running:
+            ref, impl = _without_clocks(ref, running), _without_clocks(impl, running)
+    if not violations and (blinking := _blinking(ref) & _blinking(impl)):
+        ref, impl = _without_blinking(ref, blinking), _without_blinking(impl, blinking)
+    if not violations:
+        (calm_ref, ref_slots), (calm_impl, impl_slots) = _without_scramble(ref), _without_scramble(impl)
+        if min(ref_slots, impl_slots) >= SCRAMBLED_SLOTS:
+            ref, impl = calm_ref, calm_impl
     ref_blocks, impl_blocks = ref.get("blocks", []), impl.get("blocks", [])
     if not violations:
         ref_catalog, impl_catalog = _catalog(ref), _catalog(impl)
         ref_peak, ref_orders = _scroll_catalog(ref)
         impl_peak, impl_orders = _scroll_catalog(impl)
-        if ref_peak != impl_peak:
-            ref_only, impl_only = sorted((ref_peak - impl_peak).elements()), sorted((impl_peak - ref_peak).elements())
-            violations.append({
-                "kind": "scroll-window-text-catalog-mismatch",
-                "refOnly": ref_only[:20],
-                "implOnly": impl_only[:20],
-                **({"note": "only the time shown by a clock differs; the pages were read at different moments"}
-                   if clock_reading_only(ref_only, impl_only) else {}),
-            })
+        only_ref_text = set(ref_peak - impl_peak) - _growing_texts(ref) - _cut_texts(ref)
+        only_impl_text = set(impl_peak - ref_peak) - _growing_texts(impl) - _cut_texts(impl)
+        if only_ref_text or only_impl_text:
+            violations.append({"kind": "scroll-window-text-catalog-mismatch", "refOnly": sorted(only_ref_text)[:20],
+                               "implOnly": sorted(only_impl_text)[:20],
+                               **({"note": "only the time shown by a clock differs; the pages were read at different moments"}
+                                  if clock_reading_only(sorted(only_ref_text), sorted(only_impl_text)) else {})})
         if any(ref_orders[key] != impl_orders[key] for key in ref_orders.keys() & impl_orders.keys()):
             violations.append({"kind": "scroll-window-text-order-mismatch"})
         if ref_blocks == impl_blocks:
-            if ref_catalog != impl_catalog:
+            # Only one page may have been sampled in the middle of a change.
+            only_ref, only_impl = ref_catalog - impl_catalog, impl_catalog - ref_catalog
+            if not (only_ref <= _handover_catalogs(ref) and only_impl <= _handover_catalogs(impl)):
                 violations.append({"kind": "phase-window-text-catalog-mismatch"})
         else:
             phase["reason"] = "unproven-variance"
@@ -695,8 +887,8 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
                 violations.append({"kind": "canonical-block-sequence-mismatch"})
     return {
         "status": "fail" if violations else "pass",
-        "ref": ref,
-        "impl": impl,
+        "ref": ref_page,
+        "impl": impl_page,
         "actualRefUrl": ref.get("actualUrl"),
         "actualImplUrl": impl.get("actualUrl"),
         "captureReceipt": {"ref": ref.get("captureReceipt"), "impl": impl.get("captureReceipt")},

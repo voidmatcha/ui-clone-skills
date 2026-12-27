@@ -24,6 +24,7 @@ import re
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from ui_clone import build_stamp
 from ui_clone.fast import (
     capture_block,
     entry_survey,
+    intro_readiness,
     motion_draft,
     motion_inventory,
     navigation_recovery,
@@ -480,6 +482,7 @@ def measure_intro_settle(browser: AgentBrowser) -> int:
 
 GPU_SURFACE_TYPES = ("WEBGL1", "WEBGL2", "WEBGPU", "CANVAS2D", "CANVAS_UNKNOWN")
 GPU_MIN_COVERAGE_PCT = 5.0
+GPU_SMALL_POLLS = 16
 
 
 def _rect_area(rect: Any) -> float:
@@ -529,8 +532,10 @@ def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str
         s for s in surfaces
         if isinstance(s, dict)
         and s.get("surface") in GPU_SURFACE_TYPES
-        and _rect_area(s.get("rect")) >= GPU_MIN_COVERAGE_PCT / 100.0 * 1440 * DEFAULT_VIEWPORT_HEIGHT
+        and _rect_area(s.get("rect")) > 0
     ]
+    least = GPU_MIN_COVERAGE_PCT / 100.0 * 1440 * DEFAULT_VIEWPORT_HEIGHT
+    small = {f"{s.get('id') or 'surface'}" for s in picked if _rect_area(s.get("rect")) < least}
     if not picked:
         return []
     scroll_to_offset(browser, 0)
@@ -558,6 +563,12 @@ def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str
     )
     try:
         measured = browser.eval_json(script)
+        # A scrub can lag seconds behind the scroll back to the top and still show the layer shrunk.
+        for _ in range(GPU_SMALL_POLLS if small else 0):
+            browser.wait_ms(500)
+            before, measured = measured, browser.eval_json(script)
+            if measured == before:
+                break
     except Exception:  # noqa: BLE001 - keep the surface-map rows without geometry
         measured = []
     by_id = {m.get("id"): m for m in measured if isinstance(m, dict)} if isinstance(measured, list) else {}
@@ -565,9 +576,11 @@ def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str
     for s, identity in zip(picked, identities):
         m: dict[str, Any] = by_id.get(identity["id"]) or {}
         rect: dict[str, Any] = s["rect"] if isinstance(s.get("rect"), dict) else {}
-        bbox = m.get("bbox") if m.get("found") else {
+        bbox: dict[str, Any] = m["bbox"] if m.get("found") and isinstance(m.get("bbox"), dict) else {
             "x": rect.get("x", 0), "y": rect.get("y", 0), "width": rect.get("w", 0), "height": rect.get("h", 0)
         }
+        if max(_rect_area(rect), float(bbox["width"]) * float(bbox["height"])) < least:
+            continue
         row = {
             "id": identity["id"],
             "selector": s.get("selector"),
@@ -592,18 +605,59 @@ REFERENCE_VARIANT_LOADS = 4
 REFERENCE_VARIANT_DISTANCE = 20.0
 
 
+_IMAGES_IN_VIEW_JS = """(() => [...document.images].filter(image => {
+  const r = image.getBoundingClientRect();
+  return image.currentSrc && r.width > 24 && r.height > 24 && r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight;
+}).slice(0, 64).map(image => image.currentSrc.slice(0, 512)))()"""
+
+
+_BROKEN_MEDIA_JS = """(() => {
+  const images = [...document.images].filter(image => image.currentSrc && image.complete);
+  const films = [...document.querySelectorAll('video')].filter(film => film.currentSrc);
+  const broken = [...images.filter(image => !image.naturalWidth), ...films.filter(film => film.error)];
+  const hosts = [...new Set(broken.map(node => { try { return new URL(node.currentSrc).host; } catch (_) { return ''; } }))].filter(Boolean);
+  return {total: images.length + films.length, broken: broken.length, hosts: hosts.slice(0, 8)};
+})()"""
+
+
+def own_scroll(sections: list[dict[str, Any]], doc_height: Any) -> dict[str, Any] | None:
+    """Sections far below the end of the document mean that the page moves them by its own code."""
+    tops = [float(row["top"]) for row in sections if isinstance(row.get("top"), int | float)]
+    if not tops or not isinstance(doc_height, int | float) or doc_height <= 0 or max(tops) < doc_height + DEFAULT_VIEWPORT_HEIGHT:
+        return None
+    return {"documentHeight": doc_height, "lowestSection": max(tops)}
+
+
+def broken_media(browser: AgentBrowser) -> dict[str, Any] | None:
+    """Count pictures and films that did not arrive. Most of them missing means the clone cannot be right."""
+    found = browser.eval_json(_BROKEN_MEDIA_JS)
+    if not isinstance(found, dict) or any(type(found.get(key)) is not int for key in ("total", "broken")):
+        return None
+    return {**found, "mostlyMissing": found["broken"] >= 3 and found["broken"] * 2 > found["total"]}
+
+
+def _images_in_view(browser: AgentBrowser) -> list[str] | None:
+    try:
+        found = browser.eval_json(_IMAGES_IN_VIEW_JS)
+    except Exception:  # noqa: BLE001 - a hint only; the palettes still decide the variants
+        return None
+    return [str(source) for source in found] if isinstance(found, list) else None
+
+
 def detect_reference_variants(browser: AgentBrowser, out_dir: Path, settle_ms: int) -> dict[str, Any]:
     """Reload the page a few times and compare first-viewport palettes.
 
     Some sites pick a random theme per load (2026.feconf.kr alternates orange,
     pink, and blue heroes). A faithful clone may then show any of them, so QA
     must compare it against the matching variant instead of whatever the
-    reference happened to render. Returns {loads, distinct, palettes, shots}.
+    reference happened to render. Returns {loads, distinct, palettes, shots, imageSets}.
+    A gallery drawn at random can keep its palette, so the images in view are listed too.
     """
     from ui_clone.canvas_motion import palette_to_json
     from ui_clone.section_palette import dominant_colors_from_path, palette_distance
 
     shots: list[Path] = []
+    images: list[list[str]] = []
     for i in range(REFERENCE_VARIANT_LOADS):
         if i:
             browser.reload()
@@ -611,6 +665,9 @@ def detect_reference_variants(browser: AgentBrowser, out_dir: Path, settle_ms: i
         shot = out_dir / "variants" / f"load-{i}.png"
         browser.screenshot(shot)
         shots.append(shot)
+        in_view = _images_in_view(browser)
+        if in_view is not None and in_view not in images:
+            images.append(in_view)
     palettes = [dominant_colors_from_path(shot) for shot in shots]
     representatives: list[int] = []
     for i, palette in enumerate(palettes):
@@ -621,6 +678,7 @@ def detect_reference_variants(browser: AgentBrowser, out_dir: Path, settle_ms: i
         "distinct": len(representatives),
         "palettes": [palette_to_json(palettes[i]) for i in representatives],
         "shots": [str(shots[i]) for i in representatives],
+        "imageSets": len(images),
     }
 
 
@@ -928,6 +986,11 @@ def _run_recon_with_browser(
         return manifest  # fatal per contract: page could not be opened at all
     if guard.blocked:
         return finish_blocked()
+    # Assets and bundles live on the host that answered, not on the one asked for.
+    final_url = str((guard.last_state or {}).get("url") or "")
+    if final_url and urlparse(final_url).netloc not in ("", urlparse(url).netloc):
+        manifest["finalUrl"] = final_url
+        steps.append(StepResult("redirect", True, f"{url} redirected to {final_url}"))
 
     first_observation = entry_survey.sample(browser, initial_width, "open")
     # Step: intro settle.
@@ -943,6 +1006,8 @@ def _run_recon_with_browser(
         load_lifecycle = browser.eval_json("(() => globalThis.__uiCloneLoadLifecycle.stop())()")
         lifecycle_path = out_dir / "load-lifecycle.json"
         summary = summarize_load_lifecycle(load_lifecycle, lifecycle_path)
+        with suppress(Exception):  # Without this note a like-named element is only waited for longer.
+            intro_readiness.record_remaining(browser.eval_json, summary["overlays"])
         lifecycle_path.write_text(json.dumps(load_lifecycle, indent=2), encoding="utf-8")
         manifest["artifacts"]["loadLifecycle"] = str(lifecycle_path)
         summary_path = out_dir / "load-lifecycle-summary.json"
@@ -983,7 +1048,7 @@ def _run_recon_with_browser(
     try:
         variants = detect_reference_variants(browser, out_dir, int(manifest.get("introSettleMs") or 0))
         manifest["referenceVariants"] = variants
-        steps.append(StepResult("reference-variants", True, detail={"distinct": variants["distinct"]}))
+        steps.append(StepResult("reference-variants", True, detail={"distinct": variants["distinct"], "imageSets": variants.get("imageSets")}))
     except Exception as exc:  # noqa: BLE001 - evidence-gathering step, never fatal
         steps.append(StepResult("reference-variants", False, str(exc)))
     if guard.blocked:
@@ -1307,6 +1372,22 @@ def _run_recon_with_browser(
         except Exception as exc:  # noqa: BLE001 - unknown ancestry cannot hide sections
             steps.append(StepResult("clip-section-ancestry", False, str(exc)))
     manifest["sections"] = build_manifest_sections(spec_tokens or {}, specs_written, clip_ancestry)
+    reach = own_scroll(manifest["sections"], (manifest.get("docHeightByWidth") or {}).get(str(spec_width)))
+    if reach:
+        manifest["ownScroll"] = reach
+    try:
+        media = broken_media(browser)
+    except Exception:  # noqa: BLE001 - a warning only
+        media = None
+    if media:
+        manifest["brokenMedia"] = media
+    try:
+        found = browser.eval_json("(() => ({title: document.title}))()")
+        title = found.get("title") if isinstance(found, dict) else None
+    except Exception:  # noqa: BLE001 - a label only
+        title = None
+    if isinstance(title, str) and title.strip():
+        manifest["title"] = title.strip()[:200]
     suspect = gate_suspect(load_lifecycle, len(manifest["sections"]))
     if suspect:
         manifest["gateSuspect"] = suspect
@@ -1455,6 +1536,19 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Wrote {manifest_path}")
     if manifest.get("entrySurvey", {}).get("reviewRequired"):
         print(f"Entry survey: {manifest['entrySurvey']['action']}. Review entry-survey.json before building.")
+        if manifest["entrySurvey"]["action"] == "review-controls" and not manifest["entrySurvey"].get("reviewCandidates"):
+            links = entry_survey.decline_links(manifest["entrySurvey"])
+            print(f"Entry survey: no decline button, but a control that is not a button says so: {'; '.join(links)}. Check that it does not leave the page."
+                  if links else
+                  "Entry survey: no decline or entry option was recognized by its label. Read the controls in observations[].findings.")
+    media = manifest.get("brokenMedia") or {}
+    reach = manifest.get("ownScroll")
+    if reach:
+        print(f"recon warning: the document is {reach['documentHeight']:.0f}px high but a section starts at {reach['lowestSection']:.0f}px. "
+              "The page scrolls by its own code, so the sweep saw only its first screen. Capture it with real wheel input and compare it with `held --wheel`.")
+    if media.get("mostlyMissing"):
+        print(f"recon warning: {media['broken']} of {media['total']} pictures and films did not load ({', '.join(media['hosts'])}). "
+              "The site may refuse this browser. Tell the user before building: a clone can only show what was received.")
     if manifest.get("gateSuspect"):
         print("recon notice: Fast QA covers only the landing state; declare the gate click in transition-spec.json")
     if manifest.get("captureStatus") == "blocked":

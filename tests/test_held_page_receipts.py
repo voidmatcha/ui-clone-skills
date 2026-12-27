@@ -36,13 +36,19 @@ const ready=containerProbe(['#rail','x',1000,true]);
 assert.equal(aligned,true); assert.equal(ready.viewport,300); assert.equal(ready.maximum,900); assert.equal(ready.actual,900);
 assert.equal(nativeScrollLimit().maximum,4100);
 window.lenis={}; assert.equal(nativeScrollLimit().valid,false);
+let box={left:100,top:100,right:300,bottom:150,width:200,height:50};
 const owner={tagName:'BUTTON',css:{pointerEvents:'auto'}, getAttribute:()=>null,textContent:'Shop',
- getBoundingClientRect:()=>({left:100,top:100,width:200,height:50})};
+ getBoundingClientRect:()=>box};
 const child={css:{pointerEvents:'none'},closest:()=>owner};
 const shadow={host:owner,getRootNode:()=>shadow}; const deep={parentNode:shadow};
 owner.shadowRoot={elementFromPoint:()=>deep}; hit=owner;
 const receipt=hoverProbe(child);
 assert.equal(receipt.status,'ready'); assert.deepEqual(receipt.anchor,{x:.5,y:.5}); assert.equal(receipt.x,200);
+// A wide target is entered through its visible part; the anchor says where that is.
+box={left:1200,top:100,right:2200,bottom:150,width:1000,height:50};
+assert.equal(hoverProbe(child).x,1320); assert.deepEqual(hoverProbe(child).anchor,{x:.12,y:.5});
+box={left:1500,top:100,right:1700,bottom:150,width:200,height:50}; assert.equal(hoverProbe(child).status,'offscreen');
+box={left:100,top:100,right:300,bottom:150,width:200,height:50};
 hit={}; assert.equal(hoverProbe(child).status,'covered');
 document.querySelectorAll=()=>[]; assert.equal(containerProbe(['#missing','x']).valid,false);
 ''')
@@ -58,7 +64,7 @@ const hold=eval('('+code.replace(/;\s*$/,'')+')');
 globalThis.innerWidth=1440; globalThis.innerHeight=900;
 globalThis.HTMLMediaElement={NETWORK_NO_SOURCE:3};
 let callback, listener, tick=0, cancelled=0;
-const film={duration:4,currentTime:0,seeking:false,readyState:3,networkState:1,seekable:{length:1,end:()=>4},
+const film={tagName:'VIDEO',currentSrc:'film.mp4',duration:4,currentTime:0,seeking:false,readyState:3,networkState:1,seekable:{length:1,end:()=>4},
  getBoundingClientRect:()=>({width:100,height:100,right:100,left:0,bottom:100,top:0}),pause:()=>{},
  addEventListener:(type,fn)=>{listener=fn;},removeEventListener:()=>{},
  requestVideoFrameCallback:fn=>{callback=fn;return 1;},cancelVideoFrameCallback:()=>{cancelled++;}};

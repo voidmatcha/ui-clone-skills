@@ -28,6 +28,12 @@ def test_live_entry_probe_rejects_unsafe_or_invisible_controls() -> None:
         ("<button aria-disabled='true'>Open</button>", "blocked"),
         ("<form><button>Submit</button></form>", "blocked"),
         ("<button>Open</button><div style='position:fixed;inset:0'></div>", "blocked"),
+        ("<div class=button style='cursor:pointer'>Yes</div>", "button"),
+        ("<div class=button>Yes</div>", "blocked"),
+        ("<a href='/x'><b class=button style='cursor:pointer'>Buy</b></a>", "blocked"),
+        ("<form><div class=button style='cursor:pointer'>Send</div></form>", "blocked"),
+        ("<div class=button style='cursor:pointer;opacity:0'>Yes</div>", "blocked"),
+        ("<canvas style='position:fixed;inset:0;pointer-events:none'></canvas><div class=button style='position:relative;width:60px;cursor:pointer;opacity:0'>Yes</div>", "button"),
     ]
     program = """
 const {chromium} = require('playwright-core');
@@ -46,7 +52,7 @@ const {chromium} = require('playwright-core');
   }
 })();
 """
-    probe = entry_step._PROBE.replace("SELECTOR", json.dumps("button"))
+    probe = entry_step._PROBE.replace("SELECTOR", json.dumps("button, .button"))
     output = subprocess.check_output(
         ["node", "-e", program, json.dumps([html for html, _ in cases]), probe],
         cwd=Path(__file__).resolve().parents[1],

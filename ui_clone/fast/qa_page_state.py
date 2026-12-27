@@ -56,23 +56,34 @@ def _normalized_screenshot(session: str, path: Path) -> tuple[bool, dict[str, An
     return _screenshot(session, path), normalization
 
 
+# Every video in page order, also inside the open shadow root of a player element such as <mux-video>.
+_ALL_VIDEOS_JS = """((root, out) => {
+      const walk = node => { for (const el of node.querySelectorAll('*')) {
+        if (el.tagName === 'VIDEO') out.push(el);
+        if (el.shadowRoot) walk(el.shadowRoot);
+      } };
+      walk(root); return out;
+    })(document, [])"""
+
+
 def _visible_video_state(session: str) -> dict[str, Any]:
     """Record visible video playback state; this is evidence, not a mask."""
-    script = """(() => JSON.stringify(Array.from(document.querySelectorAll('video')).filter(video => {
+    script = """(() => { const all = ALL_VIDEOS; return JSON.stringify(all.filter(video => {
       const rect = video.getBoundingClientRect(); const style = getComputedStyle(video);
       return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
         rect.left < innerWidth && rect.top < innerHeight && style.display !== 'none' &&
         style.visibility !== 'hidden' && Number(style.opacity) > 0;
     }).slice(0, 8).map(video => {
       const rect = video.getBoundingClientRect();
-      return {index: Array.prototype.indexOf.call(document.querySelectorAll('video'), video),
+      return {index: all.indexOf(video),
         src: (video.currentSrc || video.src || '').slice(0, 1024) || null, currentTime: video.currentTime,
         paused: video.paused, seeking: video.seeking, playbackRate: video.playbackRate,
         autoplay: video.autoplay, loop: video.loop,
+        noSource: !video.srcObject && !video.hasAttribute('src') && !video.querySelector('source'),
         duration: Number.isFinite(video.duration) ? video.duration : null,
         readyState: video.readyState, bounds: {x: rect.x, y: rect.y,
           width: rect.width, height: rect.height}};
-    })))()"""
+    })); })()""".replace("ALL_VIDEOS", _ALL_VIDEOS_JS)
     try:
         value = _unwrap_eval_json(_eval_text(session, script))
     except Exception as exc:  # noqa: BLE001 - diagnostic only; never change the pixel verdict
@@ -83,12 +94,16 @@ def _visible_video_state(session: str) -> dict[str, Any]:
 
 
 def _looping_video_candidates(observed: dict[str, Any]) -> dict[str, Any]:
-    """Find visible autoplay reels in DOM order without changing playback."""
+    """Find visible autoplay reels in DOM order without changing playback.
+
+    A page may take the source off a reel that it no longer needs. Such an element
+    has no phase to match. When only one side did so, the counts still differ.
+    """
     if observed.get("status") != "captured":
         return observed
     return {"status": "captured", "videos": [
         {"index": video.get("index", index), **video} for index, video in enumerate(observed["videos"])
-        if video.get("autoplay") and video.get("loop")
+        if video.get("autoplay") and video.get("loop") and video.get("noSource") is not True
     ]}
 
 
@@ -98,14 +113,21 @@ def _scripted_reels(observed: dict[str, Any]) -> list[dict[str, Any]]:
             if video.get("loop") and not video.get("autoplay") and video.get("paused") is False]
 
 
-def _scripted_reels_pair(refs: list[dict[str, Any]], impls: list[dict[str, Any]]) -> bool:
+def _scripted_reels_mismatch(refs: list[dict[str, Any]], impls: list[dict[str, Any]]) -> str | None:
+    """Say why the reels cannot be shown at one time, or None when they can."""
     def seconds(video: dict[str, Any]) -> float:
         value = video.get("duration")
         return float(value) if isinstance(value, int | float) and math.isfinite(value) else 0.0
 
-    return bool(refs) and len(refs) == len(impls) and all(
-        seconds(a) > 0 and seconds(b) > 0 and abs(seconds(a) - seconds(b)) <= 1 / 30
-        for a, b in zip(refs, impls))
+    if len(refs) != len(impls):
+        return f"the reference plays {len(refs)} looping video(s) here and the implementation {len(impls)}"
+    for a, b in zip(refs, impls):
+        if seconds(a) <= 0 or seconds(b) <= 0:
+            return "the duration of a looping video is unknown"
+        if abs(seconds(a) - seconds(b)) > 1 / 30:
+            return (f"looping video durations differ: reference {seconds(a):.3f} s, "
+                    f"implementation {seconds(b):.3f} s, limit {1 / 30:.3f} s")
+    return None
 
 
 # Sessions whose script-driven reels are held for the current slice.
@@ -122,10 +144,10 @@ def _hold_scripted_reels(session: str, indexes: list[int]) -> None:
         window.__uiCloneFilmHold = {play, held};
         proto.play = function () { return held.has(this) ? Promise.resolve() : play.call(this); };
       }
-      const videos = document.querySelectorAll('video');
+      const videos = ALL_VIDEOS;
       for (const index of INDEXES) if (videos[index]) window.__uiCloneFilmHold.held.add(videos[index]);
       return true;
-    })()""".replace("INDEXES", json.dumps(indexes)))
+    })()""".replace("ALL_VIDEOS", _ALL_VIDEOS_JS).replace("INDEXES", json.dumps(indexes)))
 
 
 def _release_scripted_reels(session: str) -> None:
@@ -143,7 +165,7 @@ def _release_scripted_reels(session: str) -> None:
 def _seek_looping_video(session: str, index: int, phase: float) -> dict[str, Any]:
     """Pause, seek, and wait for the frame presented by the browser."""
     script = """(async () => {
-      const video = document.querySelectorAll('video')[INDEX];
+      const video = (ALL_VIDEOS)[INDEX];
       if (!video) return JSON.stringify({ok: false, reason: 'video disappeared'});
       let active = true; let timer = null; let frameCallback = null; let onSeeked = null;
       let rejectPending = null; let needsSeek = null; let playbackResumed = false;
@@ -259,7 +281,7 @@ def _seek_looping_video(session: str, index: int, phase: float) -> dict[str, Any
           }
         }
       }
-    })()""".replace("INDEX", str(index)).replace("PHASE", repr(phase))
+    })()""".replace("ALL_VIDEOS", _ALL_VIDEOS_JS).replace("INDEX", str(index)).replace("PHASE", repr(phase))
     try:
         value = _unwrap_eval_json(_eval_text(session, script))
     except Exception as exc:  # noqa: BLE001 - receipt carries browser failure
@@ -278,7 +300,11 @@ def sync_looping_video_phase(
     """
     if ref_state.get("status") == impl_state.get("status") == "captured":
         scripted = (_scripted_reels(ref_state), _scripted_reels(impl_state))
-        if _scripted_reels_pair(*scripted):
+        mismatch = _scripted_reels_mismatch(*scripted)
+        if mismatch:
+            plain = _sync_reels(ref_session, impl_session, ref_state, impl_state, ([], []))
+            return {**plain, "scriptedReelsNotPaired": mismatch}
+        if scripted[0]:
             for session, reels in zip((ref_session, impl_session), scripted):
                 _hold_scripted_reels(session, [int(reel["index"]) for reel in reels])
             receipt = _sync_reels(ref_session, impl_session, ref_state, impl_state, scripted)
@@ -334,6 +360,11 @@ def _sync_reels(
             return (f"{default}; {', '.join(unsupported)} requested video time outside reported seekable ranges: "
                     "check media readiness and HTTP byte-range support in the local/static server before remeasuring "
                     "(range evidence does not establish a unique cause)")
+        failed = [side for side in ("ref", "impl") if not pair[side].get("ok")]
+        shown, wanted = pair[failed[0]].get("lastPresentedTime") if len(failed) == 1 else None, pair["targetTime"]
+        if isinstance(shown, int | float) and math.isfinite(shown):
+            return (f"{default}; only {failed[0]} failed: asked for the frame at {wanted:.6f} s it showed the one at {shown:.6f} s"
+                    + (". Compare the frame times of both files; a repaired film can be measured" if failed[0] == "impl" else ""))
         return default
 
     for ref_video, impl_video in zip(refs, impls):

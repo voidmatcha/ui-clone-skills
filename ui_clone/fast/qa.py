@@ -367,7 +367,7 @@ def repeated_slice_issue(slices: list[dict[str, Any]], ref_height: float) -> tup
         for key in hashes:
             path = row.get(key)
             if not isinstance(path, str):
-                return "slice-evidence-unreadable", f"missing {key} for scroll slice {row.get('offset')}"
+                return "slice-evidence-unreadable", f"no picture of scroll slice {row.get('offset')}: {row.get('reason') or f'missing {key}'}"
             try:
                 with Image.open(path) as source:
                     image = source.convert("RGB")
@@ -407,6 +407,18 @@ def repeated_slice_issue(slices: list[dict[str, Any]], ref_height: float) -> tup
             f"all {len(slices)} slices are perceptually identical (fixed overlay or non-scrolling document)"
         )
     return None, None
+
+
+def scroll_takeover(landed: dict[str, float], again: dict[str, float], expected: float, last: float) -> bool:
+    """True when both pages moved the same scroll on to the same resting place.
+
+    A page can take over the scroll and carry the visitor to its next stop. A driver
+    that does not move the page never gets further down, so it is not one.
+    """
+    ref, impl = landed["reference"], landed["implementation"]
+    return (all(math.isfinite(value) for value in (ref, impl, *again.values()))
+            and abs(ref - impl) <= 2 and all(abs(again[side] - landed[side]) <= 2 for side in landed)
+            and ref > last + 2 and abs(ref - expected) < DEFAULT_VIEWPORT_HEIGHT)
 
 
 def _keep_progress(slice_dir: Path, width: int, offsets: list[int], rows: list[dict[str, Any]]) -> None:
@@ -571,6 +583,7 @@ def run_width(
     grown_heights: dict[str, float] = {}
     planned_end = offsets[-1] if offsets else None
     pointer_aligned = _align_pointer(ref_session, impl_session)
+    last_landed = 0.0
     for offset in offsets:  # a page that grew while scrolling adds its new end below
         _scroll_to(ref_session, offset)
         _scroll_to(impl_session, offset)
@@ -610,10 +623,12 @@ def run_width(
                 scroll_issue = f"settled document heights differ at {offset}: {settled_heights}"
             if scroll_issue:
                 break
+        taken_over: dict[str, float] | None = None
         if offsets_override is None and not os.getenv(autoplay.ENV):
+            landed: dict[str, float] = {}
             for label, session_name, height in (("reference", ref_session, ref_h), ("implementation", impl_session, impl_h)):
                 expected = min(offset, max(0.0, height - DEFAULT_VIEWPORT_HEIGHT))
-                observed = _scroll_position(session_name)
+                observed = landed[label] = _scroll_position(session_name)
                 readable = math.isfinite(observed)
                 if readable and abs(observed - expected) > 2:
                     # Pinned and lazy sections can lengthen the page after its height was read.
@@ -634,6 +649,14 @@ def run_width(
                         f"expected {expected}, observed {observed}; "
                         "whole-page slices are unmeasurable with this scroll driver"
                     )
+            if scroll_issue and scroll_takeover(landed, {
+                "reference": _scroll_position(ref_session), "implementation": _scroll_position(impl_session),
+            }, min(offset, max(0.0, ref_h - DEFAULT_VIEWPORT_HEIGHT)), last_landed):
+                scroll_issue, taken_over = None, landed
+            if scroll_issue and len(landed) == 2 and all(map(math.isfinite, landed.values())) \
+                    and abs(landed["reference"] - offset) > 2 >= abs(landed["implementation"] - offset):
+                scroll_issue += (f". Only the reference moved on from {offset} to {landed['reference']:.0f}: "
+                                 "it snaps or takes over the scroll there and the clone does not")
             if scroll_issue:
                 # Continue only from a shared landing. A one-sided miss or an
                 # unreadable driver cannot identify a comparable snap position.
@@ -643,6 +666,7 @@ def run_width(
                         and abs(a - left["expectedOffset"]) > 2 and abs(b - right["expectedOffset"]) > 2):
                     aligned_stop = (offset, a, b)
                 break
+            last_landed = landed["reference"]
         row = capture_and_compare_slice(
             ref_session,
             impl_session,
@@ -660,6 +684,8 @@ def run_width(
             recapture_settle_ms=recapture_settle_ms,
         )
         row["offset"] = offset
+        if taken_over:
+            row["scrollTakenOver"] = taken_over
         if os.getenv(autoplay.ENV):
             row["autoplay"] = {
                 path.name: json.loads(path.read_text(encoding="utf-8"))
@@ -692,13 +718,15 @@ def run_width(
     # same-session calibration. Reference variants already re-roll on reload
     # and are aligned separately, so they never take this path.
     reload_stats: dict[str, Any] = {}
-    if scroll_issue is None and variant is None:
+    # One slice without a picture, such as a film that cannot be sought, does not make the others less random.
+    gradable = scroll_issue is None or scroll_issue_code == "slice-evidence-unreadable"
+    if gradable and variant is None:
         run_independent_calibration(
             ref_session, slices, stats=reload_stats, entry=entry, width=width, slice_dir=slice_dir, ref_root=ref_root,
             gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms,
             slice_threshold=slice_threshold, ssim_threshold=ssim_threshold,
         )
-    if scroll_issue is None:
+    if gradable:
         run_rendered_reload_calibration(
             ref_session, slices, width=width, slice_dir=slice_dir, ref_root=ref_root,
             gpu_selectors=gpu_selectors, hidden=hidden, intro_settle_ms=intro_settle_ms,
@@ -709,7 +737,7 @@ def run_width(
     # clone against the reference's own reload variation in aggregate.
     detection = stochastic.detect_stochastic(slices)
     envelope: dict[str, Any] | None = None
-    if scroll_issue is None and variant is None and detection["stochastic"] and envelope_enabled():
+    if gradable and variant is None and detection["stochastic"] and envelope_enabled():
         started = time.monotonic()
         extra_stats: dict[str, Any] = {"reloads": 0, "requested": 0}
         extra = envelope_candidates(slices)
@@ -788,7 +816,7 @@ def run_width(
 
         reachable_diagnostics = reachable_coverage.reachable_samples(
             offsets[len(slices):], move=move_diagnostic, initial_landing=aligned_stop,
-            already_sampled=[float(row["offset"]) for row in slices],
+            already_sampled=[float(row.get("scrollTakenOver", {}).get("reference", row["offset"])) for row in slices],
             positions=lambda: (_scroll_position(ref_session), _scroll_position(impl_session)),
             capture=lambda requested: capture_and_compare_slice(
                 ref_session, impl_session, requested, width=width,
@@ -816,6 +844,7 @@ def run_width(
         "docHeightImpl": impl_h,
         "heightPass": height_ok,
         "referenceVariant": variant,
+        "referenceImageSets": int(((recon or {}).get("referenceVariants") or {}).get("imageSets") or 0),
         "gpuLayersHidden": hidden,
         "sections": sections,
         "checks": checks,
@@ -1208,7 +1237,7 @@ def run_qa(
                     impl_surfaces = impl_gpu_surfaces(
                         f"{session}-impl-gpu-{surface_index}", impl_url, wrapper, intro_settle_ms,
                         scroll_y=float(capture_scroll_y), target_rect=live_rect,
-                        viewport_width=required_rendered[0],
+                        viewport_width=required_rendered[0], aliases=result.get("validatedReferenceAliases"),
                     )
                     if impl_surfaces is None:
                         liveness_problem = "clone GPU liveness probe failed or returned unusable data"

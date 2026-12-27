@@ -33,6 +33,7 @@ def pages(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return True
 
     monkeypatch.setattr(entry_step, "_state", lambda s, _sel: dict(state[s]))
+    monkeypatch.setattr(entry_step, "GATE_LEAVE_S", 0.3)
     monkeypatch.setattr(qa, "_screenshot", shot)
     monkeypatch.setattr(qa, "_run_agent_browser", click)
     for module in (qa, qa_calibration):
@@ -78,7 +79,7 @@ def test_uniform_entry_keeps_raw_score_without_passing(
     assert not passing_check_agrees(row)
 
 
-@pytest.mark.parametrize("fault", ["still-covered", "late-cover", "different-document", "already-visible", "none"])
+@pytest.mark.parametrize("fault", ["still-covered", "late-cover", "different-document", "already-visible", "none", "slow-exit"])
 def test_cover_identity_does_not_replace_target_access(
     tmp_path: Path, pages: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fault: str,
 ) -> None:
@@ -94,15 +95,20 @@ def test_cover_identity_does_not_replace_target_access(
                 pages["post"] = pages.get("post", 0) + 1
                 if fault == "different-document":
                     origin += 1
+                if fault == "slow-exit" and pages["post"] < 4:
+                    state = "modal"
                 if fault == "still-covered" or (pages["post"] == 2 and fault == "late-cover"):
                     state = "modal"
         return {"state": state, "origin": origin, "url": pages["state"][session]["url"], "count": 1}
 
+    monkeypatch.setattr(entry_step, "GATE_LEAVE_S", 0.6)
     monkeypatch.setattr(qa, "_eval_text", observe)
     monkeypatch.setattr(qa, "_unwrap_eval_json", lambda value: value)
     row = entry_step.measure("r", "i", ".enter", tmp_path / "entry", .03, .9, target="#story")
     assert row["cover"]["ssim"] == 1
-    assert row["pass"] == passing_check_agrees(row) == (fault == "none")
+    assert row["pass"] == passing_check_agrees(row) == (fault in ("none", "slow-exit"))
+    if fault == "slow-exit":
+        assert row["access"]["impl"] == ["covered", "reachable", "reachable"]
     if fault == "already-visible":
         assert not pages["clicks"]
     if fault == "none":

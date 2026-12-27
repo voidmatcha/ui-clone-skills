@@ -109,18 +109,22 @@ def test_run_width_keeps_snap_diagnostics_out_of_official_slices(
                           slice_threshold=0.03, ssim_threshold=0.9)
     assert report['pass'] is False
     assert report['scrollStatus'] == 'unmeasurable'
-    assert len(report['slices']) == 1
-    assert report['slices'][0]['offset'] == 0
-    assert 'observed 1125.0' in report['scrollIssue']
+    # Both pages rest at the same next stop, so those screens are scored where they rest.
+    # The request for 2700 gets no further than the last stop: that ends the official part.
+    assert [row['offset'] for row in report['slices']] == [0, 900, 1800]
+    assert [row.get('scrollTakenOver', {}).get('reference') for row in report['slices']] == [None, 1125.0, 2250.0]
+    assert 'offset 2700' in report['scrollIssue'] and 'observed 2250.0' in report['scrollIssue']
     extra = report['reachableDiagnostics']
     assert extra['acceptanceEligible'] is False
     assert len(visits) == len(set(visits))
-    assert len(extra['rows']) == 18
+    assert len(extra['rows']) == 16
     assert extra['notSampled'] == []
-    assert extra['rows'][0]['requestedOffset'] == 900
-    assert extra['rows'][0]['actualOffsets'] == {'ref': 1125.0, 'impl': 1125.0}
-    assert captured[1][0] == 1125
-    assert all(path.name == 'reachable-diagnostic' for offset, path in captured[1:])
+    assert extra['rows'][0]['requestedOffset'] == 2700
+    assert extra['rows'][0]['actualOffsets'] == {'ref': 2250.0, 'impl': 2250.0}
+    assert extra['rows'][0]['status'] == 'duplicate'  # Already scored at 2250.
+    assert captured[3:] and not {1125, 2250} & {offset for offset, _ in captured[3:]}
+    assert all(path.name != 'reachable-diagnostic' for offset, path in captured[:3])
+    assert all(path.name == 'reachable-diagnostic' for offset, path in captured[3:])
 
 
 def test_previous_landing_must_still_match_before_duplicate_detection() -> None:

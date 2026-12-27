@@ -348,6 +348,11 @@ def evaluate_image_validity(
             f"; {len(faithful)} broken image(s) matched reference breakage and judged faithful "
             "because the reference is broken too: " + ", ".join(str(b["src"]) for b in faithful[:5])
         )
+    # A page whose pictures were refused, for example to an automated browser, shows nothing about the clone's.
+    blind = ok and len(faithful) >= 3 and len(faithful) * 2 > total
+    if blind:
+        detail = (f"{len(faithful)} of {total} visible images did not load on either page, so the pictures were not compared; "
+                  "check whether the reference refuses this browser: " + ", ".join(str(b["src"]) for b in faithful[:5]))
     if ref_only:
         detail += (
             f"; info: {ref_only_count} reference-only broken (not a failure): "
@@ -357,7 +362,8 @@ def evaluate_image_validity(
         detail += "; reference images unavailable, absolute judgment used"
     return {
         "name": "runtime-image-validity",
-        "pass": ok,
+        "pass": ok and not blind,
+        **({"status": "unmeasurable"} if blind else {}),
         "detail": detail,
         "total": total,
         "broken": broken,

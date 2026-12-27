@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,12 @@ def plan(report: Path | None, selector: str, ref: str, impl: str, width: str) ->
 def replay(session: str, side: str, folder: Path, selector: str, contract: dict[str, Any]) -> None:
     expected = {"url": contract["ref" if side == "refcal" else side], "state": contract["state"]}
     before = entry_step._state(session, selector)
+    # A gate can still be fading in when the page counts as ready.
+    deadline = time.monotonic() + entry_step.GATE_LEAVE_S
+    while (before != expected and expected["state"] == "button" and before["url"] == expected["url"]
+           and time.monotonic() < deadline):
+        time.sleep(0.1)
+        before = entry_step._state(session, selector)
     if before != expected:
         raise ValueError(f"{side} entry is missing, unsafe, obstructed or on a different URL")
     click = before["state"] == "button"

@@ -180,7 +180,7 @@ def test_visible_video_probe_parses_bounded_receipt_without_browser(
     receipt = REAL_VISIBLE_VIDEO_STATE("ref")
     assert receipt["status"] == "captured"
     assert receipt["videos"][0]["currentTime"] == 2.5
-    assert "querySelectorAll('video')" in scripts[0]
+    assert "el.tagName === 'VIDEO'" in scripts[0] and "ALL_VIDEOS" not in scripts[0]
     assert ".slice(0, 1024)" in scripts[0]
 
 
@@ -1110,7 +1110,7 @@ def test_build_report_labels_applicable_missing_splash_incomplete(tmp_path: Path
     assert "overall: INCOMPLETE" in qa.build_markdown(report)
 
 
-@pytest.mark.parametrize("mode", ["same", "near_same", "sparse_distinct", "distinct", "two_same", "flat_short"])
+@pytest.mark.parametrize("mode", ["same", "near_same", "sparse_distinct", "distinct", "two_same", "flat_short", "no_picture"])
 def test_run_width_repeated_slices_guard(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str,
 ) -> None:
@@ -1132,11 +1132,14 @@ def test_run_width_repeated_slices_guard(
     monkeypatch.setattr(qa, "_scroll_position", lambda session: positions[session])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *_a, **_k: 0.0)
     monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(qa, "run_independent_calibration", lambda *_a, **_k: None)
+    graded: list[int] = []
+    monkeypatch.setattr(qa, "run_independent_calibration", lambda _s, slices, **_k: graded.append(len(slices)))
     monkeypatch.setattr(qa, "run_rendered_reload_calibration", lambda *_a, **_k: None)
 
     def capture(_ref: str, _impl: str, offset: int, **kwargs: Any) -> dict[str, Any]:
         index = offset // 900
+        if mode == "no_picture" and index == 3:
+            return {"pass": False, "status": "unmeasurable", "reason": "looping-video duration mismatch"}
         slice_dir = kwargs["slice_dir"]
         slice_dir.mkdir(parents=True, exist_ok=True)
         ref = slice_dir / f"dom-{offset:06d}-ref.png"
@@ -1158,7 +1161,11 @@ def test_run_width_repeated_slices_guard(
                          slice_threshold=qa.DEFAULT_SLICE_THRESHOLD,
                          ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD)
     report = qa.build_report("modal", "https://ref", "http://impl", {"390": width}, [])
-    if mode == "same":
+    # A slice without a picture leaves the other slices open to the check for random content.
+    assert len(graded) == (0 if mode in ("same", "near_same") else 1)
+    if mode == "no_picture":
+        assert width["pass"] is False and width["scrollIssueCode"] == "slice-evidence-unreadable"
+    elif mode == "same":
         assert width["pass"] is False and width["scrollStatus"] == "unmeasurable"
         assert width["scrollIssueCode"] == "repeated-slices"
         assert "8 slices are pixel-identical" in width["scrollIssue"]
@@ -1179,6 +1186,12 @@ def test_repeated_slice_guard_fails_closed_on_missing_image() -> None:
     code, detail = qa.repeated_slice_issue(rows, 4000.0)
     assert code == "slice-evidence-unreadable"
     assert detail is not None and "unreadable refPath" in detail
+
+
+def test_a_slice_without_a_picture_gives_the_reason_of_the_slice() -> None:
+    rows: list[dict[str, Any]] = [{"offset": offset, "reason": "quantized video frame not confirmed"} for offset in (0, 900, 1800)]
+    assert qa.repeated_slice_issue(rows, 4000.0) == (
+        "slice-evidence-unreadable", "no picture of scroll slice 0: quantized video frame not confirmed")
 
 
 # --------------------------------------------------------------------------
@@ -1664,6 +1677,20 @@ def test_dom_strategy_labels_captured_root_index_without_injector(tmp_path: Path
     }
 
 
+@pytest.mark.parametrize(("case", "strategy"), [("authored", "components"), ("other-words", "unknown"), ("stored-markup", "unknown")])
+def test_dom_strategy_of_a_prerendered_page_follows_its_source(tmp_path: Path, case: str, strategy: str) -> None:
+    words = [first + second for first in ("river", "lodge", "stone", "cloud", "amber") for second in ("light", "field", "house", "waters", "grove")]
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "src").mkdir()
+    rows = "".join(f"<section><p>{word}</p></section>" for word in words)
+    (tmp_path / "dist" / "index.html").write_text("<html><body>" + rows * 20 + "</body></html>")
+    written = rows if case == "authored" else "<section><p>nothing</p></section>" * 25
+    (tmp_path / "src" / "App.tsx").write_text(f"export default () => <main>{written}</main>")
+    if case == "stored-markup":
+        (tmp_path / "src" / "page.ts").write_text("export const page = `" + rows + "`")
+    assert qa.detect_dom_strategy(tmp_path)["strategy"] == strategy
+
+
 def test_dom_strategy_distinguishes_built_html_from_authored_source(tmp_path: Path) -> None:
     (tmp_path / "dist").mkdir()
     (tmp_path / "src").mkdir()
@@ -1752,6 +1779,8 @@ def test_dom_strategy_does_not_treat_large_motion_json_as_markup(tmp_path: Path)
     assert qa.detect_dom_strategy(tmp_path) == {
         "strategy": "unknown", "injectedBy": ["src/App.tsx"],
     }
+    report = qa.build_markdown({"component": "c", "domStrategy": qa.detect_dom_strategy(tmp_path), "widths": {}})
+    assert "unknown — src/App.tsx sets HTML from a string" in report
 
 
 def test_dom_strategy_components_and_unknown(tmp_path: Path) -> None:

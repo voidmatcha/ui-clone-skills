@@ -13,8 +13,10 @@ import json
 import math
 import subprocess
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
@@ -32,12 +34,49 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "verify" / "capture-h
 # Two visits to one page must come out almost the same before the pages are compared.
 HELD_DIFF = 0.005
 HELD_SSIM = 0.99
+# A button is a small part of the window, so a hover is also judged on the target alone.
+HOVER_MARGIN = 24
+SAME_PLACE_ROWS = 3
 VISITS = ("ref-1", "ref-2", "impl-1", "impl-2")
 EXPLANATION = {
     "conditions": "the pages match within the QA limits once the clock and films are held",
+    "clone-part": "the whole window is within the QA limits, but a part of it is visibly different on the clone",
+    "clone-small": "the clone differs by less than the QA limits with the clock and films held",
     "clone": "the pages still differ with the clock and films held",
     "not-held": "the conditions could not be made equal, so the cause is open",
 }
+IDENTICAL = "identical: no pixel differs once the clock and films are held"
+
+
+def compare_area(a: Path, b: Path, area: list[int]) -> dict[str, Any]:
+    """Compare one part of two pictures. The box is still given in the whole picture."""
+    with TemporaryDirectory() as folder:
+        parts = []
+        for name, file in (("a", a), ("b", b)):
+            parts.append(Path(folder) / f"{name}.png")
+            with Image.open(file) as image:
+                image.convert("RGB").crop((area[0], area[1], area[2], area[3])).save(parts[-1])
+        pair = compare(parts[0], parts[1])
+    if pair["box"]:
+        pair["box"] = [pair["box"][0] + area[0], pair["box"][1] + area[1], pair["box"][2] + area[0], pair["box"][3] + area[1]]
+    return pair
+
+
+def hover_area(shots: dict[str, dict[str, Any]]) -> list[int] | None:
+    """The hovered target on both pages with a margin, or None when it was not recorded."""
+    boxes = [shots[name].get("hoverBox") for name in VISITS]
+    if any(not isinstance(box, list) or len(box) != 4 for box in boxes):
+        return None
+    with Image.open(shots["ref-1"]["file"]) as image:
+        width, height = image.size
+    edges = [(min if side < 2 else max)(float(box[side]) for box in boxes if box) for side in range(4)]
+    area = [max(0, math.floor(edges[0]) - HOVER_MARGIN), max(0, math.floor(edges[1]) - HOVER_MARGIN),
+            min(width, math.ceil(edges[2]) + HOVER_MARGIN), min(height, math.ceil(edges[3]) + HOVER_MARGIN)]
+    return area if area[2] > area[0] and area[3] > area[1] else None
+
+
+def within_limits(pair: dict[str, Any]) -> bool:
+    return bool(pair["ssim"] >= DEFAULT_SSIM_THRESHOLD and pair["diffFraction"] <= DEFAULT_SLICE_THRESHOLD)
 
 
 def compare(a: Path, b: Path) -> dict[str, Any]:
@@ -55,7 +94,7 @@ def compare(a: Path, b: Path) -> dict[str, Any]:
             "changedPixels": int(changed.sum()), "box": box}
 
 
-def explain(shots: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def explain(shots: dict[str, dict[str, Any]], same_random: bool = False, asked: int | None = None) -> dict[str, Any]:
     """Name the cause for one offset from the four visits."""
     missing = [name for name in VISITS if name not in shots]
     if missing:
@@ -73,11 +112,15 @@ def explain(shots: dict[str, dict[str, Any]]) -> dict[str, Any]:
             if not film["held"]:
                 problems.append(f"a film on the {side} could not be moved to a set time"
                                 + (": this browser cannot play it; set UI_CLONE_CHROMIUM_PATH to one that can" if film.get("playable") is False
-                                   else "" if film["canSeek"] else ": its server may not support byte ranges"))
+                                   else "" if film["canSeek"] else ": it has loaded nothing, as with preload=\"none\"" if film.get("loaded") is False
+                                   else ": its server may not support byte ranges"))
         if shots[name].get("fontsReady") is not True:
             problems.append(f"the fonts on the {side} did not finish loading")
+        kind = shots[name].get("targetKind", "hover")
         if shots[name].get("hoverFound") is False:
-            problems.append(f"the hover target was not found on the {side}")
+            problems.append(f"the {kind} target was not found on the {side}")
+        elif shots[name].get("hoverInView") is False:
+            problems.append(f"the {kind} target is outside the window on the {side}, so the pointer never entered it: choose an offset or a target in view")
         if shots[name].get("scrollScheduleTruncated") is True:
             problems.append("the bounded container scroll schedule was truncated")
         if shots[name].get("imagesReady") is not True:
@@ -86,6 +129,8 @@ def explain(shots: dict[str, dict[str, Any]]) -> dict[str, Any]:
     reached = [float(value) for value in (shots[name].get("reached") for name in VISITS) if isinstance(value, int | float)]
     if len(reached) < len(VISITS) or max(reached) - min(reached) > 2:
         problems.append(f"the visits stopped at different scroll offsets {reached}")
+    elif asked and max(reached) < 2:
+        problems.append(f"no visit left the top of the page for offset {asked}: it is as high as the window or scrolls by its own code, so compare it with --wheel")
     requested = shots["ref-1"].get("requested")
     limits = [shots[name].get("scrollLimit") for name in VISITS]
     clamped = False
@@ -151,21 +196,38 @@ def explain(shots: dict[str, dict[str, Any]]) -> dict[str, Any]:
     for side, pair in itself.items():
         if pair["ssim"] < HELD_SSIM or pair["diffFraction"] > HELD_DIFF:
             first = shots["ref-1" if side == "reference" else "impl-1"]
-            random = f"; the page drew {first['randomCalls']} random numbers, see --same-random" if first.get("randomCalls") else ""
+            random = f"; the page drew {first['randomCalls']} random numbers, see --same-random" if first.get("randomCalls") and not same_random else ""
             problems.append(f"two visits to the {side} differ (ssim {pair['ssim']}, diff {pair['diffFraction']}){random}")
+    area = hover_area(shots)
+    target: dict[str, Any] | None = None
+    if area:
+        for side, (a, b) in (("reference", VISITS[:2]), ("implementation", VISITS[2:])):
+            if not within_limits(compare_area(files[a], files[b], area)):
+                problems.append(f"two visits to the {side} differ around the hovered target")
+        around = [compare_area(files[a], files[b], area) for a in VISITS[:2] for b in VISITS[2:]]
+        poorest = min(around, key=lambda pair: (within_limits(pair), pair["ssim"], -pair["diffFraction"]))
+        target = {"area": area, **poorest}
     if problems:
         cause = "not-held"
-    elif all(p["ssim"] >= DEFAULT_SSIM_THRESHOLD and p["diffFraction"] <= DEFAULT_SLICE_THRESHOLD for p in pairs):
+    elif all(within_limits(pair) for pair in pairs) and (target is None or within_limits(target)):
         cause = "conditions"
     else:
         cause = "clone"
-    explanation = EXPLANATION[cause]
     left = max(pairs, key=lambda pair: pair["diffFraction"])
     remains = left["diffFraction"] > max(pair["diffFraction"] for pair in itself.values())
     if cause == "conditions" and remains:
-        explanation += f", but {left['diffFraction']:.2%} of the pixels still clearly differ: look inside {left['box']}"
-    return {"cause": cause, "explanation": explanation, "differenceRemains": remains, "problems": sorted(set(problems)),
-            "hoverOwnerTextDiffers": hover_text_differs, "videoPresentation": presentation, "videoLag": video_lag, "scrollClamped": clamped, "heldPair": worst, "samePage": itself}
+        # Both pages repeat themselves, so the moment of capture cannot explain it. Two visits to one page may differ this much.
+        repeats = all(pair["ssim"] >= HELD_SSIM and pair["diffFraction"] <= HELD_DIFF for pair in pairs)
+        cause = "clone-small" if repeats else "clone-part"
+    explanation = IDENTICAL if cause == "conditions" and all(pair["changedPixels"] == 0 for pair in pairs) else EXPLANATION[cause]
+    if cause in {"clone-small", "clone-part"}:
+        share = "under 0.01%" if left["diffFraction"] < 0.0001 else f"{left['diffFraction']:.2%}"
+        explanation += f": {share} of the pixels clearly differ, look inside {left['box']}"
+    if cause == "clone" and target and not within_limits(target):
+        explanation += f": around the hovered target ssim {target['ssim']}, {target['diffFraction']:.2%} of the pixels clearly differ in {target['box']}"
+    return {"cause": cause, "explanation": explanation, "hoverTarget": target, "differenceRemains": remains, "problems": sorted(set(problems)),
+            "hoverOwnerTextDiffers": hover_text_differs, "videoPresentation": presentation, "videoLag": video_lag, "scrollClamped": clamped,
+            "heldPair": worst, "samePage": itself}
 
 
 def moments(text: str) -> list[int]:
@@ -210,8 +272,9 @@ def scroll_steps(offsets: list[int], height: int, container: str | None = None, 
 
 
 def markdown(report: dict[str, Any]) -> str:
-    lines = ["# Failed slices with the clock and films held", "",
-             "Diagnostic only. The QA scores and verdicts are unchanged.", "",
+    lines = ["# Pages compared with the clock and films held", "",
+             "Diagnostic only. The QA scores and verdicts are unchanged. A held clock can change the order in which",
+             "a page loads and measures itself, so take positions from ordinary visits.", "",
              *(["Both pages were given the same random numbers. Without that, no two visits are equal.", ""] if report["sameRandom"] else []),
              "| Offset or moment | Cause | Pages compared (ssim, changed pixels) | Same page twice (ssim) |", "| --- | --- | --- | --- |"]
     for row in report["slices"]:
@@ -220,9 +283,15 @@ def markdown(report: dict[str, Any]) -> str:
             lines.append(f"| {row['moment']} | not-held | unavailable | unavailable |")
             lines.extend(f"| | {problem} | | |" for problem in row["problems"])
             continue
-        lines.append(f"| {row['moment']} | {row['cause']}: {row['explanation']} | {pair['ssim']}, {pair['changedPixels']}{f" in {pair['box']}" if pair['box'] else ''} "
+        place = f" in {pair['box']}" if pair["box"] else ""
+        lines.append(f"| {row['moment']} | {row['cause']}: {row['explanation']} | {pair['ssim']}, {pair['changedPixels']}{place} "
                      f"| reference {own['reference']['ssim']}, implementation {own['implementation']['ssim']} |")
         lines.extend(f"| | {problem} | | |" for problem in row["problems"])
+    boxes = Counter(tuple(row["heldPair"]["box"]) for row in report["slices"] if row["cause"].startswith("clone") and row["heldPair"]["box"])
+    box, places = boxes.most_common(1)[0] if boxes else ((), 0)
+    if places >= SAME_PLACE_ROWS:
+        lines += ["", f"The same part of the window, {list(box)}, differs in {places} rows. That is usually one fixed element, such as a consent bar. "
+                      "Compare it once, then dismiss it on both pages with `--click` to see what else differs."]
     return "\n".join(lines) + "\n"
 
 
@@ -232,7 +301,8 @@ def _budget_s(shots: int, intro_ms: int, settle_ms: int) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m ui_clone.fast held", description=__doc__)
+    parser = argparse.ArgumentParser(prog="python -m ui_clone.fast held", description=__doc__,
+                                     epilog="Exit code: 0 the pages match, 1 the capture failed, 2 a row could not be held equal, 3 the clone differs, even if within the QA limits.")
     parser.add_argument("ref_url")
     parser.add_argument("impl_url")
     source = parser.add_mutually_exclusive_group()
@@ -248,11 +318,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--intro", type=moments, default=[], help="comma-separated times on the held clock to compare before the first scroll, in ms")
     parser.add_argument("--hover", action="append", default=[], metavar="SELECTOR",
                         help="compare 100, 300 and 1000 ms after the pointer enters; the selector must find the target on both pages")
+    parser.add_argument("--press", action="append", default=[], metavar="SELECTOR",
+                        help="compare 100, 300 and 1000 ms after a real click, last of all; repeat it to go on from there, such as to close a menu")
     moving = parser.add_mutually_exclusive_group()
     moving.add_argument("--moving-at", type=moments, metavar="MS,...",
                         help="compare at up to eight moments per scroll step (16 through 320 ms)")
     moving.add_argument("--moving", action="store_true",
                         help="also compare 200 ms after every scroll on the way, while reveals still run")
+    parser.add_argument("--wheel", type=moments, default=[], metavar="PX",
+                        help="comma-separated distances to turn a real mouse wheel, for a page that scrolls by its own code")
     parser.add_argument("--click", help="selector pressed after the intro on both pages, such as a consent button")
     parser.add_argument("--same-random", action="store_true",
                         help="give both pages the same random numbers; the pages then draw what no visitor sees")
@@ -266,8 +340,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"cannot read the offsets: {exc}")
     if args.report and not offsets:
         parser.error("there is no failed slice to explain")
-    if not offsets and not args.intro and not args.hover:
-        parser.error("give --from, --offsets, --intro or --hover")
+    if not offsets and not args.intro and not args.hover and not args.press and not args.wheel:
+        parser.error("give --from, --offsets, --intro, --hover, --press or --wheel")
     if offsets and min(offsets) < 0:
         parser.error("offsets must not be negative")
     moving_ms = args.moving_at or ([200] if args.moving else [])
@@ -284,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out.resolve()
     scrolls = scroll_steps(offsets, args.width if args.axis == "x" else args.height, args.scroll_container, args.axis)
     position = _element_scroll(args.scroll_container, args.axis) if args.scroll_container else scroll_driver.position_script()
-    shots = len(offsets) + len(args.intro) + 3 * len(args.hover) + len(moving_ms) * sum(len(scroll["steps"]) for scroll in scrolls)
+    shots = len(offsets) + len(args.intro) + len(args.wheel) + max(args.wheel, default=0) // 2000 + 3 * len(args.hover + args.press) + len(moving_ms) * sum(len(scroll["steps"]) for scroll in scrolls)
     if args.scroll_container and moving_ms:
         # The browser discovers client size. Budget for the bounded schedule even on narrow rails.
         shots += len(moving_ms) * sum(min(512, max(0, y - previous - 1))
@@ -292,12 +366,14 @@ def main(argv: list[str] | None = None) -> int:
     plan = {"visits": [{"name": name, "url": args.ref_url if name.startswith("ref") else args.impl_url} for name in VISITS],
             "scrollContainer": args.scroll_container, "axis": args.axis,
             "offsets": scrolls, "movingMs": moving_ms, "position": position, "pagePosition": scroll_driver.position_script(), "out": str(out),
-            "width": args.width, "height": args.height, "intro": args.intro, "hovers": args.hover, "hoverMs": [100, 300, 1000], "introMs": args.intro_ms, "settleMs": args.settle_ms, "frameMs": 16, "click": args.click, "sameRandom": args.same_random}
+            "width": args.width, "height": args.height, "intro": args.intro, "hovers": args.hover, "presses": args.press, "wheels": args.wheel, "hoverMs": [100, 300, 1000], "introMs": args.intro_ms, "settleMs": args.settle_ms, "frameMs": 16, "click": args.click, "sameRandom": args.same_random}
     try:
         done = subprocess.run(["node", str(SCRIPT)], input=json.dumps(plan), capture_output=True, text=True,
                               timeout=_budget_s(shots, args.intro_ms, args.settle_ms), check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"held: the pages could not be captured: {exc}", file=sys.stderr)
+        said = getattr(exc, "stderr", None) or b""
+        text = said.decode(errors="replace") if isinstance(said, bytes) else said
+        print(f"held: the pages could not be captured: {exc}", *text.strip().splitlines()[-4:], sep="\n  ", file=sys.stderr)
         return 1
     if done.returncode:
         print(f"held: the pages could not be captured: {done.stderr.strip()[-1500:]}", file=sys.stderr)
@@ -310,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     taken = [{name: visits[name][at] for name in VISITS if at in visits.get(name, {})} for at in observed]
     with ThreadPoolExecutor(4) as pool:
         rows = [{"offset": int(at) if at.isdigit() else None, "moment": at, **explained, "visits": shots}
-                for at, shots, explained in zip(observed, taken, pool.map(explain, taken), strict=True)]
+                for at, shots, explained in zip(observed, taken, pool.map(lambda at, row: explain(row, args.same_random, int(at) if at.isdigit() else None), observed, taken), strict=True)]
     report = {"schemaVersion": 1, "diagnosticOnly": True, "acceptanceEligible": False, "refUrl": args.ref_url, "implUrl": args.impl_url,
               "scrollContainer": args.scroll_container, "axis": args.axis,
               "width": args.width, "height": args.height, "sameRandom": args.same_random, "movingMs": moving_ms, "slices": rows}
@@ -319,4 +395,4 @@ def main(argv: list[str] | None = None) -> int:
     (out / "held.md").write_text(text, encoding="utf-8")
     print(text)
     causes = {row["cause"] for row in rows}
-    return 3 if "clone" in causes else 2 if "not-held" in causes else 0
+    return 3 if causes & {"clone", "clone-part", "clone-small"} else 2 if "not-held" in causes else 0

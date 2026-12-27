@@ -49,8 +49,13 @@ export function hoverProbe(element, listen = false) {
     owner = interactive;
   }
   const r = owner.getBoundingClientRect();
-  const x = r.left + r.width * 0.5, y = r.top + r.height * 0.5;
-  if (!r.width || !r.height || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return { status: 'offscreen' };
+  // Enter through the part a visitor can see. The middle of a wide target can lie outside the window.
+  const left = Math.max(0, r.left), top = Math.max(0, r.top), right = Math.min(innerWidth, r.right), bottom = Math.min(innerHeight, r.bottom);
+  if (right - left < 1 || bottom - top < 1) return { status: 'offscreen' };
+  const whole = left === r.left && top === r.top && right === r.right && bottom === r.bottom;
+  const x = whole ? r.left + r.width * 0.5 : (left + right) / 2, y = whole ? r.top + r.height * 0.5 : (top + bottom) / 2;
+  const part = (at, start, size) => Math.round((at - start) / size * 1000) / 1000;
+  const anchor = whole ? { x: 0.5, y: 0.5 } : { x: part(x, r.left, r.width), y: part(y, r.top, r.height) };
   let hit = document.elementFromPoint(x, y);
   while (hit?.shadowRoot?.elementFromPoint) {
     const deep = hit.shadowRoot.elementFromPoint(x, y);
@@ -62,7 +67,7 @@ export function hoverProbe(element, listen = false) {
     if (node === owner) { inside = true; break; }
   }
   if (!inside) return { status: 'covered' };
-  const point = { status: 'ready', x, y, anchor: { x: 0.5, y: 0.5 },
+  const point = { status: 'ready', x, y, anchor,
     owner: { tag: owner.tagName, role: owner.getAttribute('role') ?? '',
       text: (owner.textContent ?? '').replace(/\s+/g, ' ').trim() } };
   if (!listen) return point;

@@ -17,6 +17,7 @@ bash "$UI_CLONE_ROOT/scripts/extract/bundle-extraction.sh" tmp/ref/<c> --list
 Each line is one distinct call and its file. Then read only the code around the calls
 you need with `bundle-grep.sh`. Do not page through whole minified chunks. The list can miss calls
 that a wrapper builds at runtime and can include calls inside the library itself.
+In page source, skip scripts inside `<!-- -->`: they never run.
 
 ## Read the extracted relationships
 
@@ -50,6 +51,17 @@ agent-browser --session <s> eval "(() => {
 mkdir -p tmp/ref/<component>/bundles
 curl -s --max-time 30 --max-filesize 10485760 --fail --location \
   -o "tmp/ref/<component>/bundles/<name>.js" -- "<https-url>"
+```
+
+Many sites keep their own motion code in inline scripts, which the list
+above leaves out. Save those from the served HTML to `bundles/` as well, so
+that the extractor reads them:
+
+```bash
+curl -s --max-time 30 --fail --location -- "<page-url>" | python3 -I -c '
+import re, sys
+found = re.findall(r"<script(?![^>]*\ssrc=)[^>]*>(.*?)</script>", sys.stdin.read(), re.S | re.I)
+print("\n;\n".join(found))' > "tmp/ref/<component>/bundles/inline.js"
 ```
 
 Only fetch `https://` URLs. Modern frameworks code-split aggressively — page
@@ -126,6 +138,9 @@ the spec text yet renders the wrong curve. Concrete case: anime.js renamed
 `easing` to `ease`; a spec written against the old name plays a linear
 default under a newer anime.js. Before trusting a transcribed key, check it
 against the exact version line found in the bundle, not a generic snippet.
+
+Install the exact version that recon reports, such as `gsap@3.15.0` and not
+`^3.15`. A patch release moved pointer-driven motion by one frame.
 
 ## Fixing a mismatch later
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -287,7 +289,7 @@ def test_matching_endpoints_cannot_hide_changed_intermediate_cards(
         capture["phaseSampleStartIndex"] = 1
     result = qa_text.compare_text(ref, impl)
     assert result["status"] == "fail"
-    assert kind in {row["kind"] for row in result["violations"]}
+    assert kind in {violation["kind"] for violation in result["violations"]}
 
 
 def test_unproven_entry_cannot_replay_or_certify_visible_text(
@@ -304,3 +306,156 @@ def test_unproven_entry_cannot_replay_or_certify_visible_text(
     row = qa_text.check_urls("https://ref.test/", "https://impl.test/", tmp_path, width=390, entry=entry)
     assert row["status"] == "unmeasurable"
     assert row["pass"] is False
+
+
+def _slides(states: list[tuple[str, str]]) -> dict[str, Any]:
+    """A slide number and its caption, sampled once per entry."""
+    capture = _capture(["1", "First"])
+    capture["samples"] = [
+        [_record(number, slot="i::run(1)"), _record(caption, slot="p::run(1)")] for number, caption in states]
+    capture["records"] = capture["samples"][-1]
+    capture["blocks"] = [r["text"] for r in capture["records"]]
+    return capture
+
+
+@pytest.mark.parametrize(("extra", "status"), [
+    ([("2", "First")], "pass"),  # The number changed before the caption.
+    ([("2", "First"), ("2", "First")], "fail"),  # It stayed that way.
+    ([("2", "Wrong")], "fail"),  # A text that no neighbor shows.
+])
+def test_a_sample_taken_during_a_change_is_not_a_difference(extra: list[tuple[str, str]], status: str) -> None:
+    before, after = [("1", "First")] * 3, [("2", "Second")] * 3
+    ref, impl = _slides(before + extra + after), _slides(before + after)
+    assert qa_text.compare_text(ref, impl)["status"] == status
+    assert qa_text.compare_text(impl, ref)["status"] == status
+
+
+def _slots(rows: dict[str, list[str]], records: list[str]) -> dict[str, Any]:
+    capture = _capture(records)
+    for record, slot in zip(capture["records"], rows, strict=True):
+        record["slot"] = slot
+    capture["samples"] = [[_record(texts[index], slot=slot) for slot, texts in rows.items()]
+                          for index in range(len(next(iter(rows.values()))))]
+    capture["phaseSampleStartIndex"] = 0
+    return capture
+
+
+def test_a_clock_whose_colon_blinks_is_one_text() -> None:
+    on, off = "09:30", "09 30"
+    ref, impl = _slots({"a": [on, off, on, off]}, [on]), _slots({"a": [off, on, off, on]}, [off])
+    assert qa_text.compare_text(ref, impl)["status"] == "pass"
+    assert qa_text.compare_text(ref, impl)["ref"] is ref
+    # The same marks on a page where nothing blinks are other text.
+    assert qa_text.compare_text(ref, _slots({"a": [off] * 4}, [off]))["status"] == "fail"
+    # Letters and digits are never excused.
+    late = _slots({"a": ["09:31", "09 31", "09:31", "09 31"]}, ["09:31"])
+    assert qa_text.compare_text(ref, late)["status"] == "fail"
+
+
+def test_a_label_cut_by_the_window_edge_is_not_other_text() -> None:
+    whole, cut = "[Work]", "]"
+
+    def page(label: list[str], other: str = "x") -> dict[str, Any]:
+        capture = _slots({"a": [*label, *[whole] * 4], "b": [other, *["x"] * (len(label) + 3)]}, [whole, "x"])
+        capture["phaseSampleStartIndex"] = len(label)
+        return capture
+
+    ref = page([whole] * 4)
+    assert qa_text.compare_text(ref, page([whole, whole, cut, whole]))["status"] == "pass"
+    stays = qa_text.compare_text(ref, page([whole, cut, cut, whole]))
+    assert stays["violations"] == [{"kind": "scroll-window-text-catalog-mismatch", "refOnly": [], "implOnly": [cut]}]
+    # Another element shows it, and that one never shows the whole label.
+    assert qa_text.compare_text(ref, page([whole] * 4, other=cut))["status"] == "fail"
+
+
+def _scramble(noise: str, slots: str = "abcd") -> dict[str, Any]:
+    return _slots({slot: [slot] * 4 + list(noise) + [slot] * 4 for slot in slots}, list(slots))
+
+
+def test_random_letters_of_a_scramble_effect_are_not_other_text() -> None:
+    ref = _scramble("x?")
+    assert qa_text.compare_text(ref, _scramble("%k"))["status"] == "pass"
+    # The effect is missing, or the wrong letters stay.
+    calm = _slots({slot: [slot] * 10 for slot in "abcd"}, list("abcd"))
+    assert qa_text.compare_text(ref, calm)["status"] == "fail"
+    assert qa_text.compare_text(ref, _scramble("kkkk"))["status"] == "fail"
+
+
+def _letters(states: list[str]) -> dict[str, Any]:
+    capture = _capture([states[-1]])
+    capture["samples"] = [[_record(text, slot="a::run(1)")] if text else [] for text in states] + [capture["records"]] * 4
+    for record in capture["records"]:
+        record["slot"] = "a::run(1)"
+    capture["phaseSampleStartIndex"] = len(states)
+    return capture
+
+
+@pytest.mark.parametrize(("states", "status"), [
+    (["", "Pro", "Projec", "Projects"], "pass"),  # Letters were still arriving.
+    (["", "Pro", "Pro", "Projects"], "fail"),  # The short text stayed.
+    (["", "Wro", "Projects"], "fail"),  # The next text does not start with it.
+])
+def test_letters_that_are_still_arriving_are_not_other_words(states: list[str], status: str) -> None:
+    ref, impl = _letters(["", "Projects", "Projects"]), _letters(states)
+    assert qa_text.compare_text(ref, impl)["status"] == status
+    assert qa_text.compare_text(impl, ref)["status"] == status
+
+
+@pytest.mark.parametrize(("style", "reached"), [
+    # The body is 60 px taller than the page can scroll.
+    ("main{margin-top:-60px}", True),
+    # The body scrolls by itself, so moving the window shows nothing new.
+    ("html,body{height:100%;overflow:auto}html{overflow:hidden}", False),
+])
+def test_sweep_ends_where_the_page_can_scroll(style: str, reached: bool) -> None:
+    if not os.getenv("UI_CLONE_CHROMIUM_PATH"):
+        pytest.skip("Set UI_CLONE_CHROMIUM_PATH for the text sweep browser test")
+    program = r"""
+import fs from 'node:fs';
+import {loadMotionRuntime} from './scripts/extract/motion-runtime.mjs';
+const {style, collect, sweep} = JSON.parse(fs.readFileSync(0, 'utf8'));
+const browser = await loadMotionRuntime().chromium.launch({executablePath: process.env.UI_CLONE_CHROMIUM_PATH});
+try {
+  const page = await browser.newPage({viewport: {width: 1440, height: 900}});
+  await page.setContent(`<!doctype html><style>body{margin:0}main{height:3000px}${style}</style><main><p>Copy</p></main>`);
+  const heights = await page.evaluate(() => [document.body.scrollHeight, document.documentElement.scrollHeight]);
+  await page.evaluate(collect);
+  console.log(JSON.stringify({heights, ...JSON.parse(await page.evaluate(sweep))}));
+} finally { await browser.close(); }
+"""
+    done = subprocess.run(
+        ["node", "--input-type=module", "-e", program], cwd=Path(__file__).resolve().parents[1],
+        input=json.dumps({"style": style, "collect": qa_text._COLLECT_JS, "sweep": qa_text._SWEEP_JS}),
+        capture_output=True, text=True, timeout=90, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    result = json.loads(done.stdout)
+    assert result["heights"][0] > result["heights"][1]
+    assert result["reachedEnd"] is reached
+
+
+def _clock(start_s: float, *, zone_s: int = 3600, runs: float = 1, label: str = "local time") -> dict[str, Any]:
+    """A page with a clock, sampled every half second from `start_s` seconds after midnight."""
+    capture = _capture(["Hero", ""])
+    capture["samples"], capture["sampleTimes"] = [], []
+    for step in range(8):
+        shown = int(start_s + zone_s + runs * step / 2)
+        text = f"{label}{shown // 3600:02d}:{shown // 60 % 60:02d}:{shown % 60:02d} (GMT+1)"
+        capture["samples"].append([_record("Hero", slot="h1"), _record(text, slot="p")])
+        capture["sampleTimes"].append((start_s + step / 2) * 1000)
+    capture["records"] = capture["samples"][-1]
+    capture["blocks"] = [record["text"] for record in capture["records"]]
+    return capture
+
+
+@pytest.mark.parametrize(("clone", "status"), [
+    ({}, "pass"), ({"runs": 0}, "fail"), ({"runs": -1}, "fail"), ({"runs": 3}, "fail"), ({"zone_s": 7200}, "fail"), ({"zone_s": 46800}, "fail"), ({"label": "time"}, "fail"),
+])
+def test_a_running_clock_matches_only_a_clock_that_tells_the_same_time(clone: dict[str, Any], status: str) -> None:
+    assert qa_text.compare_text(_clock(10000), _clock(10004, **clone))["status"] == status
+
+
+def test_a_clock_without_sample_times_is_compared_as_text() -> None:
+    ref, impl = _clock(10000), _clock(10004)
+    del impl["sampleTimes"]
+    assert qa_text.compare_text(ref, impl)["status"] == "fail"

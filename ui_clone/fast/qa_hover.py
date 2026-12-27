@@ -442,6 +442,33 @@ def _hover_prepare_js(
         }
         if(!await restoreScroll(searchState))return {status:'unmeasurable',reason:'hover candidate scroll restoration failed'};
       }
+      // A custom cursor follows the pointer in a fixed layer that the pointer passes through, so no hover can start on it.
+      // A closed menu can be such a layer too, but it holds controls.
+      const passesThrough = node => {
+        const controls='a[href],button,[role="button"],summary';
+        if(node.closest(controls))return false;
+        for(let n=node;n && getComputedStyle(n).pointerEvents==='none';n=n.parentElement)
+          if(getComputedStyle(n).position==='fixed')return !n.querySelector(controls);
+        return false;
+      };
+      if(!reference && !el && nodes.length && nodes.every(passesThrough))
+        return {status:'not-applicable',reason:'every match lies in a fixed layer that the pointer passes through'};
+      // No pointer reaches a decorative drawing that lets it pass, unless the hover of an element around it styles it.
+      const styledByHover = node => {
+        const reaches = rules => [...rules].some(rule => {
+          if(rule.selectorText?.includes(':hover')){
+            if(rule.parentRule?.selectorText || rule.cssRules?.length)return true;
+            if(node.matches(rule.selectorText.replaceAll(':hover',':is(*)')))return true;
+          }
+          return !!rule.cssRules && reaches(rule.cssRules);
+        });
+        try{return [...document.styleSheets,...(document.adoptedStyleSheets||[])].some(sheet=>reaches(sheet.cssRules));}
+        catch(_){return true;}
+      };
+      if(!reference && !el && nodes.length && nodes.every(node=>node.tagName==='CANVAS'
+          && getComputedStyle(node).pointerEvents==='none' && !node.closest('a[href],button,[role="button"],summary')
+          && !styledByHover(node)))
+        return {status:'not-applicable',reason:'the pointer passes through every matching canvas and no hover rule styles it'};
       if(!el || !visible(el)) return {status:'unmeasurable',reason:'no visible hittable hover target',
         candidates:nodes.slice(0,12).map(node=>{
           const r=node.getBoundingClientRect(),s=getComputedStyle(node);

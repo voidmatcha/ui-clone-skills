@@ -370,6 +370,9 @@ def build_markdown(report: dict[str, Any]) -> str:
         lines.append(f"DOM strategy: captured markup{detail}")
     elif strategy.get("strategy") == "unknown" and strategy.get("builtMarkup"):
         lines.append("DOM strategy: unknown — rendered HTML in the build alone cannot establish its source.")
+    elif strategy.get("strategy") == "unknown" and strategy.get("injectedBy"):
+        lines.append(f"DOM strategy: unknown — {', '.join(strategy['injectedBy'])} sets HTML from a string. "
+                     "Create those nodes as elements, or declare captured markup in the file's first comment.")
     elif strategy.get("strategy") == "components":
         lines.append("DOM strategy: components — no page markup is stored or injected. "
                      "Components converted from captured markup are found only when a source comment says so.")
@@ -466,6 +469,8 @@ def build_markdown(report: dict[str, Any]) -> str:
                     + (f"; unstable offsets={unstable_offsets}" if unstable_offsets else "")
                 )
         for row in width_report.get("slices", []):
+            if row.get("scrollTakenOver"):
+                lines.append(f"  - slice offset={row.get('offset')}: compared at {row['scrollTakenOver']['reference']:g}, where both pages moved the scroll on their own")
             if slice_measurement_status(row) == "unmeasurable":
                 calibration = failed_reference_calibration(row) or {}
                 if row.get("status") == "unmeasurable":
@@ -477,7 +482,8 @@ def build_markdown(report: dict[str, Any]) -> str:
                     lines.append(
                         f"  - slice offset={row.get('offset')}: UNMEASURABLE — reference unstable "
                         f"(self-calibration diff={calibration.get('diffFraction')} "
-                        f"ssim={calibration.get('ssim')} path={calibration.get('path')})"
+                        f"ssim={calibration.get('ssim')} path={calibration.get('path')}); when the page picks content at random, "
+                        "`held --same-random` compares both pages with the same choice"
                     )
             elif slice_measurement_status(row) == "noise-bound":
                 lines.append(
@@ -490,8 +496,11 @@ def build_markdown(report: dict[str, Any]) -> str:
                     f"{uniform_frame_text(row)}"
                 )
             elif not row.get("pass") and (row.get("mediaPhase") or {}).get("status") == "visible-video-phase-unverified":
+                sync = row.get("videoPhaseSync") or {}
+                cause = sync.get("scriptedReelsNotPaired") or sync.get("scriptedReelsNotHeld")
                 lines.append(
-                    f"  - slice offset={row.get('offset')}: FAIL — visible video phase unverified; "
+                    f"  - slice offset={row.get('offset')}: FAIL — visible video phase unverified"
+                    f"{f' ({cause})' if cause else ''}; "
                     "raw pixel metrics remain failures, and a synchronized static-media comparison "
                     "is separate from playback/visibility verification"
                 )
@@ -522,6 +531,8 @@ def build_markdown(report: dict[str, Any]) -> str:
         lines += ["To tell a clone defect from a film, strip or frame rate that was not equal, run", "",
                   f"    python -m ui_clone.fast held {report.get('refUrl')} {report.get('implUrl')} --from fast-qa.json --out <new-dir>", "",
                   "It changes no score or verdict.", ""]
+        if any(int(width_report.get("referenceImageSets") or 0) > 1 for width_report in (report.get("widths") or {}).values()):
+            lines += ["The reference showed other images on another load, so a slice can fail on a random choice. Add `--same-random`.", ""]
     if worst:
         lines.append("## worst slices")
         for row in worst[:5]:

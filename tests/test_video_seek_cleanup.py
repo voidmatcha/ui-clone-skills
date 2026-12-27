@@ -22,6 +22,7 @@ HARNESS = r"""
   };
   global.clearTimeout = id => timers.delete(id);
   const video = {
+    tagName: 'VIDEO',
     time: scenario === 'already-at-phase' ? 2 : 0.5,
     seeking: false, readyState: 4, paused: false,
     get seekable() {

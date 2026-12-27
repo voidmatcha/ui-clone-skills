@@ -1,6 +1,7 @@
 """GPU motion verdicts require observed sampling visibility, never assumed focus."""
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -135,8 +136,8 @@ def test_unmeasurable_context_cannot_be_classified_as_product_freeze(
     assert result["motionSummaries"]["ref"]["meanFrameDelta"] == 2.74
     assert result["motionSummaries"]["impl"]["meanFrameDelta"] == 0
     assert qa.build_report("hero", "ref", "impl", {}, [result])["pass"] is False
-    assert gpu_stubs == ["ref:context-0", "ref:frames", "ref:context-1",
-                         "impl:context-0", "impl:frames", "impl:context-1"]
+    for name in ("ref", "impl"):
+        assert [row for row in gpu_stubs if row.startswith(name)] == [f"{name}:context-0", f"{name}:frames", f"{name}:context-1"]
     receipt = json.loads(Path(result["samplingContext"][side]["path"]).read_text())
     assert receipt["sampleEndedMonotonicSeconds"] >= receipt["sampleStartedMonotonicSeconds"]
     assert receipt["sampleStartedWallTime"] and receipt["sampleEndedWallTime"]
@@ -162,3 +163,19 @@ def test_known_hidden_is_not_lost_when_other_context_fields_fail(
     result = check(tmp_path)
     assert result["verdict"] == "incomplete"
     assert result["samplingContext"]["ref"]["visibility"] == "hidden"
+
+
+def test_both_pages_are_sampled_at_the_same_time(
+    gpu_stubs: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    together = threading.Barrier(2, timeout=5)
+    plain = qa_gpu.capture_motion_frames
+
+    def capture(session: str, out_dir: Path, *, count: int, window_s: float) -> list[Path]:
+        together.wait()  # Breaks when one side waits for the other to finish.
+        return plain(session, out_dir, count=count, window_s=window_s)
+
+    monkeypatch.setattr(qa_gpu, "capture_motion_frames", capture)
+    monkeypatch.setattr(qa_gpu, "_eval_text", lambda *_a: json.dumps(browser_context()))
+    monkeypatch.setattr(qa_gpu.canvas_motion, "motion_verdict", lambda *_a: ("pass", "same"))
+    assert check(tmp_path)["verdict"] == "pass"

@@ -209,3 +209,30 @@ def test_text_difference_at_another_node_does_not_claim_per_load_variance() -> N
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(qa_reveal.time, "sleep", lambda _seconds: None)
         assert qa_reveal._annotate_reveal_text_variance(unresolved, "ref", qa) == unresolved
+
+
+def _card(idx: int, place: int, **changes: Any) -> dict[str, Any]:
+    """One of two equal labels in sections that share their heading, as on a page with two products."""
+    return {"idx": idx, "text": "portable", "tag": "h3", "sectionHeading": "lightfish", "opacity": 0, "transform": "none", "ariaHidden": None,
+            "signature": f"html:nth-of-type(1)>body:nth-of-type(1)>div:nth-of-type({place})>h3:nth-of-type(1)",
+            "x": 32, "y": 9000 * place, "w": 347, "h": 32, **changes}
+
+
+def test_a_repeated_text_is_matched_by_an_equal_path_tag_position_and_size() -> None:
+    ref, impl = [_card(0, 1), _card(1, 2)], [_card(10, 2), _card(11, 1)]
+    assert qa_reveal_match.match_reveal_by_text(ref, impl) == {0: 11, 1: 10}
+
+
+@pytest.mark.parametrize("changes", [
+    {"y": 9001}, {"x": 33}, {"signature": "html:nth-of-type(1)>body:nth-of-type(1)>main:nth-of-type(1)>h3:nth-of-type(1)"},
+    {"signature": "h3:nth-of-type(1)"}, {"signature": None}, {"y": None},
+])
+def test_one_difference_keeps_a_repeated_text_unresolved(changes: dict[str, Any]) -> None:
+    ref, impl = [_card(0, 1), _card(1, 2)], [_card(10, 1, **changes), _card(11, 2)]
+    assert 0 not in qa_reveal_match.match_reveal_by_text(ref, impl)
+
+
+def test_two_candidates_with_one_identity_stay_unresolved() -> None:
+    pair = [_card(10, 1), _card(11, 1)]
+    assert qa_reveal_match.match_reveal_by_text([_card(0, 1)], pair) == {}
+    assert qa_reveal_match.match_reveal_by_text([_card(0, 1), _card(1, 1)], pair) == {}
