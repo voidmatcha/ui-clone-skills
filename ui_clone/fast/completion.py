@@ -101,9 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(f"completion: {exc}", file=sys.stderr)
         return 2
-    from ui_clone.fast import qa
+    from ui_clone.fast import qa_report
 
-    print("\n".join([*qa.completion_lines(report["completion"]), *build_stamp.checker_lines(report)]))
+    print("\n".join([*qa_report.completion_lines(report["completion"]), *build_stamp.checker_lines(report)]))
     print(motion_inventory.disclosure(report))
     if "experience" in report:
         print("\n".join(experience.lines(report["experience"])))

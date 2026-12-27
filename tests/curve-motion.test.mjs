@@ -3,28 +3,9 @@ import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  fitSpring,
-  analyzeTrack,
-  compareMotion,
   fitMotion,
-  playback,
-  samplePlayback,
 } from '../skills/visual-debug/scripts/motion-fit/index.js';
 
-function response({ frequency = 14, decay = 2, offset = 0, step = 0, hz = 60 } = {}) {
-  // Evaluate in amplitude / phase form independently of the solver basis.
-  return Array.from({ length: 4 * hz + 1 }, (_, i) => {
-    const t = i / hz;
-    const px =
-      47 -
-      156 *
-        (1 -
-          Math.hypot(1, decay / frequency) *
-            Math.exp(-decay * t) *
-            Math.cos(frequency * t - Math.atan(decay / frequency) + offset));
-    return { ms: 55 + 1000 * t, px: step ? Math.round(px / step) * step : px };
-  });
-}
 
 
 

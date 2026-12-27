@@ -64,7 +64,7 @@ not a product difference.
 
 | Symptom | First tool | Escalation |
 | --- | --- | --- |
-| Slice differs, cause unclear | `auto-diagnose.sh` | Read the diff image only if it finds nothing |
+| Slice differs, cause unclear | `auto-diagnose.sh` | Fix a named covering element before fonts or spacing. Read the diff image only if it finds nothing |
 | CSS, reset, or spacing suspicion | `computed-diff.sh` | `tree-diff.sh` |
 | Right style, wrong position | `layout-tree-diff.sh` | Containing block, sticky or pin lifecycle |
 | Hover looks wrong | `hover-tree-diff.sh` | Duration, easing, and the hovered element's identity |

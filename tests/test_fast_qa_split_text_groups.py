@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from ui_clone.fast import qa_motion as qm
+from ui_clone.fast import qa_reveal, qa_reveal_match
 
 REF_PARENT = "html:nth-of-type(1)>body:nth-of-type(1)>div:nth-of-type(5)>section:nth-of-type(2)>div:nth-of-type(1)>p:nth-of-type(2)"
 IMPL_PARENT = "html:nth-of-type(1)>body:nth-of-type(1)>main:nth-of-type(1)>p:nth-of-type(1)"
@@ -71,13 +72,13 @@ class _FakeQa:
         return json.loads(raw)
 
     def _eval_text(self, session: str, js: str) -> str:
-        if js in (qm._REVEAL_CLEANUP_JS, qm._TEXT_CLEANUP_JS):
+        if js in (qa_reveal._REVEAL_CLEANUP_JS, qa_reveal._TEXT_CLEANUP_JS):
             return "true"
-        if js == qm._TEXT_CANDIDATES_JS:
+        if js == qa_reveal._TEXT_CANDIDATES_JS:
             return json.dumps(self.ref if session == "ref" else self.impl)
         if "data-ui-clone-reveal-probe" in js and "MAX" in js:
             return json.dumps(self.ref)
-        if js == qm._REVEAL_SAMPLE_JS:  # reference: hidden at load, revealed once scrolled
+        if js == qa_reveal._REVEAL_SAMPLE_JS:  # reference: hidden at load, revealed once scrolled
             shown = self.offset["ref"] > 0
             return json.dumps({str(c["idx"]): {"opacity": 1.0 if shown else 0.0, "transform": "none"} for c in self.ref})
         shown = self.offset["impl"] > 0 or self.impl_visible_at_load
@@ -85,8 +86,8 @@ class _FakeQa:
 
 
 def _pass(monkeypatch: pytest.MonkeyPatch, qa: _FakeQa) -> dict[str, Any]:
-    monkeypatch.setattr(qm.time, "sleep", lambda _seconds: None)
-    return qm._reveal_trigger_pass("ref", "impl", None, qa)
+    monkeypatch.setattr(qa_reveal.time, "sleep", lambda _seconds: None)
+    return qa_reveal._reveal_trigger_pass("ref", "impl", None, qa)
 
 
 def test_run4_shaped_fragments_group_under_their_paragraph() -> None:
@@ -95,7 +96,7 @@ def test_run4_shaped_fragments_group_under_their_paragraph() -> None:
         for i, ch in enumerate("believegreatproducts")
     ]
 
-    groups, rest = qm.group_split_fragments([dict(entry, idx=i) for i, entry in enumerate(saved)])
+    groups, rest = qa_reveal_match.group_split_fragments([dict(entry, idx=i) for i, entry in enumerate(saved)])
 
     assert list(groups) == [REF_PARENT]
     assert len(groups[REF_PARENT]) == len(saved)
@@ -108,7 +109,7 @@ def test_a_lone_fragment_and_non_span_candidates_are_not_groups() -> None:
     word = {"idx": 2, "text": "two words", "signature": "html>body>p:nth-of-type(2)>span:nth-of-type(1)"}
     other_a = {"idx": 3, "text": "a", "signature": "html>body>p:nth-of-type(3)>span:nth-of-type(1)"}
 
-    groups, rest = qm.group_split_fragments([lone, heading, word, other_a])
+    groups, rest = qa_reveal_match.group_split_fragments([lone, heading, word, other_a])
 
     assert groups == {}
     assert rest == [lone, heading, word, other_a]
@@ -127,7 +128,7 @@ def test_matching_paragraph_makes_the_group_pass(monkeypatch: pytest.MonkeyPatch
 
 
 def test_paragraph_shown_statically_in_the_clone_fails_after_two_passes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qm.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(qa_reveal.time, "sleep", lambda _seconds: None)
     qa = _FakeQa(_ref_fragments(), _impl_paragraph(), impl_visible_at_load=True)
 
     row = qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), qa)
@@ -146,15 +147,15 @@ def test_clone_paragraph_with_other_text_leaves_one_unresolved_group(monkeypatch
     entry = result["unresolved"][0]
     assert entry["fragments"] == len(ref)
     assert entry["signature"] == REF_PARENT and entry["reason"] == "no unambiguous semantic/text counterpart"
-    summary = qm.unresolved_summary(result["unresolved"])
+    summary = qa_reveal.unresolved_summary(result["unresolved"])
     assert summary["reasonCounts"] == {"no unambiguous semantic/text counterpart": 1}
 
 
 def test_two_equal_clone_paragraphs_are_ambiguous_and_stay_unresolved() -> None:
     twin = [dict(c, idx=c["idx"] + 100, signature=c["signature"].replace("main", "aside")) for c in _impl_paragraph(split=False)]
-    groups, _ = qm.group_split_fragments(_ref_fragments())
+    groups, _ = qa_reveal_match.group_split_fragments(_ref_fragments())
 
-    resolved, unresolved = qm.match_split_text_groups(groups, _impl_paragraph(split=False) + twin)
+    resolved, unresolved = qa_reveal_match.match_split_text_groups(groups, _impl_paragraph(split=False) + twin)
 
     assert resolved == []
     assert [e["fragments"] for e in unresolved] == [6]
@@ -165,18 +166,18 @@ def test_a_visible_word_wrapper_does_not_show_its_hidden_letters() -> None:
     for letter in letters[1:]:
         letter["signature"] = letter["signature"].replace(">span", ">div:nth-of-type(1)>div")
     wrapper = {**letters[0], "idx": 90, "text": "eat", "signature": f"{IMPL_PARENT}>div:nth-of-type(1)"}
-    groups, _ = qm.group_split_fragments(_ref_fragments())
+    groups, _ = qa_reveal_match.group_split_fragments(_ref_fragments())
 
-    resolved, _ = qm.match_split_text_groups(groups, [*letters, wrapper])
+    resolved, _ = qa_reveal_match.match_split_text_groups(groups, [*letters, wrapper])
 
     assert [c["idx"] for c in resolved[0]["impl"]] == [1, 2, 3, 4, 5, 6]
 
 
 def test_the_paragraph_is_matched_by_its_tag_too() -> None:
     link = {**_impl_paragraph(split=False)[0], "idx": 70, "signature": IMPL_PARENT.replace("p:nth", "a:nth")}
-    groups, _ = qm.group_split_fragments(_ref_fragments())
+    groups, _ = qa_reveal_match.group_split_fragments(_ref_fragments())
 
-    resolved, _ = qm.match_split_text_groups(groups, [link, *_impl_paragraph()])
+    resolved, _ = qa_reveal_match.match_split_text_groups(groups, [link, *_impl_paragraph()])
 
     assert resolved[0]["impl_parent"]["idx"] == 0
 
@@ -195,9 +196,9 @@ const browser = await loadMotionRuntime().chromium.launch({executablePath: proce
 const page = await browser.newPage(); await page.setContent(html);
 process.stdout.write(await page.evaluate(js)); await browser.close();"""
     (tmp_path / "probe.mjs").write_text(script, encoding="utf-8")
-    done = subprocess.run(["node", str(tmp_path / "probe.mjs")], input=json.dumps({"html": html, "js": qm._reveal_candidates_js([])}),
+    done = subprocess.run(["node", str(tmp_path / "probe.mjs")], input=json.dumps({"html": html, "js": qa_reveal._reveal_candidates_js([])}),
                           capture_output=True, text=True, timeout=60, check=True)
-    groups, loose = qm.group_split_fragments(json.loads(done.stdout))
+    groups, loose = qa_reveal_match.group_split_fragments(json.loads(done.stdout))
 
     assert [(path.rsplit(">", 1)[-1], len(members), members[0]["parentText"]) for path, members in groups.items()] == [("h2:nth-of-type(1)", 6, PARAGRAPH)]
     assert [c["text"] for c in loose] == ["one", "two"]
@@ -206,9 +207,9 @@ process.stdout.write(await page.evaluate(js)); await browser.close();"""
 def test_a_repeated_paragraph_is_matched_by_an_equal_full_path() -> None:
     menu = _impl_paragraph(parent=REF_PARENT)
     footer = [dict(c, idx=c["idx"] + 100) for c in _impl_paragraph()]
-    groups, _ = qm.group_split_fragments(_ref_fragments())
+    groups, _ = qa_reveal_match.group_split_fragments(_ref_fragments())
 
-    resolved, unresolved = qm.match_split_text_groups(groups, [*footer, *menu])
+    resolved, unresolved = qa_reveal_match.match_split_text_groups(groups, [*footer, *menu])
 
     assert unresolved == []
     assert [c["idx"] for c in resolved[0]["impl"]] == [1, 2, 3, 4, 5, 6]
@@ -216,19 +217,19 @@ def test_a_repeated_paragraph_is_matched_by_an_equal_full_path() -> None:
 
 def test_group_without_parent_text_is_not_compared() -> None:
     saved_shape = [{k: v for k, v in c.items() if k not in ("parentSignature", "parentText")} for c in _ref_fragments()]
-    groups, _ = qm.group_split_fragments(saved_shape)
+    groups, _ = qa_reveal_match.group_split_fragments(saved_shape)
 
-    resolved, unresolved = qm.match_split_text_groups(groups, _impl_paragraph())
+    resolved, unresolved = qa_reveal_match.match_split_text_groups(groups, _impl_paragraph())
 
     assert resolved == []
     assert unresolved[0]["fragments"] == 6 and unresolved[0]["fragmentText"] == "eattea"
 
 
 def test_truncated_clone_candidate_list_is_not_read_as_a_static_paragraph() -> None:
-    groups, _ = qm.group_split_fragments(_ref_fragments())
-    filler = [{"idx": 500 + i, "text": f"filler {i}", "signature": f"html>body>div:nth-of-type({i})"} for i in range(qm.MAX_TEXT_CANDIDATES)]
+    groups, _ = qa_reveal_match.group_split_fragments(_ref_fragments())
+    filler = [{"idx": 500 + i, "text": f"filler {i}", "signature": f"html>body>div:nth-of-type({i})"} for i in range(qa_reveal_match.MAX_TEXT_CANDIDATES)]
 
-    resolved, unresolved = qm.match_split_text_groups(groups, _impl_paragraph(split=False) + filler)
+    resolved, unresolved = qa_reveal_match.match_split_text_groups(groups, _impl_paragraph(split=False) + filler)
 
     assert resolved == []
     assert "cut off" in unresolved[0]["reason"]
@@ -238,14 +239,14 @@ def test_group_samples_are_visible_when_any_member_is() -> None:
     hidden = {"opacity": 0.0, "transform": "none"}
     shown = {"opacity": 1.0, "transform": "none"}
 
-    merged = qm.aggregate_group_samples([[hidden, hidden, shown], [hidden, shown, shown]])
+    merged = qa_reveal_match.aggregate_group_samples([[hidden, hidden, shown], [hidden, shown, shown]])
 
     assert merged == [hidden, shown, shown]
-    assert qm.reveal_verdict(merged, merged)[0] == "pass"
+    assert qa_reveal_match.reveal_verdict(merged, merged)[0] == "pass"
 
 
 def test_the_candidate_probe_reports_the_split_parent() -> None:
-    js = qm._reveal_candidates_js([])
+    js = qa_reveal._reveal_candidates_js([])
 
     assert "parentSignature" in js and "splitParentOf(el, text)" in js
     assert js.index("const splitParentOf") < js.index("const consider")  # defined before the closure that calls it

@@ -1,4 +1,4 @@
-"""`python -m ui_clone.fast <inspect|motion|compare|clone|recon|gpu|qa|held|slice|repair-plan|repair-cycle|candidate-qa|completion|routes|stamp> ...` entry point."""
+"""`python -m ui_clone.fast <inspect|motion|compare|clone|recon|gpu|qa|held|native-trace|state-check|slice|repair-plan|repair-cycle|candidate-qa|completion|routes|stamp> ...` entry point."""
 
 from __future__ import annotations
 
@@ -12,12 +12,14 @@ USAGE = """usage:
   python -m ui_clone.fast recon <url> <component> <session> [options]
   python -m ui_clone.fast gpu <impl-url> <component> <session> [options]
   python -m ui_clone.fast qa <ref-url> <impl-url> <component> <session> [options]
+  python -m ui_clone.fast state-check <source-origin> [current-origin] [--candidate <origin>] --plan <file> --out <new-dir>
+  python -m ui_clone.fast native-trace <ref-url> <impl-url> --selector <css> (--wheel <deltas> | --hover <css>) --out <dir>
   python -m ui_clone.fast held <ref-url> <impl-url> (--from <fast-qa.json> | --offsets <y,...>) --out <dir>   (why a slice failed)
   python -m ui_clone.fast slice <ref-url> <impl-url> <component> <session> --width <px> --offset <y> --impl-root <dir>
   python -m ui_clone.fast repair-cycle <protocol> <baseline> <candidate>... --protocol-sha256 <hash> --out <file>
   python -m ui_clone.fast candidate-qa <protocol> <baseline> <candidate>... --protocol-sha256 <hash> --component <name> --session <name> --out <file>
   python -m ui_clone.fast repair-plan <ref-url> <impl-url> <component> <session> [options]
-  python -m ui_clone.fast completion <component> [--ref-root <dir>] [--require-experience <spec-sha256>]   (final tier, after the motion checks)
+  python -m ui_clone.fast completion <component> [--ref-root <dir>] [--impl-root <dir>] [--criteria] [--require-experience <spec-sha256>]   (final tier, after the motion checks)
   python -m ui_clone.fast routes <ref-url> <impl-url> <component> <session> [options]
   python -m ui_clone.fast stamp [--root <dir>]   (checker build stamp JSON of this checkout or <dir>)
 Run a subcommand with --help for its options."""
@@ -45,6 +47,14 @@ def main(argv: list[str] | None = None) -> int:
         from ui_clone.fast import qa
 
         return qa.main(rest)
+    if command == "state-check":
+        from ui_clone.fast import state_check
+
+        return state_check.main(rest)
+    if command == "native-trace":
+        from ui_clone.fast import native_trace
+
+        return native_trace.main(rest)
     if command == "held":
         from ui_clone.fast import held
 

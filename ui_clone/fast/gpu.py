@@ -14,7 +14,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ui_clone.fast.qa import gpu_liveness, impl_gpu_surfaces, load_recon, resolve_intro_settle_ms
+from ui_clone.fast.qa import load_recon, resolve_intro_settle_ms
+from ui_clone.fast.qa_gpu import gpu_liveness, impl_gpu_surfaces
 from ui_clone.fast.recon import validate_component
 
 
@@ -74,16 +75,29 @@ def run_gpu_check(
                 }
             )
     passed = all(row.get("pass") is True for row in rows)
+    # Keep the stage gate independent of how much recon could identify.
+    status = "FAIL" if not passed else "PASS" if live_reference else "NO_TARGETS"
+    other_count = len(reference) - len(live_reference)
     payload = {
         "component": component,
         "implUrl": impl_url,
+        "status": status,
         "referenceLiveSurfaceCount": len(live_reference),
+        "otherReferenceSurfaceCount": other_count,
         "implementationSurfaces": implementation,
         "checks": rows,
         "pass": passed,
     }
     artifact.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    print(f"gpu composite {'PASS' if passed else 'FAIL'}: {len(rows)} live surface check(s); {artifact}")
+    if implementation is None:
+        detail = "implementation GPU probe failed"
+    elif not live_reference:
+        detail = "recon identified no WebGL or WebGPU targets"
+    else:
+        detail = f"{len(rows)} live surface check(s)"
+    print(
+        f"gpu composite {status}: {detail}; {other_count} other reference entries outside scope; {artifact}"
+    )
     return 0 if passed else 1
 
 

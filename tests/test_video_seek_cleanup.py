@@ -7,7 +7,7 @@ from typing import Any, cast
 
 import pytest
 
-from ui_clone.fast import qa
+from ui_clone.fast import qa_page_state
 
 HARNESS = r"""
 (async () => {
@@ -108,9 +108,9 @@ def _run_seek(
         scripts.append(script)
         return '{"ok": true}'
 
-    monkeypatch.setattr(qa, "_eval_text", capture)
-    monkeypatch.setattr(qa, "_unwrap_eval_json", json.loads)
-    qa._seek_looping_video("fixture", 0, 2.0)
+    monkeypatch.setattr(qa_page_state, "_eval_text", capture)
+    monkeypatch.setattr(qa_page_state, "_unwrap_eval_json", json.loads)
+    qa_page_state._seek_looping_video("fixture", 0, 2.0)
     harness = HARNESS.replace("__SCENARIO__", json.dumps(scenario)).replace(
         "__SEEK_SCRIPT__", scripts[0]
     ).replace("__RANGE_CONFIG__", json.dumps(range_config or {"snapshots": [[[0, 10]]]}))

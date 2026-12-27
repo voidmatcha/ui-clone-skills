@@ -17,7 +17,16 @@ import pytest
 from PIL import Image
 
 from ui_clone.fast import checker_limits as cl
-from ui_clone.fast import motion_receipts, qa, repair_plan
+from ui_clone.fast import (
+    motion_receipts,
+    qa,
+    qa_browser,
+    qa_calibration,
+    qa_gpu,
+    qa_health,
+    qa_report,
+    repair_plan,
+)
 from ui_clone.teardown import _verification_section
 
 
@@ -26,7 +35,8 @@ def no_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbidden(_args: list[str]) -> subprocess.CompletedProcess[str]:
         raise AssertionError("unexpected real agent-browser command")
 
-    monkeypatch.setattr(qa, "_run_agent_browser", forbidden)
+    for module in (qa, qa_browser, qa_gpu, qa_health):
+        monkeypatch.setattr(module, "_run_agent_browser", forbidden)
 
 
 def sample(clone_diff: float = 0.0, clone_ssim: float = 1.0, base_diff: float = 0.06, base_ssim: float = 0.88) -> dict[str, Any]:
@@ -262,7 +272,7 @@ def failing_row(tmp_path: Path, impl: Image.Image) -> dict[str, Any]:
 
 
 def grade(row: dict[str, Any], reloads: list[Image.Image]) -> dict[str, Any]:
-    return qa.apply_independent_calibration_samples(
+    return qa_calibration.apply_independent_calibration_samples(
         row, [(image, None) for image in reloads], slice_threshold=qa.DEFAULT_SLICE_THRESHOLD,
         ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD, requested=len(reloads),
     )
@@ -837,7 +847,7 @@ def test_fast_qa_report_stores_both_tiers_and_what_it_covered(tmp_path: Path) ->
     completion = built["completion"]
     assert completion["tier"] == cl.TIER_INCOMPLETE and "splash" in "".join(completion["incompleteReasons"])
     assert completion["coverage"] == cl.COVERAGE_WITH_MOTION and "splash not-run" in completion["coverageText"]
-    assert any(line.strip().startswith("- covers:") for line in qa.completion_lines(completion))
+    assert any(line.strip().startswith("- covers:") for line in qa_report.completion_lines(completion))
     without = qa.build_report("demo", "r", "i", {"1440": width([limited_row()])}, [], {"checks": [], "pass": True})
     assert without["completion"]["coverage"] == cl.COVERAGE_FAST_ONLY
 

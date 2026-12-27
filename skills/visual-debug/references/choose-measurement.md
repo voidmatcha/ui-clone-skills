@@ -4,6 +4,14 @@ Some motions have one exact path that a copy can match. Others change with
 the visit, the frames or the input, and a copy can match only their rule.
 Find out which one you have before you fit a curve.
 
+## Find the element first
+
+When you do not know which elements move, run
+`node "$SCRIPTS_DIR/find-motion.mjs" --help`. It reads every element in view
+after one load, click or scroll, lists those that move by themselves and, with
+`--copy`, compares each with its pair in the copy. Take a `selector` from its
+`result.json` to the steps below. Its answer is diagnostic.
+
 ## Sort the motion first
 
 [`check-motion.mjs`](../scripts/motion-fit/README.md#measure-an-element-of-a-page)

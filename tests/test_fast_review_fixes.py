@@ -10,12 +10,13 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from ui_clone.fast import gpu, qa, recon, repair_plan
+from ui_clone.fast import gpu, qa, qa_browser, qa_gpu, qa_health, recon, repair_plan
 
 
 @pytest.fixture(autouse=True)
 def no_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qa, "_run_agent_browser", lambda _a, **_k: subprocess.CompletedProcess([], 0, "", ""))
+    for module in (qa, qa_browser, qa_gpu, qa_health):
+        monkeypatch.setattr(module, "_run_agent_browser", lambda _a, **_k: subprocess.CompletedProcess([], 0, "", ""))
 
 
 def _passing_width(width: int) -> dict[str, Any]:
@@ -159,6 +160,7 @@ def _patch_run_width(monkeypatch: pytest.MonkeyPatch, *, height: float, inner: i
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _s: inner)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
@@ -187,9 +189,9 @@ def test_unmeasurable_height_or_width_fails_width(
 
 
 def test_timeout_output_preserves_partial_diagnostics() -> None:
-    assert qa._timeout_output(None) == ""
-    assert qa._timeout_output("partial") == "partial"
-    assert qa._timeout_output(b"context\xff") == "context\ufffd"
+    assert qa_browser._timeout_output(None) == ""
+    assert qa_browser._timeout_output("partial") == "partial"
+    assert qa_browser._timeout_output(b"context\xff") == "context\ufffd"
 
 
 @pytest.mark.parametrize(("text", "code"), [
@@ -202,7 +204,7 @@ def test_unreadable_scroll_does_not_become_zero(
     import math
 
     result = subprocess.CompletedProcess([], code, text, "")
-    monkeypatch.setattr(qa, "_run_agent_browser", lambda _args: result)
+    monkeypatch.setattr(qa_browser, "_run_agent_browser", lambda _args: result)
     assert math.isnan(qa._scroll_position("test"))
 
 
@@ -344,10 +346,10 @@ def test_a_page_that_grows_while_scrolling_is_measured_to_its_new_end(
 def test_run_health_fails_when_screenshot_capture_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(qa, "_fetch_impl_page", lambda url, timeout=5.0: (200, "<html>hi</html>", None))
-    monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa_health, "_fetch_impl_page", lambda url, timeout=5.0: (200, "<html>hi</html>", None))
+    monkeypatch.setattr(qa_health, "_open_at_width", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
+    monkeypatch.setattr(qa_health, "wait_intro_settle", lambda *a, **k: None)
 
     def shot(session: str, path: Path) -> bool:
         if "impl" in session:
@@ -356,10 +358,10 @@ def test_run_health_fails_when_screenshot_capture_fails(
         Image.new("RGB", (8, 8), (200, 30, 30)).save(path)
         return True
 
-    monkeypatch.setattr(qa, "_screenshot", shot)
-    monkeypatch.setattr(qa, "_root_opacity", lambda _s: 1.0)
-    monkeypatch.setattr(qa, "_console_and_error_lines", lambda _s: [])
-    monkeypatch.setattr(qa, "_overflow_metrics", lambda _s: (390.0, 390.0))
+    monkeypatch.setattr(qa_health, "_screenshot", shot)
+    monkeypatch.setattr(qa_health, "_root_opacity", lambda _s: 1.0)
+    monkeypatch.setattr(qa_health, "_console_and_error_lines", lambda _s: [])
+    monkeypatch.setattr(qa_health, "_overflow_metrics", lambda _s: (390.0, 390.0))
     health = qa.run_health("ref-s", "impl-s", "https://ref", "http://impl", tmp_path, impl_root=None, intro_settle_ms=None)
     row = next(c for c in health["checks"] if c["name"] == "blank-viewport")
     assert row["pass"] is False and "screenshot capture failed" in row["detail"]
@@ -469,5 +471,5 @@ def test_sweep_slice_cap_marks_truncated(tmp_path: Path, monkeypatch: pytest.Mon
 
 @pytest.mark.parametrize("raw,expected", [("true", True), ('"true"', True), ("false", False), ("null", False)])
 def test_selector_exists_unwraps_eval_json(monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool) -> None:
-    monkeypatch.setattr(qa, "_eval_text", lambda _s, _js: raw)
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda _s, _js: raw)
     assert qa._selector_exists("s", ".x") is expected

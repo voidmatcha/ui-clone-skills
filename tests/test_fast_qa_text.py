@@ -118,6 +118,20 @@ def test_failed_capture_reports_failure(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert row["status"] == "unmeasurable"
 
 
+def test_changed_destination_names_the_address_that_was_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from ui_clone.fast import qa
+
+    monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa, "_inner_width", lambda _s: 1440)
+    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
+    monkeypatch.setattr(qa, "_run_agent_browser", lambda *_a: None)
+    monkeypatch.setattr(qa_text, "capture_text", lambda _s: {"actualUrl": "https://ref.example/#works"})
+    with pytest.raises(ValueError, match=r"opened https://ref\.example/, read 'https://ref\.example/#works'"):
+        qa_text._capture_url("https://ref.example/", 1440, "ref", tmp_path, None)
+
+
 def test_empty_text_is_valid_only_with_two_observed_navigation_receipts() -> None:
     ref = _capture([])
     assert qa_text.compare_text(ref, deepcopy(ref))["status"] == "pass"
@@ -132,6 +146,21 @@ def test_transient_scroll_text_cannot_disappear_from_the_observation_set() -> No
     artifact = qa_text.compare_text(ref, impl)
     assert artifact["status"] == "fail"
     assert {v["kind"] for v in artifact["violations"]} == {"scroll-window-text-catalog-mismatch"}
+    assert artifact["violations"][0]["refOnly"] == ["Transient scroll reveal"]
+    assert artifact["violations"][0]["implOnly"] == []
+
+
+def test_a_clock_that_moved_on_is_named_and_still_fails() -> None:
+    def scrolled(text: str) -> dict[str, Any]:
+        side = _capture(["Heading"])
+        side["samples"] = [[*side["records"], _record(text)], *side["samples"]]
+        side["phaseSampleStartIndex"] = 1
+        return side
+
+    late = qa_text.compare_text(scrolled("local time22:55:08 (GMT+1)"), scrolled("local time22:55:04 (GMT+1)"))
+    assert late["status"] == "fail" and "only the time" in late["violations"][0]["note"]
+    zone = qa_text.compare_text(scrolled("local time22:55:08 (GMT+1)"), scrolled("local time22:55:04 (GMT+2)"))
+    assert zone["status"] == "fail" and "note" not in zone["violations"][0]
 
 
 def test_text_check_uses_fresh_sessions_and_observed_viewport(
@@ -147,7 +176,7 @@ def test_text_check_uses_fresh_sessions_and_observed_viewport(
     )
     monkeypatch.setattr(qa, "_inner_width", lambda _session: 390)
 
-    def urls(ref_url: str, impl_url: str, out_dir: Path, *, width: int, entry: Any) -> dict[str, Any]:
+    def urls(ref_url: str, impl_url: str, out_dir: Path, *, width: int, entry: Any, **_k: Any) -> dict[str, Any]:
         assert entry is None
         observed.append((ref_url, impl_url, out_dir, width))
         return {"name": "runtime-text-sequence", "pass": True}
@@ -155,6 +184,82 @@ def test_text_check_uses_fresh_sessions_and_observed_viewport(
     monkeypatch.setattr(qa_text, "check_urls", urls)
     assert qa_text.check_text("ref", "impl", tmp_path)["pass"] is True
     assert observed == [("https://ref.example/", "https://impl.example/", tmp_path, 390)]
+
+
+@pytest.mark.parametrize(("address", "opened"), [
+    ("https://ref.example/#contact", "https://ref.example/"),
+    ("https://ref.example/?a=1#contact", "https://ref.example/?a=1"),
+    ("https://ref.example/#/works", "https://ref.example/#/works"),
+    ("https://ref.example/#!works", "https://ref.example/#!works"),
+])
+def test_text_check_drops_the_section_that_scrolling_put_in_the_address(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, address: str, opened: str,
+) -> None:
+    from ui_clone.fast import qa
+
+    seen: list[str] = []
+    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps(json.dumps({"url": address})))
+    monkeypatch.setattr(qa, "_inner_width", lambda _session: 390)
+
+    def urls(ref: str, impl: str, *_a: Any, **_k: Any) -> dict[str, Any]:
+        seen.extend([ref, impl])
+        return {"pass": True}
+
+    monkeypatch.setattr(qa_text, "check_urls", urls)
+    qa_text.check_text("ref", "impl", tmp_path)
+    assert seen == [opened, opened]
+
+
+def test_text_capture_waits_for_the_intro_recon_measured(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from ui_clone.fast import qa, qa_content
+
+    waits: list[Any] = []
+    monkeypatch.setattr(qa_content, "_typography_check", lambda *_a: {"pass": True})
+    monkeypatch.setattr(qa_content, "_image_check", lambda *_a: {"pass": True})
+    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps(json.dumps({"url": "https://page.example/"})))
+    monkeypatch.setattr(qa, "_inner_width", lambda *_a: 1440)
+    monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa, "_run_agent_browser", lambda *_a: None)
+
+    def settle(_session: str, _dir: Path, ms: int | None) -> bool:
+        waits.append(ms)
+        return True
+
+    monkeypatch.setattr(qa, "wait_intro_settle", settle)
+    monkeypatch.setattr(qa_text, "capture_text", lambda _s: {**_capture(["Hero"]), "actualUrl": "https://page.example/"})
+    for recon in ({"introSettleMs": 4314}, None):
+        qa_content.run_content_checks("ref", "impl", width=1440, out_dir=tmp_path, recon=recon)
+    assert waits == [4314, 4314, None, None]
+
+
+@pytest.mark.parametrize("rotates", [False, True])
+def test_capture_starts_after_the_first_copy_has_appeared(monkeypatch: pytest.MonkeyPatch, rotates: bool) -> None:
+    from ui_clone.fast import qa
+
+    now = [0.0]
+    states: list[list[str]] = []
+
+    def evaluate(_session: str, script: str) -> str:
+        now[0] += 0.05
+        if "delete window" in script:
+            states.clear()
+            return "null"
+        if script == qa_text._SWEEP_JS:
+            return json.dumps({"steps": 1})
+        late = ["Scroll"] if now[0] > 1.5 else []
+        states.append([f"Word {int(now[0] * 4)}"] if rotates else ["Hero", *late])
+        return json.dumps({"blocks": states[-1], "samples": list(states)})
+
+    monkeypatch.setattr(qa, "_eval_text", evaluate)
+    monkeypatch.setattr(qa_text.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(qa_text.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    result = qa_text.capture_text("s")
+    # The collect after the sweep adds the second sample; waiting itself leaves only one.
+    assert len(result["samples"]) == 2
+    if rotates:
+        assert now[0] < qa_text.START_CAP_S + 1
+    else:
+        assert result["samples"][0] == ["Hero", "Scroll"]
 
 
 def test_text_check_missing_observed_url_never_launches_replacement_page(
@@ -259,7 +364,7 @@ def test_a_label_cut_by_the_window_edge_is_not_other_text() -> None:
     ref = page([whole] * 4)
     assert qa_text.compare_text(ref, page([whole, whole, cut, whole]))["status"] == "pass"
     stays = qa_text.compare_text(ref, page([whole, cut, cut, whole]))
-    assert stays["violations"] == [{"kind": "scroll-window-text-catalog-mismatch", "onlyReference": [], "onlyImplementation": [cut]}]
+    assert stays["violations"] == [{"kind": "scroll-window-text-catalog-mismatch", "refOnly": [], "implOnly": [cut]}]
     # Another element shows it, and that one never shows the whole label.
     assert qa_text.compare_text(ref, page([whole] * 4, other=cut))["status"] == "fail"
 

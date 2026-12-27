@@ -60,7 +60,7 @@ export function installEventTimingProbe({readySelector, animationSelector, anima
     }
     if(progression){
       const p=progression, ratio=(scrollY-p.startY)/p.delta;
-      for(const percent of [...p.pending])if(ratio>=percent/100){
+      for(const percent of p.pending)if(ratio>=percent/100){
         append({id:'wheel-progress-'+percent,kind:'wheel-progress',target:'document',property:'scrollY',source:'requestAnimationFrame',intervalMs:[p.prior,now],elapsedMs:[p.prior-p.ms,now-p.ms],fraction:percent/100,startY:p.startY,delta:p.delta,observedY:scrollY,samplingIssue:now-p.prior>80?'sample gap over 80 ms':null});
         p.pending.delete(percent);
       }

@@ -12,7 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from ui_clone import build_stamp
-from ui_clone.fast import qa
+from ui_clone.fast import qa, qa_compare
 from ui_clone.impl_inputs import snapshot_impl_inputs
 
 
@@ -73,7 +73,7 @@ def run_slice(
         "captureProfile": {
             "viewportHeight": qa.DEFAULT_VIEWPORT_HEIGHT,
             "sliceThreshold": qa.DEFAULT_SLICE_THRESHOLD, "ssimThreshold": qa.DEFAULT_SSIM_THRESHOLD,
-            "pixelFuzz": qa.PIXEL_FUZZ, "lifecycle": "canonical-run-width",
+            "pixelFuzz": qa_compare.PIXEL_FUZZ, "lifecycle": "canonical-run-width",
         },
     }
     qa.NAVIGATION_EVENTS.clear()

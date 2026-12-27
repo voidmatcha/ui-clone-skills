@@ -11,6 +11,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -139,7 +140,7 @@ def _click_project(tmp_path: Path, compare_exit: int) -> tuple[Path, Path, Path]
 
 
 def _run_click(project: Path, ref: Path) -> tuple[int, str]:
-    env = {"PLUGIN_ROOT": str(project), "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "CLICK_TARGET_IDS": ""}
+    env = {"PLUGIN_ROOT": str(project), "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "CLICK_TARGET_IDS": ""}
     proc = subprocess.run(["bash", str(CLICK_WRAPPER), "https://r.test/", "http://i.test/", "sess", str(ref)],
                           capture_output=True, text=True, timeout=30, env=env, cwd=project)  # cwd: `-m` must find the stubs
     return proc.returncode, (ref / "transitions" / "click-state-result.txt").read_text()

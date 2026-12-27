@@ -69,6 +69,10 @@ COMPARE="${UI_CLONE_VMC_COMPARE_SCRIPT:-$PROJECT_ROOT/scripts/verify/video-trans
 # receives an out-dir, not the ref dir.
 # shellcheck source=../../../scripts/verify/lib/position-compare.sh
 . "$PROJECT_ROOT/scripts/verify/lib/position-compare.sh"
+# shellcheck source=lib/intro-settle.sh
+. "$_SCRIPT_DIR/lib/intro-settle.sh"
+# shellcheck source=../../../scripts/lib/python.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/lib/python.sh"
 VIDEO_COMPARE_DYNAMIC_SELECTORS="$(dynamic_selectors_from_spec "$REF_DIR/transition-spec.json")"
 export VIDEO_COMPARE_DYNAMIC_SELECTORS
 
@@ -344,7 +348,7 @@ NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
   echo "# video-motion-compare"
   echo "# generated: $NOW"
   if [ -f "$REF_DIR/fast-qa.json" ] && [ -f "$REF_DIR/transition-spec.json" ]; then
-    PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.experience \
+    PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" ui_clone_python -m ui_clone.fast.experience \
       "$REF_DIR" video "$ORIG_URL" "$IMPL_URL"
   fi
   echo "# signals: scrollScrub=$HAS_SCROLL splash=$HAS_SPLASH ioCandidate=$HAS_IO_CANDIDATE waapiCandidate=$HAS_WAAPI_CANDIDATE"
@@ -464,9 +468,17 @@ run_mode() {
   # this loop runs exactly once and the verdict is identical to the monolithic
   # run.
   local code invocation_id attempt=0 max_resume="${UI_CLONE_VMC_MAX_RESUME:-500}"
+  # The first scroll positions belong to the settled page. A copy from a local
+  # server loads sooner, so a short wait caught it inside its intro while the
+  # reference was already past it. Give both the wait of the trajectory probe,
+  # or the measured intro when that is longer.
+  local pre_action_wait="${PRE_ACTION_WAIT:-}"
+  if [ -z "$pre_action_wait" ] && [ "$action" = scroll ]; then
+    pre_action_wait=$(( ($(intro_settle_wait_ms "$REF_DIR" 8000) + 999) / 1000 ))
+  fi
   while :; do
     invocation_id="$$-${mode}-${attempt}-$(date +%s%N)"
-    UI_CLONE_VMC_INVOCATION_ID="$invocation_id" bash "$COMPARE" "$SESSION-vm-${mode//\//-}" "$ORIG_URL" "$IMPL_URL" "$mode_dir" "$action" > "$mode_log" 2>&1
+    PRE_ACTION_WAIT="$pre_action_wait" UI_CLONE_VMC_INVOCATION_ID="$invocation_id" bash "$COMPARE" "$SESSION-vm-${mode//\//-}" "$ORIG_URL" "$IMPL_URL" "$mode_dir" "$action" > "$mode_log" 2>&1
     code=$?
     if [ "$code" -eq 0 ] && [ -f "$mode_dir/scroll-resume.json" ]; then
       attempt=$((attempt + 1))
@@ -567,7 +579,7 @@ PY
     if [ "$mode" = "splash" ]; then
       # Receipt when load latency explains the failure (never a pass); the clone's lifecycle
       # summary comes from UI_CLONE_IMPL_LIFECYCLE or <ref-root>/../impl-recon/<component>-impl.
-      PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.motion_receipts splash \
+      PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" ui_clone_python -m ui_clone.fast.motion_receipts splash \
         "$REF_DIR" "$mode_dir" "$mode_log" ${UI_CLONE_IMPL_LIFECYCLE:+"$UI_CLONE_IMPL_LIFECYCLE"} >> "$RESULT" 2>&1 || true
     fi
   fi

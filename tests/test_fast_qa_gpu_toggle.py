@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from ui_clone.fast import qa
+from ui_clone.fast import qa, qa_browser
 
 
 def test_invalid_recon_selector_cannot_poison_canvas_rule(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -15,7 +15,7 @@ def test_invalid_recon_selector_cannot_poison_canvas_rule(monkeypatch: pytest.Mo
         captured.append(script)
         return "true"
 
-    monkeypatch.setattr(qa, "_eval_text", fake_eval_text)
+    monkeypatch.setattr(qa_browser, "_eval_text", fake_eval_text)
 
     assert qa.install_gpu_toggle("ref", [".bg-white/10"]) is True
     script = captured[0]
@@ -28,16 +28,16 @@ def test_invalid_recon_selector_cannot_poison_canvas_rule(monkeypatch: pytest.Mo
 
 
 def test_computed_canvas_hide_failure_returns_false(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qa, "_eval_text", lambda _session, _script: "false")
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda _session, _script: "false")
 
     assert qa.install_gpu_toggle("impl", []) is False
 
 
 @pytest.fixture()
 def toggle_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qa, "_GPU_TOGGLE_SELECTORS", {})
-    monkeypatch.setattr(qa, "GPU_TOGGLE_LOSSES", [])
-    monkeypatch.setattr(qa, "_navigate", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(qa_browser, "_GPU_TOGGLE_SELECTORS", {})
+    monkeypatch.setattr(qa_browser, "GPU_TOGGLE_LOSSES", [])
+    monkeypatch.setattr(qa_browser, "_navigate", lambda *_args, **_kwargs: None)
 
 
 def test_reload_reinstalls_hide_style_with_original_selectors(
@@ -49,7 +49,7 @@ def test_reload_reinstalls_hide_style_with_original_selectors(
         scripts.append((session, script))
         return "true"
 
-    monkeypatch.setattr(qa, "_eval_text", fake_eval_text)
+    monkeypatch.setattr(qa_browser, "_eval_text", fake_eval_text)
     assert qa.install_gpu_toggle("ref", ["#coverCanvas"]) is True
     assert qa.install_gpu_toggle("impl", []) is True
     scripts.clear()
@@ -59,13 +59,13 @@ def test_reload_reinstalls_hide_style_with_original_selectors(
 
     assert [session for session, _ in scripts] == ["ref"]
     assert '["canvas", "#coverCanvas"]' in scripts[0][1]
-    assert qa.GPU_TOGGLE_LOSSES == []
+    assert qa_browser.GPU_TOGGLE_LOSSES == []
 
 
 def test_reload_leaves_sessions_without_hide_style_alone(
     monkeypatch: pytest.MonkeyPatch, toggle_state: None
 ) -> None:
-    monkeypatch.setattr(qa, "_eval_text", lambda *_args: pytest.fail("no eval expected"))
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda *_args: pytest.fail("no eval expected"))
 
     qa._reload("ref")
 
@@ -73,32 +73,32 @@ def test_reload_leaves_sessions_without_hide_style_alone(
 def test_open_forgets_hide_style_of_previous_document(
     monkeypatch: pytest.MonkeyPatch, toggle_state: None
 ) -> None:
-    monkeypatch.setattr(qa, "_eval_text", lambda *_args: "true")
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda *_args: "true")
     qa.install_gpu_toggle("ref", [])
 
-    qa._open("ref", "https://example.test/")
-    monkeypatch.setattr(qa, "_eval_text", lambda *_args: pytest.fail("no eval expected"))
+    qa_browser._open("ref", "https://example.test/")
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda *_args: pytest.fail("no eval expected"))
     qa._reload("ref")
 
 
 def test_failed_reinstall_is_recorded_not_silent(
     monkeypatch: pytest.MonkeyPatch, toggle_state: None
 ) -> None:
-    monkeypatch.setattr(qa, "_eval_text", lambda *_args: "true")
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda *_args: "true")
     qa.install_gpu_toggle("ref", [])
-    monkeypatch.setattr(qa, "_eval_text", lambda *_args: "false")
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda *_args: "false")
 
     qa._reload("ref")
 
-    assert qa.GPU_TOGGLE_LOSSES == [{"session": "ref", "command": "reload"}]
-    assert "ref" not in qa._GPU_TOGGLE_SELECTORS
+    assert qa_browser.GPU_TOGGLE_LOSSES == [{"session": "ref", "command": "reload"}]
+    assert "ref" not in qa_browser._GPU_TOGGLE_SELECTORS
 
 
 def test_reveal_text_variance_reload_keeps_reference_canvases_hidden(
     monkeypatch: pytest.MonkeyPatch, toggle_state: None
 ) -> None:
     """oumahi.art 1440: the variance probe's reload dropped the reference's hide style."""
-    from ui_clone.fast import qa_motion
+    from ui_clone.fast import qa_reveal
 
     page_style_present = {"ref": False}
 
@@ -112,12 +112,13 @@ def test_reveal_text_variance_reload_keeps_reference_canvases_hidden(
         if command == "reload":
             page_style_present[session] = False
 
-    monkeypatch.setattr(qa, "_eval_text", fake_eval_text)
-    monkeypatch.setattr(qa, "_navigate", fake_navigate)
-    monkeypatch.setattr(qa_motion, "CONFIRM_SETTLE_S", 0)
+    for module in (qa, qa_browser):
+        monkeypatch.setattr(module, "_eval_text", fake_eval_text)
+    monkeypatch.setattr(qa_browser, "_navigate", fake_navigate)
+    monkeypatch.setattr(qa_reveal, "CONFIRM_SETTLE_S", 0)
     assert qa.install_gpu_toggle("ref", ["#coverCanvas"]) is True
 
     unresolved = [{"text": "file 004", "signature": "body>div", "reason": "no unambiguous semantic/text counterpart"}]
-    qa_motion._annotate_reveal_text_variance(unresolved, "ref", qa)
+    qa_reveal._annotate_reveal_text_variance(unresolved, "ref", qa)
 
     assert page_style_present["ref"] is True

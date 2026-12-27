@@ -9,12 +9,15 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import time
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
+
+from ui_clone.fast.text_phase import clock_reading_only, diagnose_phase
 
 _COLLECT_JS = r"""(() => {
   const root = document.body || document.documentElement;
@@ -334,11 +337,12 @@ _COLLECT_JS = r"""(() => {
     });
     // The tree walker already visits text in document order.
     const records = entries.map(({ anchor, ...entry }) => entry);
-    state.samples.push({ records, atMs: Date.now() });
+    state.samples.push({ records, ms: performance.now(), atMs: Date.now() });
     return JSON.stringify({
       blocks: records.map(({ text }) => text),
       records,
       samples: state.samples.map(({ records: sample }) => sample),
+      sampleTimesMs: state.samples.map(({ ms }) => ms),
       sampleTimes: state.samples.map(({ atMs }) => atMs),
       phaseSampleStartIndex: state.phaseSampleStartIndex,
       blockCount: records.length,
@@ -370,8 +374,6 @@ _COLLECT_JS = r"""(() => {
 _SWEEP_JS = r"""(async () => {
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-  const maxSteps = 48;
-  const maxMs = 12000;
   const stableNeeded = 3;
   const started = performance.now();
   // A body pulled up by a negative margin is taller than the page can scroll.
@@ -385,6 +387,10 @@ _SWEEP_JS = r"""(async () => {
     return ownScroller ? Math.max(root.scrollHeight, body.scrollHeight) : root.scrollHeight;
   };
   const stepPx = Math.max(320, Math.floor(innerHeight * 0.7));
+  // 48 steps reach about 30,000 px on a desktop. Give a longer page the steps
+  // it needs, within one bounded call; past that it still reports "incomplete".
+  const maxSteps = Math.min(96, Math.max(48, Math.ceil(pageHeight() / stepPx) + stableNeeded + 1));
+  const maxMs = 250 * maxSteps;
   let mutations = 0;
   let stable = 0;
   let previous = "";
@@ -510,12 +516,30 @@ _SWEEP_JS = r"""(async () => {
 })()"""
 
 
+START_STABLE_S = 2.0
+START_CAP_S = 8.0
+
+
 def capture_text(session: str) -> dict[str, Any]:
     """Capture one already-open page and retain all measured text states."""
     from ui_clone.fast import qa
 
-    qa._eval_text(session, "(() => { delete window.__uiCloneRuntimeTextState; })()")
-    initial = qa._unwrap_eval_json(qa._eval_text(session, _COLLECT_JS))
+    # Copy can still be fading in after the loader is gone. Whichever page is read
+    # first would then lack it, so start once the visible text has stopped changing.
+    # A rotating headline never stops; it starts at the cap with one sample, as before.
+    began = time.monotonic()
+    shown: list[str] | None = None
+    since = began
+    while True:
+        qa._eval_text(session, "(() => { delete window.__uiCloneRuntimeTextState; })()")
+        initial = qa._unwrap_eval_json(qa._eval_text(session, _COLLECT_JS))
+        now = time.monotonic()
+        texts = initial.get("blocks") if isinstance(initial, dict) else None
+        if texts != shown:
+            shown, since = texts, now
+        if texts is None or now - since >= START_STABLE_S or now - began >= START_CAP_S:
+            break
+        time.sleep(0.25)
     if not isinstance(initial, dict):
         raise ValueError("initial runtime text capture failed")
     sweep = qa._unwrap_eval_json(qa._eval_text(session, _SWEEP_JS))
@@ -544,6 +568,8 @@ def _handover_catalogs(capture: dict[str, Any]) -> set[tuple[str, ...]]:
     after it, and those two differ. A text of its own is never a handover.
     """
     samples = capture["samples"][capture["phaseSampleStartIndex"]:]
+    if any(len(_slotted(sample)) != len(sample) for sample in samples):
+        return set()
     rows = [[(r["slot"], r["text"]) for r in sample] for sample in samples]
     catalogs = [tuple(r["text"] for r in sample) for sample in samples]
     return {
@@ -559,7 +585,7 @@ def _growing_texts(capture: dict[str, Any]) -> set[str]:
     Each time such a text was seen, the next sample shows a longer text at the same
     slot that starts with it. A text that stays, or that ends the visit, is not one.
     """
-    samples = [{r["slot"]: r["text"] for r in sample} for sample in capture["samples"]]
+    samples = [{r["slot"]: r["text"] for r in _slotted(sample)} for sample in capture["samples"]]
     seen: set[str] = set()
     kept: set[str] = set()
     for index, sample in enumerate(samples):
@@ -580,7 +606,7 @@ def _cut_texts(capture: dict[str, Any]) -> set[str]:
     kept: set[str] = set()
     counts: dict[str, dict[str, int]] = {}
     for sample in capture["samples"]:
-        for record in sample:
+        for record in _slotted(sample):
             shown = counts.setdefault(record["slot"], {})
             shown[record["text"]] = shown.get(record["text"], 0) + 1
     for shown in counts.values():
@@ -591,13 +617,18 @@ def _cut_texts(capture: dict[str, Any]) -> set[str]:
     return seen - kept
 
 
+def _slotted(sample: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Records that say which element showed them. Without that, nothing about a change over time is proven."""
+    return [record for record in sample if record.get("slot")]
+
+
 def _overlapping_texts(capture: dict[str, Any], peak: Counter[str], other: Counter[str]) -> set[str]:
     """Texts shown once too often in a single sample, while one slide handed over to the next.
 
     The sample before shows the text in the old slot, the sample after in the
     new one, and only the sample between shows both. A real copy stays.
     """
-    places = [Counter((record["text"], record["slot"]) for record in sample) for sample in capture["samples"]]
+    places = [Counter((record["text"], record["slot"]) for record in _slotted(sample)) for sample in capture["samples"]]
     found: set[str] = set()
     for text in (peak - other):
         most = [index for index, seen in enumerate(places) if sum(count for (shown, _), count in seen.items() if shown == text) == peak[text]]
@@ -613,7 +644,7 @@ def _slot_runs(capture: dict[str, Any]) -> dict[str, list[tuple[str, int]]]:
     """Per slot, the texts it showed in order and for how many samples each stayed."""
     runs: dict[str, list[tuple[str, int]]] = {}
     for sample in capture["samples"]:
-        for record in sample:
+        for record in _slotted(sample):
             row = runs.setdefault(record["slot"], [])
             if row and row[-1][0] == record["text"]:
                 row[-1] = (record["text"], row[-1][1] + 1)
@@ -630,7 +661,7 @@ def _without_scramble(capture: dict[str, Any]) -> tuple[dict[str, Any], int]:
     """
     seen: dict[str, list[tuple[int, str]]] = {}
     for index, sample in enumerate(capture["samples"]):
-        for record in sample:
+        for record in _slotted(sample):
             seen.setdefault(record["slot"], []).append((index, record["text"]))
     calm: dict[tuple[int, str], str] = {}
     proven = 0
@@ -648,7 +679,7 @@ def _without_scramble(capture: dict[str, Any]) -> tuple[dict[str, Any], int]:
                 continue
             proven += len({text for _, text in between}) > 1
             calm.update({(index, slot): runs[start][0][1] for index, _ in between})
-    samples = [[{**record, "text": calm.get((index, record["slot"]), record["text"])} for record in sample]
+    samples = [[{**record, "text": calm.get((index, record.get("slot", "")), record["text"])} for record in sample]
                for index, sample in enumerate(capture["samples"])]
     return {**capture, "samples": samples}, proven
 
@@ -687,7 +718,7 @@ def _join_clocks(capture: dict[str, Any]) -> dict[str, Any]:
             parts = records[at:at + 5]
             text = "".join(str(part["text"]).strip() for part in parts)
             if (len(parts) == 5 and [part["text"].strip() for part in parts[1::2]] == [":", ":"] and CLOCK.fullmatch(text)
-                    and len({part["slot"].rpartition(">")[0] for part in parts}) == 1):
+                    and all(part.get("slot") for part in parts) and len({part["slot"].rpartition(">")[0] for part in parts}) == 1):
                 rows.append({**parts[0], "text": text})
                 at += 5
             else:
@@ -716,7 +747,7 @@ def _live_clocks(capture: dict[str, Any]) -> dict[str, float]:
         return {}
     shown: dict[tuple[str, str], list[tuple[str, float]]] = {}
     for at, sample in zip(times, capture["samples"]):
-        for record in sample:
+        for record in _slotted(sample):
             found = CLOCK.findall(record["text"])
             if len(found) == 1:
                 hours, minutes, seconds = (int(part) for part in found[0])
@@ -746,9 +777,9 @@ def _counters(capture: dict[str, Any]) -> dict[tuple[str, str, str], list[tuple[
     shown: dict[str, list[str]] = {}
     shared: set[str] = set()
     for sample in capture["samples"]:
-        copies = Counter(record["slot"] for record in sample)
+        copies = Counter(record["slot"] for record in _slotted(sample))
         shared |= {slot for slot, count in copies.items() if count > 1}
-        for record in sample:
+        for record in _slotted(sample):
             shown.setdefault(record["slot"], []).append(record["text"])
     found: dict[tuple[str, str, str], list[tuple[str, set[str]]]] = {}
     for slot, texts in shown.items():
@@ -776,9 +807,9 @@ def _same_counters(ref: dict[str, Any], impl: dict[str, Any]) -> tuple[dict[str,
 
 def _without_counting(capture: dict[str, Any], passing: dict[str, set[str]]) -> dict[str, Any]:
     """Show every passing number as the number the slot ends on."""
-    last = {record["slot"]: record["text"] for sample in capture["samples"] for record in sample if record["slot"] in passing}
+    last = {record["slot"]: record["text"] for sample in capture["samples"] for record in _slotted(sample) if record["slot"] in passing}
     def calm(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [{**record, "text": last[record["slot"]]} if record["text"] in passing.get(record["slot"], ()) else record for record in records]
+        return [{**record, "text": last[record["slot"]]} if record["text"] in passing.get(record.get("slot", ""), ()) else record for record in records]
     records = calm(capture["records"])
     return {**capture, "records": records, "blocks": [record["text"] for record in records],
             "samples": [calm(sample) for sample in capture["samples"]]}
@@ -891,8 +922,10 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
         only_ref_text = set(ref_peak - impl_peak) - _growing_texts(ref) - _cut_texts(ref) - _overlapping_texts(ref, ref_peak, impl_peak)
         only_impl_text = set(impl_peak - ref_peak) - _growing_texts(impl) - _cut_texts(impl) - _overlapping_texts(impl, impl_peak, ref_peak)
         if only_ref_text or only_impl_text:
-            violations.append({"kind": "scroll-window-text-catalog-mismatch", "onlyReference": sorted(only_ref_text)[:8],
-                               "onlyImplementation": sorted(only_impl_text)[:8]})
+            violations.append({"kind": "scroll-window-text-catalog-mismatch", "refOnly": sorted(only_ref_text)[:20],
+                               "implOnly": sorted(only_impl_text)[:20],
+                               **({"note": "only the time shown by a clock differs; the pages were read at different moments"}
+                                  if clock_reading_only(sorted(only_ref_text), sorted(only_impl_text)) else {})})
         if any(ref_orders[key] != impl_orders[key] for key in ref_orders.keys() & impl_orders.keys()):
             violations.append({"kind": "scroll-window-text-order-mismatch"})
         if ref_blocks == impl_blocks:
@@ -955,12 +988,14 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
         "actualImplUrl": impl.get("actualUrl"),
         "captureReceipt": {"ref": ref.get("captureReceipt"), "impl": impl.get("captureReceipt")},
         "phaseVariance": phase,
+        "phaseDiagnosis": diagnose_phase(ref, impl),
         "violations": violations,
     }
 
 
 def _capture_url(
     url: str, width: int, side: str, out_dir: Path, entry: dict[str, Any] | None,
+    intro_settle_ms: int | None = None,
 ) -> dict[str, Any]:
     from ui_clone.fast import qa, scroll_entry
 
@@ -969,7 +1004,7 @@ def _capture_url(
         qa._open_at_width(session, url, width)
         if qa._inner_width(session) != width:
             raise ValueError(f"{side} text capture viewport differs from QA")
-        if not qa.wait_intro_settle(session, out_dir / side / "intro", None):
+        if not qa.wait_intro_settle(session, out_dir / side / "intro", intro_settle_ms):
             raise ValueError(f"{side} text capture did not settle")
         if entry is not None:
             before = entry["before"][side]
@@ -981,7 +1016,7 @@ def _capture_url(
                                 {side: url, "state": expected})
         result = capture_text(session)
         if result.get("actualUrl") != url:
-            raise ValueError(f"{side} text capture changed destination")
+            raise ValueError(f"{side} text capture changed destination: opened {url}, read {result.get('actualUrl')!r}")
         return result
     finally:
         qa._run_agent_browser(["agent-browser", "--session", session, "close"])
@@ -998,13 +1033,13 @@ def _failure(exc: Exception) -> dict[str, Any]:
 
 def check_urls(
     ref_url: str, impl_url: str, out_dir: Path, *, width: int = 1440,
-    entry: dict[str, Any] | None = None,
+    entry: dict[str, Any] | None = None, intro_settle_ms: int | None = None,
 ) -> dict[str, Any]:
     """Capture fresh, uniquely owned sessions without altering QA measurement pages."""
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            ref_future = pool.submit(_capture_url, ref_url, width, "ref", out_dir, entry)
-            impl_future = pool.submit(_capture_url, impl_url, width, "impl", out_dir, entry)
+            ref_future = pool.submit(_capture_url, ref_url, width, "ref", out_dir, entry, intro_settle_ms)
+            impl_future = pool.submit(_capture_url, impl_url, width, "impl", out_dir, entry, intro_settle_ms)
             artifact = compare_text(ref_future.result(), impl_future.result())
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "runtime-text-sequence.json").write_text(
@@ -1012,6 +1047,7 @@ def check_urls(
         )
         return {
             "name": "runtime-text-sequence",
+            "phaseClassification": artifact["phaseDiagnosis"]["classification"],
             "pass": artifact["status"] == "pass",
             "status": "unmeasurable"
             if any(
@@ -1030,6 +1066,7 @@ def check_urls(
 
 def check_text(
     ref_session: str, impl_session: str, out_dir: Path, *, entry: dict[str, Any] | None = None,
+    intro_settle_ms: int | None = None,
 ) -> dict[str, Any]:
     """Resolve observed URLs, then delegate to independently captured pages."""
     from ui_clone.fast import qa
@@ -1045,11 +1082,17 @@ def check_text(
         url = page.get("url") if isinstance(page, dict) else None
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             return _failure(ValueError("missing observed HTTP(S) page URL"))
+        if entry is None:
+            # Earlier checks scroll the page, and many sites put the section they
+            # reach in the address. A new visit starts from the page itself; a
+            # "#/path" is a route and stays.
+            base, mark, fragment = url.partition("#")
+            url = url if fragment.startswith(("/", "!")) else base
         urls.append(url)
     width = qa._inner_width(ref_session)
     if width <= 0:
         return _failure(ValueError("missing observed viewport width"))
-    return check_urls(urls[0], urls[1], out_dir, width=width, entry=entry)
+    return check_urls(urls[0], urls[1], out_dir, width=width, entry=entry, intro_settle_ms=intro_settle_ms)
 
 
 def main() -> int:
@@ -1059,8 +1102,9 @@ def main() -> int:
     parser.add_argument("impl_url")
     parser.add_argument("out_dir", type=Path)
     parser.add_argument("--width", type=int, default=1440)
+    parser.add_argument("--intro-settle-ms", type=int, help="introSettleMs from recon.json, for a page with a loader")
     args = parser.parse_args()
-    row = check_urls(args.ref_url, args.impl_url, args.out_dir, width=args.width)
+    row = check_urls(args.ref_url, args.impl_url, args.out_dir, width=args.width, intro_settle_ms=args.intro_settle_ms)
     print(json.dumps(row))
     return 0 if row["pass"] else 1
 

@@ -143,6 +143,7 @@ export async function recordClock(page, options, side, out) {
       window.cancelAnimationFrame = key => queue.delete(key);
       state.frame = () => {
         state.syncCss();
+        // oxlint-disable-next-line unicorn/no-useless-spread -- snapshot: callbacks queue new frames during the loop
         for (const key of [...queue.keys()]) {
           const cb = queue.get(key);
           if (!cb) continue;

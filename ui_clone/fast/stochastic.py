@@ -23,7 +23,7 @@ from typing import Any
 
 from ui_clone.fast import source_ranges
 
-# Absolute envelope margin; equals qa.NOISE_BOUND_DIFF_MARGIN (a test pins this).
+# Absolute envelope margin; equals qa_calibration.NOISE_BOUND_DIFF_MARGIN (a test pins this).
 NOISE_BOUND_DIFF_MARGIN = 0.005
 # A slice is active when clone-vs-ref or any reload-vs-ref diff exceeds this.
 ACTIVE_DIFF_FLOOR = 0.01

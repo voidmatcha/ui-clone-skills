@@ -10,7 +10,6 @@ import { recordedClock } from '../skills/visual-debug/scripts/motion-fit/readbac
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const cli = join(root, 'skills/visual-debug/scripts/motion-fit/cli.mjs');
-const budget = 0.5;
 
 const answers = new Map();
 function workspace(t) {
@@ -42,8 +41,6 @@ function workspace(t) {
 const step = 150,
   intervals = 24,
   duration = step * intervals;
-const base = (ms) => 64 * Math.sin((Math.PI * ms) / duration) ** 2 * (1 + 0.25 * Math.sin((2 * Math.PI * ms) / duration));
-const trainTimes = Array.from({ length: intervals + 1 }, (_, i) => i * step);
 const reader = (curve, subjectKey, extra = (ms) => ({ readbackMs: ms, resolutionMs: 1 })) =>
   (ms) => ({ ms, px: curve(ms), subjectKey, ...extra(ms) });
 // Declared before any read: the suggested checks plus every multiple of the gap.
@@ -221,7 +218,7 @@ test('a clock refusal names a read behind it', (t) => {
   const unread = [...checks.map(exact), { ms: 1002.5, px: curve(1002.5), subjectKey: 'dot', resolutionMs: 1 }];
   assert.equal(invoke(fit.map(exact), unread.sort((a, b) => a.ms - b.ms)).stderr.trim(), tooClose);
   // A tick declared on the holdout alone still separates full-tick requests from the round trip.
-  const undeclared = fit.map(native).map(({ resolutionMs, ...row }) => row);
+  const undeclared = fit.map(native).map(({ resolutionMs: _resolutionMs, ...row }) => row);
   assert.match(invoke(undeclared, checks.map(native)).stderr, /^Conflicting recorded clock evidence: in \d+ pair\(s\)/);
   // The path without --motion refuses the same recording with the same wording.
   const track = [...fit.map(native), ...checks.map(native)].sort((a, b) => a.ms - b.ms);

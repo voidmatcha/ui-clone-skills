@@ -98,6 +98,7 @@ def test_reflow_is_remeasured_and_never_hides_a_stuck_scroll(
     monkeypatch.setattr(qa, "_open_at_width", lambda *_: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda *_: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: True)
     monkeypatch.setattr(qa, "_doc_height", lambda s: 20074 if not attempts[s] else 20236)
     monkeypatch.setattr(qa, "_scroll_driver", lambda *_: {"kind": "native"})

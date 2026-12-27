@@ -31,6 +31,7 @@ export function installPageClock() {
   const timer = (repeats) => (callback, delay, ...args) => {
     // Browsers wait at least 4 ms once timers are nested more than five deep.
     const nested = level + 1, wait = Math.max(nested > 5 ? 4 : 0, repeats ? 1 : 0, Number(delay) || 0);
+    // oxlint-disable-next-line no-eval -- browsers evaluate string timer callbacks in global scope
     const run = () => (typeof callback === 'function' ? callback(...args) : (0, eval)(callback));
     timers.set(++id, { at: now + wait, every: repeats ? wait : 0, nested, run });
     return id;
@@ -156,6 +157,7 @@ export function installPageClock() {
           const clock = clockOf(frame);
           // An iframe that is removed or loads another page never answers.
           const gone = new Promise((done) => {
+            // oxlint-disable-next-line no-unused-expressions -- the ternary either polls again or resolves
             (function look() { if (!over) clockOf(frame) === clock ? nativeFrame(look) : done(); })();
           });
           return clock && Promise.race([clock.to(clock.now() + ms - from), gone]);
@@ -175,9 +177,10 @@ export function installPageClock() {
  * Read a freshly loaded page that has the clock at the given times. With start,
  * the page first runs for leadMs, so that its own loading work is done, and the
  * times count from start. The page gets a frame at every time and at least every
- * frameMs. Both functions run in the page. Returns rows for motion-fit.
+ * frameMs. Both functions run in the page. after(ms) runs here once a time is
+ * read, while the page stands still. Returns rows for motion-fit.
  */
-export async function readHeld(page, { times, start, read, leadMs = start ? 1000 : 0, frameMs = 16, subjectKey = 'card' }) {
+export async function readHeld(page, { times, start, read, after, leadMs = start ? 1000 : 0, frameMs = 16, subjectKey = 'card' }) {
   if (!times.length || times.some((ms, i) => !(ms >= 0) || (i && !(ms > times[i - 1]))) || !(frameMs > 0) || !(leadMs >= 0))
     throw new RangeError('times must be nonnegative and strictly increase, frameMs must be positive and leadMs nonnegative');
   const move = async ([until, frameMs]) => {
@@ -198,6 +201,7 @@ export async function readHeld(page, { times, start, read, leadMs = start ? 1000
   for (const ms of times) {
     const readbackMs = (await page.evaluate(move, [origin + ms, frameMs])) - origin;
     rows.push({ ms, px: await call(read), subjectKey, readbackMs, resolutionMs: 1 });
+    await after?.(ms);
   }
   return rows;
 }

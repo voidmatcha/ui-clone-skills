@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from ui_clone.fast import qa
+from ui_clone.fast import qa, qa_browser, qa_gpu, qa_health
 
 
 def browser_context(**updates: Any) -> dict[str, Any]:
@@ -24,7 +24,8 @@ def browser_context(**updates: Any) -> dict[str, Any]:
 def no_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbidden(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("unit tests must not invoke agent-browser")
-    monkeypatch.setattr(qa, "_run_agent_browser", forbidden)
+    for module in (qa, qa_browser, qa_gpu, qa_health):
+        monkeypatch.setattr(module, "_run_agent_browser", forbidden)
 
 
 def test_probe_records_age_without_inventing_readiness_age(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -34,8 +35,8 @@ def test_probe_records_age_without_inventing_readiness_age(monkeypatch: pytest.M
         scripts.append(script)
         return json.dumps(browser_context())
 
-    monkeypatch.setattr(qa, "_eval_text", evaluate)
-    result = qa.gpu_sample_context("ref")
+    monkeypatch.setattr(qa_gpu, "_eval_text", evaluate)
+    result = qa_gpu.gpu_sample_context("ref")
     assert result["status"] == "observed"
     assert result["documentAgeMs"] == 12000
     assert result["loadEventAgeMs"] == 4000
@@ -58,8 +59,8 @@ def test_probe_records_age_without_inventing_readiness_age(monkeypatch: pytest.M
 def test_partial_or_malformed_probe_is_not_verified_visible(
     updates: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps(browser_context(**updates)))
-    result = qa.gpu_sample_context("impl")
+    monkeypatch.setattr(qa_gpu, "_eval_text", lambda *_a: json.dumps(browser_context(**updates)))
+    result = qa_gpu.gpu_sample_context("impl")
     assert result["status"] == "unavailable"
     assert result["error"]
 
@@ -67,8 +68,8 @@ def test_partial_or_malformed_probe_is_not_verified_visible(
 def test_failed_eval_is_retained_and_does_not_assume_visible(monkeypatch: pytest.MonkeyPatch) -> None:
     def failed(*_args: Any) -> str:
         raise RuntimeError("browser disconnected")
-    monkeypatch.setattr(qa, "_eval_text", failed)
-    result = qa.gpu_sample_context("impl")
+    monkeypatch.setattr(qa_gpu, "_eval_text", failed)
+    result = qa_gpu.gpu_sample_context("impl")
     assert result["status"] == "unavailable"
     assert result["error"] == "browser disconnected"
     assert "hidden" not in result
@@ -77,23 +78,23 @@ def test_failed_eval_is_retained_and_does_not_assume_visible(monkeypatch: pytest
 @pytest.fixture
 def gpu_stubs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     order: list[str] = []
-    monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
-    monkeypatch.setattr(qa, "_scroll_to", lambda *_a: None)
+    monkeypatch.setattr(qa_gpu, "_open_at_width", lambda *_a: None)
+    monkeypatch.setattr(qa_gpu, "wait_intro_settle", lambda *_a: True)
+    monkeypatch.setattr(qa_gpu, "_scroll_to", lambda *_a: None)
     monkeypatch.setattr(qa.time, "sleep", lambda *_a: None)
-    monkeypatch.setattr(qa, "scroll_reachability", lambda *_a: {})
-    monkeypatch.setattr(qa, "surface_viewport_rect", lambda *_a: {"x": 0, "y": 0, "width": 8, "height": 8})
+    monkeypatch.setattr(qa_gpu, "scroll_reachability", lambda *_a: {})
+    monkeypatch.setattr(qa_gpu, "surface_viewport_rect", lambda *_a: {"x": 0, "y": 0, "width": 8, "height": 8})
 
     def capture(session: str, out_dir: Path, *, count: int, window_s: float) -> list[Path]:
         order.append(f"{session}:frames")
-        assert count == qa.GPU_FRAME_COUNT and window_s == qa.GPU_FRAME_WINDOW_S
+        assert count == qa_gpu.GPU_FRAME_COUNT and window_s == qa_gpu.GPU_FRAME_WINDOW_S
         out_dir.mkdir(parents=True, exist_ok=True)
         path = out_dir / "frame.png"
         Image.new("RGB", (8, 8), "red").save(path)
         return [path]
 
-    monkeypatch.setattr(qa, "capture_motion_frames", capture)
-    monkeypatch.setattr(qa.canvas_motion, "motion_summary_from_paths", lambda paths: {
+    monkeypatch.setattr(qa_gpu, "capture_motion_frames", capture)
+    monkeypatch.setattr(qa_gpu.canvas_motion, "motion_summary_from_paths", lambda paths: {
         "frameCount": len(paths), "meanFrameDelta": 2.74 if "ref" in str(paths[0]) else 0,
         "animates": "ref" in str(paths[0]), "palettes": [],
     })
@@ -124,8 +125,8 @@ def test_unmeasurable_context_cannot_be_classified_as_product_freeze(
             return json.dumps(browser_context(hidden=True, visibilityState="hidden"))
         return json.dumps(browser_context())
 
-    monkeypatch.setattr(qa, "_eval_text", evaluate)
-    monkeypatch.setattr(qa.canvas_motion, "motion_verdict", lambda *_a: pytest.fail("unmeasurable samples cannot grade"))
+    monkeypatch.setattr(qa_gpu, "_eval_text", evaluate)
+    monkeypatch.setattr(qa_gpu.canvas_motion, "motion_verdict", lambda *_a: pytest.fail("unmeasurable samples cannot grade"))
     result = check(tmp_path)
     assert result["verdict"] == "incomplete"
     assert "UNMEASURABLE" in result["reason"]
@@ -147,8 +148,8 @@ def test_unmeasurable_context_cannot_be_classified_as_product_freeze(
 def test_visible_context_preserves_existing_motion_verdict(
     verdict: str, gpu_stubs: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps(browser_context()))
-    monkeypatch.setattr(qa.canvas_motion, "motion_verdict", lambda *_a: (verdict, "existing motion verdict"))
+    monkeypatch.setattr(qa_gpu, "_eval_text", lambda *_a: json.dumps(browser_context()))
+    monkeypatch.setattr(qa_gpu.canvas_motion, "motion_verdict", lambda *_a: (verdict, "existing motion verdict"))
     result = check(tmp_path)
     assert result["verdict"] == verdict
     assert result["reason"] == "existing motion verdict"
@@ -158,7 +159,7 @@ def test_visible_context_preserves_existing_motion_verdict(
 def test_known_hidden_is_not_lost_when_other_context_fields_fail(
     gpu_stubs: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(qa, "_eval_text", lambda *_a: '{"hidden": true}')
+    monkeypatch.setattr(qa_gpu, "_eval_text", lambda *_a: '{"hidden": true}')
     result = check(tmp_path)
     assert result["verdict"] == "incomplete"
     assert result["samplingContext"]["ref"]["visibility"] == "hidden"
@@ -168,13 +169,13 @@ def test_both_pages_are_sampled_at_the_same_time(
     gpu_stubs: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     together = threading.Barrier(2, timeout=5)
-    plain = qa.capture_motion_frames
+    plain = qa_gpu.capture_motion_frames
 
     def capture(session: str, out_dir: Path, *, count: int, window_s: float) -> list[Path]:
         together.wait()  # Breaks when one side waits for the other to finish.
         return plain(session, out_dir, count=count, window_s=window_s)
 
-    monkeypatch.setattr(qa, "capture_motion_frames", capture)
-    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps(browser_context()))
-    monkeypatch.setattr(qa.canvas_motion, "motion_verdict", lambda *_a: ("pass", "same"))
+    monkeypatch.setattr(qa_gpu, "capture_motion_frames", capture)
+    monkeypatch.setattr(qa_gpu, "_eval_text", lambda *_a: json.dumps(browser_context()))
+    monkeypatch.setattr(qa_gpu.canvas_motion, "motion_verdict", lambda *_a: ("pass", "same"))
     assert check(tmp_path)["verdict"] == "pass"

@@ -85,7 +85,7 @@ function instrumentMotion() {
           const callback = args[0];
           if (typeof callback !== 'function') return Reflect.construct(Native, args, newTarget);
           let row = null;
-          function deliver(entries, observer) {
+          function deliver(entries) {
             let delivery = null, mutations = null, mutationReady = false;
             try {
               if (row && io.deliveryCount >= limits.deliveries) io.dropped.deliveries++;

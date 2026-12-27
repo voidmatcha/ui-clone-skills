@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from ui_clone.fast import qa
+from ui_clone.fast import qa, qa_page_state, qa_slice
 
 
 def state(source: str = "slide-a.webp", **fields: Any) -> dict[str, Any]:
@@ -21,19 +21,19 @@ def shot(before: dict[str, Any], after: dict[str, Any] | None = None) -> dict[st
 
 @pytest.mark.parametrize("other", [state("slide-b.webp"), state(opacity=0.5)])
 def test_mismatched_image_state_is_attribution_unverified(other: dict[str, Any]) -> None:
-    receipt = qa._image_phase_receipt(shot(state()), shot(state()), shot(other))
+    receipt = qa_page_state._image_phase_receipt(shot(state()), shot(state()), shot(other))
     assert receipt["status"] == "attribution-unverified"
     assert receipt["pixelVerdictUnchanged"] is True
 
 
 def test_image_change_during_screenshot_and_before_selfcal_are_unverified() -> None:
-    assert qa._image_phase_receipt(shot(state(), state("b")), shot(state()), shot(state()))["status"] == "attribution-unverified"
-    receipt = qa._image_phase_receipt(shot(state()), shot(state("b")), shot(state()))
+    assert qa_page_state._image_phase_receipt(shot(state(), state("b")), shot(state()), shot(state()))["status"] == "attribution-unverified"
+    receipt = qa_page_state._image_phase_receipt(shot(state()), shot(state("b")), shot(state()))
     assert "before self-calibration" in receipt["reason"]
 
 
 def test_equal_source_receipts_do_not_certify_active_slide_or_pixels() -> None:
-    receipt = qa._image_phase_receipt(shot(state()), shot(state()), shot(state()))
+    receipt = qa_page_state._image_phase_receipt(shot(state()), shot(state()), shot(state()))
     assert receipt["status"] == "observed-state-equal"
     assert "do not certify" in receipt["reason"]
 
@@ -41,18 +41,18 @@ def test_equal_source_receipts_do_not_certify_active_slide_or_pixels() -> None:
 def test_same_asset_served_from_a_different_origin_is_the_same_observed_state() -> None:
     ref = state("https://cdn.example.com/a/1b2c_logo.svg?v=3", bounds={"x": 18, "y": 14})
     impl = state("http://127.0.0.1:8700/assets/1b2c_logo.svg", bounds={"x": 18, "y": 14})
-    receipt = qa._image_phase_receipt(shot(ref), shot(ref), shot(impl))
+    receipt = qa_page_state._image_phase_receipt(shot(ref), shot(ref), shot(impl))
     assert receipt["status"] == "observed-state-equal"
 
 
 def test_background_url_and_other_asset_or_geometry_stay_unverified() -> None:
     ref = state('url("https://cdn.example.com/hero.jpg")', bounds={"x": 0})
     same = state('url("http://127.0.0.1:8700/img/hero.jpg")', bounds={"x": 0})
-    assert qa._image_phase_receipt(shot(ref), shot(ref), shot(same))["status"] == "observed-state-equal"
+    assert qa_page_state._image_phase_receipt(shot(ref), shot(ref), shot(same))["status"] == "observed-state-equal"
     other_file = state('url("http://127.0.0.1:8700/img/hero-2.jpg")', bounds={"x": 0})
     moved = state('url("http://127.0.0.1:8700/img/hero.jpg")', bounds={"x": 40})
     for impl in (other_file, moved):
-        assert qa._image_phase_receipt(shot(ref), shot(ref), shot(impl))["status"] == "attribution-unverified"
+        assert qa_page_state._image_phase_receipt(shot(ref), shot(ref), shot(impl))["status"] == "attribution-unverified"
 
 
 @pytest.mark.parametrize("incomplete", [
@@ -60,15 +60,15 @@ def test_background_url_and_other_asset_or_geometry_stay_unverified() -> None:
     state(sourceTruncated=True),
 ])
 def test_truncated_receipt_cannot_claim_equal_state(incomplete: dict[str, Any]) -> None:
-    assert qa._image_phase_receipt(shot(incomplete), shot(incomplete), shot(incomplete))["status"] == "attribution-unverified"
+    assert qa_page_state._image_phase_receipt(shot(incomplete), shot(incomplete), shot(incomplete))["status"] == "attribution-unverified"
 
 
 def test_unavailable_image_probe_is_explicit(monkeypatch: pytest.MonkeyPatch) -> None:
     def fail(*_args: Any) -> str:
         raise RuntimeError("unavailable")
 
-    monkeypatch.setattr(qa, "_eval_text", fail)
-    assert qa._visible_image_state("ref")["status"] == "unavailable"
+    monkeypatch.setattr(qa_page_state, "_eval_text", fail)
+    assert qa_page_state._visible_image_state("ref")["status"] == "unavailable"
 
 
 def test_generic_browser_probe_captures_background_and_filters_hidden_ancestor(
@@ -96,8 +96,8 @@ def test_generic_browser_probe_captures_background_and_filters_hidden_ancestor(
             check=True, capture_output=True, text=True, timeout=10,
         ).stdout
 
-    monkeypatch.setattr(qa, "_eval_text", evaluate)
-    receipt = qa._visible_image_state("synthetic")
+    monkeypatch.setattr(qa_page_state, "_eval_text", evaluate)
+    receipt = qa_page_state._visible_image_state("synthetic")
     assert receipt["status"] == "captured"
     assert [image["kind"] for image in receipt["images"]] == ["img", "img", "background"]
     assert receipt["images"][1]["source"] == "override.webp"
@@ -127,8 +127,8 @@ def test_image_probe_budgets_visible_nodes_without_hiding_total_scan_limit(
             check=True, capture_output=True, text=True, timeout=10,
         ).stdout
 
-    monkeypatch.setattr(qa, "_eval_text", evaluate)
-    receipt = qa._visible_image_state("synthetic")
+    monkeypatch.setattr(qa_page_state, "_eval_text", evaluate)
+    receipt = qa_page_state._visible_image_state("synthetic")
     assert receipt["truncated"] is truncated
     assert len(receipt["images"]) == (0 if truncated else 1)
 
@@ -150,10 +150,10 @@ def test_image_probe_observes_only_post_normalization_state(
         events.append("shot")
         return True
 
-    monkeypatch.setattr(qa, "normalize_perpetual_dom_animations", normalize)
-    monkeypatch.setattr(qa, "_visible_image_state", probe)
-    monkeypatch.setattr(qa, "_screenshot", screenshot)
-    captured, normalization, observed = qa._image_observed_screenshot("ref", tmp_path / "shot.png")
+    monkeypatch.setattr(qa_page_state, "normalize_perpetual_dom_animations", normalize)
+    monkeypatch.setattr(qa_page_state, "_visible_image_state", probe)
+    monkeypatch.setattr(qa_page_state, "_screenshot", screenshot)
+    captured, normalization, observed = qa_page_state._image_observed_screenshot("ref", tmp_path / "shot.png")
     assert captured and normalization == {"ok": True}
     assert observed["before"] == observed["after"]
     assert events == ["normalize", "probe", "shot", "probe"]
@@ -163,17 +163,17 @@ def test_image_probe_observes_only_post_normalization_state(
 def test_different_timed_slides_retain_pixel_failure_and_video_semantics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toggle: bool,
 ) -> None:
-    monkeypatch.setattr(qa, "_visible_image_state", lambda session: state(session + ".webp"))
-    monkeypatch.setattr(qa, "_visible_video_state", lambda _session: {"status": "captured", "videos": []})
-    monkeypatch.setattr(qa, "set_gpu_hidden", lambda *_args: None)
-    monkeypatch.setattr(qa, "live_canvas_rects", lambda *_args: [])
+    monkeypatch.setattr(qa_page_state, "_visible_image_state", lambda session: state(session + ".webp"))
+    monkeypatch.setattr(qa_slice, "_visible_video_state", lambda _session: {"status": "captured", "videos": []})
+    monkeypatch.setattr(qa_slice, "set_gpu_hidden", lambda *_args: None)
+    monkeypatch.setattr(qa_slice, "live_canvas_rects", lambda *_args: [])
 
     def capture(session: str, path: Path) -> bool:
         Image.new("RGB", (20, 20), "red" if session == "ref" else "blue").save(path)
         return True
 
-    monkeypatch.setattr(qa, "normalize_perpetual_dom_animations", lambda _session: {"ok": True})
-    monkeypatch.setattr(qa, "_screenshot", capture)
+    monkeypatch.setattr(qa_page_state, "normalize_perpetual_dom_animations", lambda _session: {"ok": True})
+    monkeypatch.setattr(qa_page_state, "_screenshot", capture)
     row = qa.capture_and_compare_slice(
         "ref", "impl", 0, width=20, slice_dir=tmp_path, toggle=toggle,
         gpu_selectors=[], gpu_surfaces=[], slice_threshold=0.03, ssim_threshold=0.9,

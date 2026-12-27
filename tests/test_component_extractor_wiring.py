@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ui_clone.fast import qa, scroll_driver
+from ui_clone.fast import qa, qa_browser, scroll_driver
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills" / "ui-reverse-engineering" / "scripts" / "extract-components.sh"
@@ -49,7 +49,7 @@ def test_component_capture_waits_for_intro_and_uses_active_scroll_driver(
 ) -> None:
     (tmp_path / "recon.json").write_text(json.dumps({"introSettleMs": intro_ms}))
     monkeypatch.delenv("UI_CLONE_COMPONENT_SETTLE_SECONDS", raising=False)
-    monkeypatch.setattr(qa.intro_readiness, "probe", lambda _: "intro-ready")
+    monkeypatch.setattr(qa_browser.intro_readiness, "probe", lambda _: "intro-ready")
     monkeypatch.delenv("UI_CLONE_INTRO_READY_TIMEOUT_MS", raising=False)
     events: list[object] = []
     position = 0
@@ -75,11 +75,11 @@ def test_component_capture_waits_for_intro_and_uses_active_scroll_driver(
             value = position
         return SimpleNamespace(returncode=0, stdout=json.dumps({"data": {"result": value}}))
 
-    monkeypatch.setattr(qa, "_run_agent_browser", browser)
+    monkeypatch.setattr(qa_browser, "_run_agent_browser", browser)
     monkeypatch.setattr(qa.time, "sleep", lambda delay: events.append(("wait", delay)))
     _run_settle(monkeypatch, tmp_path)
     assert events == [
-        ("wait", expected_wait), "ready", ("wait", qa.INTRO_SETTLE_POLL_MS / 1000), "ready", "height", ("scroll", 3000), ("wait", 2), "position",
+        ("wait", expected_wait), "ready", ("wait", qa_browser.INTRO_SETTLE_POLL_MS / 1000), "ready", "height", ("scroll", 3000), ("wait", 2), "position",
         ("scroll", 0), ("wait", 2), "position",
     ]
 

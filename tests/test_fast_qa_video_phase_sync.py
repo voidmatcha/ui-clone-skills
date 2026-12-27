@@ -11,7 +11,7 @@ from typing import Any, cast
 import pytest
 from PIL import Image
 
-from ui_clone.fast import qa
+from ui_clone.fast import qa, qa_calibration, qa_page_state, qa_report, qa_slice
 
 
 def _video(time: float = 0.5) -> dict[str, Any]:
@@ -38,12 +38,12 @@ def test_synced_video_keeps_pixel_verdict(
         Image.new("RGB", (20, 20), color).save(path)
         return True
 
-    monkeypatch.setattr(qa, "_visible_video_state", state)
-    monkeypatch.setattr(qa, "_seek_looping_video", seek)
-    monkeypatch.setattr(qa, "_screenshot", screenshot)
-    monkeypatch.setattr(qa, "normalize_perpetual_dom_animations", lambda _session: {"ok": True})
-    monkeypatch.setattr(qa, "_visible_image_state", lambda _session: {"status": "captured", "images": [], "truncated": False})
-    monkeypatch.setattr(qa, "live_canvas_rects", lambda *_args: [])
+    monkeypatch.setattr(qa_slice, "_visible_video_state", state)
+    monkeypatch.setattr(qa_page_state, "_seek_looping_video", seek)
+    monkeypatch.setattr(qa_page_state, "_screenshot", screenshot)
+    monkeypatch.setattr(qa_page_state, "normalize_perpetual_dom_animations", lambda _session: {"ok": True})
+    monkeypatch.setattr(qa_page_state, "_visible_image_state", lambda _session: {"status": "captured", "images": [], "truncated": False})
+    monkeypatch.setattr(qa_slice, "live_canvas_rects", lambda *_args: [])
     row = qa.capture_and_compare_slice(
         "ref", "impl", 0, width=20, slice_dir=tmp_path, toggle=False,
         gpu_selectors=[], gpu_surfaces=[], slice_threshold=0.03, ssim_threshold=0.90,
@@ -57,15 +57,16 @@ def test_synced_video_keeps_pixel_verdict(
 def test_seek_failure_is_unmeasurable_before_screenshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(qa, "_visible_video_state", lambda _session: {"status": "captured", "videos": [_video()]})
-    monkeypatch.setattr(qa, "_seek_looping_video", lambda *_args: {"ok": False, "reason": "seeked timeout"})
-    monkeypatch.setattr(qa, "_screenshot", lambda *_args: pytest.fail("must not sample unsynced video"))
+    monkeypatch.setattr(qa_slice, "_visible_video_state", lambda _session: {"status": "captured", "videos": [_video()]})
+    monkeypatch.setattr(qa_page_state, "_seek_looping_video", lambda *_args: {"ok": False, "reason": "seeked timeout"})
+    for module in (qa_page_state, qa_slice):
+        monkeypatch.setattr(module, "_screenshot", lambda *_args: pytest.fail("must not sample unsynced video"))
     row = qa.capture_and_compare_slice(
         "ref", "impl", 0, width=20, slice_dir=tmp_path, toggle=False,
         gpu_selectors=[], gpu_surfaces=[], slice_threshold=0.03, ssim_threshold=0.90,
     )
     assert row["pass"] is False
-    assert qa.slice_measurement_status(row) == "unmeasurable"
+    assert qa_report.slice_measurement_status(row) == "unmeasurable"
     assert "seek" in row["reason"]
 
 
@@ -73,8 +74,8 @@ def test_duration_mismatch_is_unmeasurable_without_seeking(monkeypatch: pytest.M
     def state(session: str) -> dict[str, Any]:
         return {"status": "captured", "videos": [{**_video(), "duration": 8.0 if session == "impl" else 12.0}]}
 
-    monkeypatch.setattr(qa, "_seek_looping_video", lambda *_args: pytest.fail("durations differ"))
-    receipt = qa.sync_looping_video_phase("ref", "impl", state("ref"), state("impl"))
+    monkeypatch.setattr(qa_page_state, "_seek_looping_video", lambda *_args: pytest.fail("durations differ"))
+    receipt = qa_page_state.sync_looping_video_phase("ref", "impl", state("ref"), state("impl"))
     assert receipt["status"] == "unmeasurable"
     assert receipt["reason"] == "looping-video duration mismatch"
 
@@ -82,7 +83,7 @@ def test_duration_mismatch_is_unmeasurable_without_seeking(monkeypatch: pytest.M
 def test_missing_looping_video_cannot_pass_without_sync() -> None:
     ref = {"status": "captured", "videos": [_video()]}
     impl: dict[str, Any] = {"status": "captured", "videos": []}
-    receipt = qa.sync_looping_video_phase("ref", "impl", ref, impl)
+    receipt = qa_page_state.sync_looping_video_phase("ref", "impl", ref, impl)
     assert receipt["status"] == "unmeasurable"
     assert receipt["reason"] == "looping-video missing on one side"
 
@@ -90,25 +91,25 @@ def test_missing_looping_video_cannot_pass_without_sync() -> None:
 def test_synced_video_mismatch_is_not_downgraded_to_noise_bound() -> None:
     row = {"pass": False, "diffFraction": 0.2, "selfCalibration": {"pass": True},
            "mediaPhase": {"status": "synced"}}
-    assert qa.needs_independent_calibration(row, 0.03, 0.9) is False
+    assert qa_calibration.needs_independent_calibration(row, 0.03, 0.9) is False
 
 
 def test_no_video_keeps_existing_capture_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[str] = []
-    monkeypatch.setattr(qa, "_visible_video_state", lambda _session: {"status": "captured", "videos": []})
-    monkeypatch.setattr(qa, "_seek_looping_video", lambda *_args: pytest.fail("no video to seek"))
+    monkeypatch.setattr(qa_slice, "_visible_video_state", lambda _session: {"status": "captured", "videos": []})
+    monkeypatch.setattr(qa_page_state, "_seek_looping_video", lambda *_args: pytest.fail("no video to seek"))
 
     def screenshot(session: str, path: Path) -> bool:
         calls.append(session)
         Image.new("RGB", (20, 20), (20, 20, 20)).save(path)
         return True
 
-    monkeypatch.setattr(qa, "_screenshot", screenshot)
-    monkeypatch.setattr(qa, "normalize_perpetual_dom_animations", lambda _session: {"ok": True})
-    monkeypatch.setattr(qa, "_visible_image_state", lambda _session: {"status": "captured", "images": [], "truncated": False})
-    monkeypatch.setattr(qa, "live_canvas_rects", lambda *_args: [])
+    monkeypatch.setattr(qa_page_state, "_screenshot", screenshot)
+    monkeypatch.setattr(qa_page_state, "normalize_perpetual_dom_animations", lambda _session: {"ok": True})
+    monkeypatch.setattr(qa_page_state, "_visible_image_state", lambda _session: {"status": "captured", "images": [], "truncated": False})
+    monkeypatch.setattr(qa_slice, "live_canvas_rects", lambda *_args: [])
     row = qa.capture_and_compare_slice(
         "ref", "impl", 0, width=20, slice_dir=tmp_path, toggle=False,
         gpu_selectors=[], gpu_surfaces=[], slice_threshold=0.03, ssim_threshold=0.90,
@@ -125,9 +126,9 @@ def _captured_seek_script(monkeypatch: pytest.MonkeyPatch) -> str:
         captured.append(script)
         return json.dumps({"ok": True})
 
-    monkeypatch.setattr(qa, "_eval_text", eval_text)
-    monkeypatch.setattr(qa, "_unwrap_eval_json", lambda raw: json.loads(raw))
-    qa._seek_looping_video("session", 0, 2.0)
+    monkeypatch.setattr(qa_page_state, "_eval_text", eval_text)
+    monkeypatch.setattr(qa_page_state, "_unwrap_eval_json", lambda raw: json.loads(raw))
+    qa_page_state._seek_looping_video("session", 0, 2.0)
     return captured[0]
 
 
@@ -199,8 +200,8 @@ def test_quantized_video_requires_identical_confirmed_frame(
                 "seekedEventObserved": True,
                 "lastPresentedTime": target - (0.04 if mode == "wrong-frame" else 0)}
 
-    monkeypatch.setattr(qa, "_seek_looping_video", seek)
-    receipt = qa.sync_looping_video_phase("ref", "impl", observed, observed)
+    monkeypatch.setattr(qa_page_state, "_seek_looping_video", seek)
+    receipt = qa_page_state.sync_looping_video_phase("ref", "impl", observed, observed)
     assert (receipt["status"] == "synced") is (mode == "same")
     if mode == "same":
         pair = receipt["pairs"][0]
@@ -240,8 +241,8 @@ def test_failed_seek_range_diagnosis_identifies_only_supported_side(
                 "currentTime": 0 if session == side else target, "readyState": 4,
                 "seeked": True, "paused": True, "seekableAfter": snapshot}
 
-    monkeypatch.setattr(qa, "_seek_looping_video", seek)
-    receipt = qa.sync_looping_video_phase("ref", "impl", observed, observed)
+    monkeypatch.setattr(qa_page_state, "_seek_looping_video", seek)
+    receipt = qa_page_state.sync_looping_video_phase("ref", "impl", observed, observed)
     assert receipt["status"] == "unmeasurable"
     assert calls == [("ref", 2.0), ("impl", 2.0)]
     assert ("outside reported seekable ranges" in receipt["reason"]) is diagnosed
@@ -256,22 +257,22 @@ def test_failed_seek_range_diagnosis_identifies_only_supported_side(
 @pytest.mark.parametrize("side", ["ref", "impl"])
 def test_a_seek_that_fails_on_one_page_names_the_page_and_both_times(monkeypatch: pytest.MonkeyPatch, side: str) -> None:
     observed = {"status": "captured", "videos": [_video()]}
-    monkeypatch.setattr(qa, "_seek_looping_video", lambda session, _index, target: {
+    monkeypatch.setattr(qa_page_state, "_seek_looping_video", lambda session, _index, target: {
         "ok": session != side, "reason": "Error: decoded frame timeout", "currentTime": target, "readyState": 4,
         "seeked": True, "paused": True, "lastPresentedTime": 1.5 if session == side else target})
-    reason = qa.sync_looping_video_phase("ref", "impl", observed, observed)["reason"]
+    reason = qa_page_state.sync_looping_video_phase("ref", "impl", observed, observed)["reason"]
     assert f"only {side} failed: asked for the frame at 2.000000 s it showed the one at 1.500000 s" in reason
     assert ("repaired film" in reason) is (side == "impl")
 
 
 def test_successful_seek_is_not_overridden_by_range_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
     observed = {"status": "captured", "videos": [_video()]}
-    monkeypatch.setattr(qa, "_seek_looping_video", lambda _session, _index, target: {
+    monkeypatch.setattr(qa_page_state, "_seek_looping_video", lambda _session, _index, target: {
         "ok": True, "currentTime": target, "readyState": 4, "seeked": True, "paused": True,
         "seekableAfter": {"status": "captured", "ranges": [[0, 0]],
                           "truncated": False, "targetCovered": False},
     })
-    receipt = qa.sync_looping_video_phase("ref", "impl", observed, observed)
+    receipt = qa_page_state.sync_looping_video_phase("ref", "impl", observed, observed)
     assert receipt["status"] == "synced"
     assert receipt["pairs"][0]["targetTime"] == 2.0
 
@@ -288,15 +289,15 @@ def _sync_reels(monkeypatch: pytest.MonkeyPatch, ref: list[dict[str, Any]], impl
         return {"ok": seek_ok, "reason": "seeked timeout", "currentTime": target, "readyState": 4,
                 "seeked": True, "paused": True}
 
-    monkeypatch.setattr(qa, "_seek_looping_video", seek)
+    monkeypatch.setattr(qa_page_state, "_seek_looping_video", seek)
     def evaluate(_session: str, script: str) -> str:
         calls.append("release" if "delete window.__uiCloneFilmHold" in script else "hold")
         return "true"
 
-    monkeypatch.setattr(qa, "_eval_text", evaluate)
-    receipt = qa.sync_looping_video_phase(
+    monkeypatch.setattr(qa_page_state, "_eval_text", evaluate)
+    receipt = qa_page_state.sync_looping_video_phase(
         "ref", "impl", {"status": "captured", "videos": ref}, {"status": "captured", "videos": impl})
-    qa._FILM_HOLDS.clear()
+    qa_page_state._FILM_HOLDS.clear()
     return receipt, calls
 
 
@@ -379,7 +380,44 @@ def test_script_reels_match_only_when_the_film_is_the_same(tmp_path: Path) -> No
                 sessions["reference"], sessions[name], 0, width=640, slice_dir=out, toggle=False,
                 gpu_selectors=[], gpu_surfaces=[], slice_threshold=0.03, ssim_threshold=0.90)
             assert (row["videoPhaseSync"]["status"], row["pass"]) == ("synced", expected)
-            assert qa._visible_video_state(sessions[name])["videos"][0]["paused"] is False
+            assert qa_page_state._visible_video_state(sessions[name])["videos"][0]["paused"] is False
+    finally:
+        for name in sessions:
+            browser(name, "close")
+
+
+@pytest.mark.skipif(not os.environ.get("UI_CLONE_CHROMIUM_PATH") or shutil.which("ffmpeg") is None
+                    or shutil.which("agent-browser") is None, reason="needs ffmpeg, agent-browser and UI_CLONE_CHROMIUM_PATH")
+def test_a_page_that_restarts_its_paused_films_is_still_compared(tmp_path: Path) -> None:
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=200x120:rate=30:duration=6",
+                    "-pix_fmt", "yuv420p", "-g", "15", str(tmp_path / "film.mp4")], check=True, timeout=60)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:size=200x120:rate=30:duration=6",
+                    "-pix_fmt", "yuv420p", "-g", "15", str(tmp_path / "other.mp4")], check=True, timeout=60)
+    sessions = {name: f"revive-{os.getpid()}-{name}" for name in ("film", "copy", "other")}
+
+    def browser(name: str, *args: str) -> str:
+        return subprocess.run(["agent-browser", "--session", sessions[name], *args],
+                              check=True, capture_output=True, text=True, timeout=60).stdout
+
+    def compare(name: str) -> dict[str, Any]:
+        out = tmp_path / f"out-{name}"
+        out.mkdir()
+        return qa.capture_and_compare_slice(
+            sessions["film"], sessions[name], 0, width=640, slice_dir=out, toggle=False,
+            gpu_selectors=[], gpu_surfaces=[], slice_threshold=0.03, ssim_threshold=0.90)
+
+    try:
+        for name in sessions:
+            page = tmp_path / f"{name}.html"
+            page.write_text(f"""<body style="margin:0"><video src="{'other' if name == 'other' else 'film'}.mp4" width="600" height="360" autoplay loop muted playsinline></video>
+<script>const film = document.querySelector('video'); setInterval(() => {{ if (film.paused) film.play().catch(() => {{}}); }}, 50)</script>""", encoding="utf-8")
+            browser(name, "--allow-file-access", "open", page.as_uri())
+            browser(name, "set", "viewport", "640", "480")
+        same, other = compare("copy"), compare("other")
+        assert same["pass"] is True and same["videoPhaseSync"]["status"] == "synced"
+        assert other["pass"] is False and other.get("status") != "unmeasurable"  # Another film is still a failure.
+        time.sleep(0.4)
+        assert "false" in browser("film", "eval", "document.querySelector('video').paused")  # The page has its film back.
     finally:
         for name in sessions:
             browser(name, "close")
@@ -438,9 +476,9 @@ process.stdout.write(JSON.stringify(found)); await browser.close();"""
                               capture_output=True, text=True, timeout=60, check=True)
         return list(json.loads(done.stdout))
 
-    monkeypatch.setattr(qa, "_eval_text", lambda _session, js: evaluate(js)[0])
-    state = qa._visible_video_state("ref")
+    monkeypatch.setattr(qa_page_state, "_eval_text", lambda _session, js: evaluate(js)[0])
+    state = qa_page_state._visible_video_state("ref")
     assert [(video["index"], video["bounds"]["width"]) for video in state["videos"]] == [(0, 200), (1, 200)]
-    names, found = evaluate(f"({qa._ALL_VIDEOS_JS}).map(video => video.title)", survey)
+    names, found = evaluate(f"({qa_page_state._ALL_VIDEOS_JS}).map(video => video.title)", survey)
     assert names == ["shadow", "light"]
     assert [row for row in found["findings"] if row["kind"] == "embedded"] == []

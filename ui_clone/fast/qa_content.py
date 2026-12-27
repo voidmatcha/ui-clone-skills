@@ -229,7 +229,7 @@ _IMAGES_JS = """(() => {
 
 def _basename(src: str) -> str:
     """Asset file name with url(), query, and fragment stripped; same idea as
-    qa._image_pair_signatures so clone-hosted copies pair with the reference."""
+    qa_page_state._image_pair_signatures so clone-hosted copies pair with the reference."""
     match = re.search(r"url\(\s*[\"']?([^\"')]+)", src)
     url = match.group(1) if match else src
     name = url.split("#", 1)[0].split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
@@ -473,11 +473,14 @@ def run_content_checks(
     """Run all content-fidelity checks against the two already-open,
     already-settled sessions. Scrolls internally as needed for lazy content
     and restores scroll to 0 before returning."""
+    from ui_clone.fast.qa import resolve_intro_settle_ms
     from ui_clone.fast.qa_text import check_text
 
-    del width, recon
+    del width
     rows: list[dict[str, Any]] = []
     rows.append(_typography_check(ref_session, impl_session))
     rows.append(_image_check(ref_session, impl_session))
-    rows.append(check_text(ref_session, impl_session, out_dir, entry=entry))
+    rows.append(check_text(ref_session, impl_session, out_dir, entry=entry,
+                           # A new visit shows the loader again, so wait as long as the slices do.
+                           intro_settle_ms=resolve_intro_settle_ms(recon)))
     return rows

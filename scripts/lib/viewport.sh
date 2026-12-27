@@ -21,6 +21,8 @@
 # Slow-load navigation recovery (see nav-recovery.sh).
 # shellcheck source=nav-recovery.sh
 . "$(dirname "${BASH_SOURCE[0]}")/nav-recovery.sh"
+# shellcheck source=python.sh
+. "$(dirname "${BASH_SOURCE[0]}")/python.sh"
 
 # Resolve the entry once per sweep, then recheck its identity on each fresh
 # browser visit. Never infer permission to click from the report alone.
@@ -30,7 +32,7 @@ ab_scroll_entry() {
     return 0
   fi
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 2
-  PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.scroll_entry "$@"
+  PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" ui_clone_python -m ui_clone.fast.scroll_entry "$@"
 }
 
 ab_unwrap_eval_number() {

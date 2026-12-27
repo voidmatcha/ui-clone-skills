@@ -19,9 +19,19 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from ui_clone.fast import qa
+from ui_clone.fast import (
+    checker_limits,
+    qa,
+    qa_browser,
+    qa_compare,
+    qa_gpu,
+    qa_health,
+    qa_page_state,
+    qa_report,
+    qa_slice,
+)
 
-REAL_VISIBLE_VIDEO_STATE = qa._visible_video_state
+REAL_VISIBLE_VIDEO_STATE = qa_page_state._visible_video_state
 
 
 @pytest.fixture(autouse=True)
@@ -30,8 +40,9 @@ def no_real_browser_in_unit_tests(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbidden(_args: list[str]) -> subprocess.CompletedProcess[str]:
         raise AssertionError("unexpected real agent-browser command in fast QA unit test")
 
-    monkeypatch.setattr(qa, "_run_agent_browser", forbidden)
-    monkeypatch.setattr(qa, "_visible_video_state", lambda _session: {"status": "captured", "videos": []})
+    for module in (qa, qa_browser, qa_gpu, qa_health):
+        monkeypatch.setattr(module, "_run_agent_browser", forbidden)
+    monkeypatch.setattr(qa_slice, "_visible_video_state", lambda _session: {"status": "captured", "videos": []})
 
 
 @pytest.mark.parametrize("returncode,output,category", [
@@ -51,9 +62,9 @@ def test_screenshot_failure_retains_bounded_diagnostic(
             path.write_bytes(output)
         return subprocess.CompletedProcess([], returncode, "stdout" * 500, "stderr" * 500)
 
-    monkeypatch.setattr(qa, "_run_agent_browser", fake_browser)
+    monkeypatch.setattr(qa_browser, "_run_agent_browser", fake_browser)
     assert qa._screenshot("ref-session", path) is False
-    diagnostic = json.loads(qa._screenshot_failure_path(path).read_text())
+    diagnostic = json.loads(qa_browser._screenshot_failure_path(path).read_text())
     assert diagnostic["session"] == "ref-session"
     assert diagnostic["target"] == str(path)
     assert diagnostic["returncode"] == returncode
@@ -73,9 +84,9 @@ def test_successful_screenshot_has_no_failure_sidecar(
         path.write_bytes(b"valid")
         return subprocess.CompletedProcess([], 0, "", "")
 
-    monkeypatch.setattr(qa, "_run_agent_browser", fake_browser)
+    monkeypatch.setattr(qa_browser, "_run_agent_browser", fake_browser)
     assert qa._screenshot("ref-session", path) is True
-    assert not qa._screenshot_failure_path(path).exists()
+    assert not qa_browser._screenshot_failure_path(path).exists()
 
 
 @pytest.mark.parametrize("dom", [False, True])
@@ -85,14 +96,14 @@ def test_slice_capture_failure_identifies_failed_side(
     def fake_shot(_session: str, path: Path) -> bool:
         failed = path.name.endswith("ref-dom.png" if dom else "ref.png")
         if failed:
-            qa._screenshot_failure_path(path).write_text('{"category":"command-failed"}')
+            qa_browser._screenshot_failure_path(path).write_text('{"category":"command-failed"}')
         return not failed
 
-    monkeypatch.setattr(qa, "_screenshot", fake_shot)
-    monkeypatch.setattr(qa, "normalize_perpetual_dom_animations", lambda _session: {"ok": True})
-    monkeypatch.setattr(qa, "_visible_image_state", lambda _session: {"status": "captured", "images": [], "truncated": False})
-    monkeypatch.setattr(qa, "_visible_video_state", lambda _session: {"status": "captured", "videos": []})
-    monkeypatch.setattr(qa, "set_gpu_hidden", lambda *_args: None)
+    monkeypatch.setattr(qa_page_state, "_screenshot", fake_shot)
+    monkeypatch.setattr(qa_page_state, "normalize_perpetual_dom_animations", lambda _session: {"ok": True})
+    monkeypatch.setattr(qa_page_state, "_visible_image_state", lambda _session: {"status": "captured", "images": [], "truncated": False})
+    monkeypatch.setattr(qa_slice, "_visible_video_state", lambda _session: {"status": "captured", "videos": []})
+    monkeypatch.setattr(qa_slice, "set_gpu_hidden", lambda *_args: None)
     row = qa.capture_and_compare_slice(
         "ref", "impl", 0, width=1440, slice_dir=tmp_path, toggle=dom,
         gpu_selectors=[], gpu_surfaces=[], slice_threshold=0.1,
@@ -122,11 +133,11 @@ def test_visible_video_receipt_preserves_pixel_failure_and_phase_uncertainty(
         Image.new("RGB", (20, 20), color).save(path)
         return True
 
-    monkeypatch.setattr(qa, "_visible_video_state", fake_video)
-    monkeypatch.setattr(qa, "_screenshot", fake_shot)
-    monkeypatch.setattr(qa, "normalize_perpetual_dom_animations", lambda _session: {"ok": True})
-    monkeypatch.setattr(qa, "_visible_image_state", lambda _session: {"status": "captured", "images": [], "truncated": False})
-    monkeypatch.setattr(qa, "live_canvas_rects", lambda *_args: [])
+    monkeypatch.setattr(qa_slice, "_visible_video_state", fake_video)
+    monkeypatch.setattr(qa_page_state, "_screenshot", fake_shot)
+    monkeypatch.setattr(qa_page_state, "normalize_perpetual_dom_animations", lambda _session: {"ok": True})
+    monkeypatch.setattr(qa_page_state, "_visible_image_state", lambda _session: {"status": "captured", "images": [], "truncated": False})
+    monkeypatch.setattr(qa_slice, "live_canvas_rects", lambda *_args: [])
     row = qa.capture_and_compare_slice(
         "ref", "impl", 0, width=20, slice_dir=tmp_path, toggle=False,
         gpu_selectors=[], gpu_surfaces=[], slice_threshold=0.03, ssim_threshold=0.90,
@@ -147,7 +158,7 @@ def test_visible_video_receipt_preserves_pixel_failure_and_phase_uncertainty(
 def test_visible_video_missing_from_implementation_is_not_phase_uncertainty() -> None:
     video = {"status": "captured", "videos": [{"currentTime": 1.0}]}
     empty = {"status": "captured", "videos": []}
-    receipt = qa._media_phase_receipt(video, video, empty, empty)
+    receipt = qa_page_state._media_phase_receipt(video, video, empty, empty)
     assert receipt["status"] == "reference-video-missing-in-implementation"
     assert receipt["pixelVerdictUnchanged"] is True
 
@@ -165,7 +176,7 @@ def test_visible_video_probe_parses_bounded_receipt_without_browser(
             "readyState": 4, "bounds": {"x": 0, "y": 0, "width": 120, "height": 80},
         }])
 
-    monkeypatch.setattr(qa, "_eval_text", fake_eval)
+    monkeypatch.setattr(qa_page_state, "_eval_text", fake_eval)
     receipt = REAL_VISIBLE_VIDEO_STATE("ref")
     assert receipt["status"] == "captured"
     assert receipt["videos"][0]["currentTime"] == 2.5
@@ -176,7 +187,7 @@ def test_visible_video_probe_parses_bounded_receipt_without_browser(
 def test_video_appearing_during_capture_is_not_reported_absent() -> None:
     empty = {"status": "captured", "videos": []}
     video = {"status": "captured", "videos": [{"currentTime": 0.1}]}
-    assert qa._media_phase_receipt(empty, video, empty, empty)["status"] == (
+    assert qa_page_state._media_phase_receipt(empty, video, empty, empty)["status"] == (
         "video-visibility-changed-during-capture"
     )
 
@@ -188,7 +199,7 @@ def test_scroll_to_uses_lenis_when_available(monkeypatch: pytest.MonkeyPatch) ->
         scripts.append(script)
         return "0"
 
-    monkeypatch.setattr(qa, "_eval_text", record_scroll)
+    monkeypatch.setattr(qa_browser, "_eval_text", record_scroll)
 
     qa._scroll_to("page", 900)
 
@@ -204,7 +215,7 @@ def test_doc_height_includes_lenis_limit(monkeypatch: pytest.MonkeyPatch) -> Non
         scripts.append(script)
         return "17504"
 
-    monkeypatch.setattr(qa, "_eval_text", record_height)
+    monkeypatch.setattr(qa_browser, "_eval_text", record_height)
 
     assert qa._doc_height("page") == 17504
     assert "l.limit + innerHeight" in scripts[0]
@@ -218,7 +229,7 @@ def test_element_scroll_driver_is_used_without_lenis_scrollto(monkeypatch: pytes
         scripts.append(script)
         return "1800"
 
-    monkeypatch.setattr(qa, "_eval_text", record_eval)
+    monkeypatch.setattr(qa_browser, "_eval_text", record_eval)
     qa._scroll_to("page", 1800)
     assert "scroller.scrollTop = y" in scripts[0]
     assert "el.scrollHeight > el.clientHeight" in scripts[0]
@@ -233,7 +244,7 @@ def test_doc_height_considers_virtual_scroll_container(monkeypatch: pytest.Monke
         scripts.append(script)
         return "42936"
 
-    monkeypatch.setattr(qa, "_eval_text", record_eval)
+    monkeypatch.setattr(qa_browser, "_eval_text", record_eval)
     assert qa._doc_height("page") == 42936
     assert "scroller ? scroller.scrollHeight : nativeHeight" in scripts[0]
     assert "locomotive.scroll.instance.limit.y" in scripts[0]
@@ -246,7 +257,7 @@ def test_locomotive_driver_is_consistent_across_qa_probes(monkeypatch: pytest.Mo
         scripts.append(script)
         return "1800"
 
-    monkeypatch.setattr(qa, "_eval_text", record_eval)
+    monkeypatch.setattr(qa_browser, "_eval_text", record_eval)
     qa._scroll_to("page", 1800)
     qa._doc_height("page")
     assert qa._scroll_position("page") == 1800
@@ -266,7 +277,7 @@ def test_gpu_rects_for_slice_projects_and_clips_to_viewport() -> None:
     ]
     # width == reference width (1440): no scaling, slice starts at scroll=600,
     # so the bbox (500-800 in doc coords) should clip to [0, 200] in the slice.
-    rects = qa.gpu_rects_for_slice(
+    rects = qa_compare.gpu_rects_for_slice(
         gpu_surfaces, width=1440, scroll_offset=600, viewport_height=900
     )
     assert rects == [(100, 0, 300, 200)]
@@ -274,14 +285,14 @@ def test_gpu_rects_for_slice_projects_and_clips_to_viewport() -> None:
 
 def test_gpu_rects_for_slice_scales_for_narrower_width() -> None:
     gpu_surfaces = [{"bbox": {"x": 0, "y": 0, "width": 1440, "height": 100}}]
-    rects = qa.gpu_rects_for_slice(gpu_surfaces, width=720, scroll_offset=0, viewport_height=900)
+    rects = qa_compare.gpu_rects_for_slice(gpu_surfaces, width=720, scroll_offset=0, viewport_height=900)
     # scale = 720/1440 = 0.5
     assert rects == [(0, 0, 720, 50)]
 
 
 def test_gpu_rects_for_slice_drops_offscreen_surfaces() -> None:
     gpu_surfaces = [{"bbox": {"x": 0, "y": 5000, "width": 100, "height": 100}}]
-    rects = qa.gpu_rects_for_slice(gpu_surfaces, width=1440, scroll_offset=0, viewport_height=900)
+    rects = qa_compare.gpu_rects_for_slice(gpu_surfaces, width=1440, scroll_offset=0, viewport_height=900)
     assert rects == []
 
 
@@ -291,7 +302,7 @@ def test_gpu_rects_for_slice_ignores_malformed_bbox() -> None:
         {"nobbox": True},
         {"bbox": {"x": "nan-ish"}},
     ]
-    rects = qa.gpu_rects_for_slice(gpu_surfaces, width=1440, scroll_offset=0, viewport_height=900)
+    rects = qa_compare.gpu_rects_for_slice(gpu_surfaces, width=1440, scroll_offset=0, viewport_height=900)
     assert rects == []
 
 
@@ -299,13 +310,13 @@ def test_paint_mask_paints_identical_rect_on_both_images() -> None:
     ref = Image.new("RGB", (100, 100), (255, 0, 0))
     impl = Image.new("RGB", (100, 100), (0, 255, 0))
     rects = [(10, 10, 50, 50)]
-    ref_masked = qa.paint_mask(ref, rects)
-    impl_masked = qa.paint_mask(impl, rects)
+    ref_masked = qa_compare.paint_mask(ref, rects)
+    impl_masked = qa_compare.paint_mask(impl, rects)
     ref_arr = np.asarray(ref_masked)
     impl_arr = np.asarray(impl_masked)
     # Inside the masked rect both sides are now identical (mask color).
     assert np.array_equal(ref_arr[15:45, 15:45], impl_arr[15:45, 15:45])
-    assert tuple(ref_arr[20, 20]) == qa.MASK_COLOR
+    assert tuple(ref_arr[20, 20]) == qa_compare.MASK_COLOR
     # Outside the mask, original colors are untouched.
     assert tuple(ref_arr[90, 90]) == (255, 0, 0)
     assert tuple(impl_arr[90, 90]) == (0, 255, 0)
@@ -313,7 +324,7 @@ def test_paint_mask_paints_identical_rect_on_both_images() -> None:
 
 def test_paint_mask_no_rects_returns_unmodified_copy() -> None:
     img = Image.new("RGB", (10, 10), (1, 2, 3))
-    out = qa.paint_mask(img, [])
+    out = qa_compare.paint_mask(img, [])
     assert np.array_equal(np.asarray(out), np.asarray(img))
     assert out is not img
 
@@ -325,13 +336,13 @@ def test_paint_mask_no_rects_returns_unmodified_copy() -> None:
 
 def test_pixel_diff_fraction_identical_is_zero() -> None:
     a = np.random.default_rng(0).random((20, 20, 3)).astype(np.float32)
-    assert qa.pixel_diff_fraction(a, a.copy()) == 0.0
+    assert qa_compare.pixel_diff_fraction(a, a.copy()) == 0.0
 
 
 def test_pixel_diff_fraction_detects_full_mismatch() -> None:
     a = np.zeros((10, 10, 3), dtype=np.float32)
     b = np.ones((10, 10, 3), dtype=np.float32)
-    assert qa.pixel_diff_fraction(a, b, threshold=0.1) == 1.0
+    assert qa_compare.pixel_diff_fraction(a, b, threshold=0.1) == 1.0
 
 
 def test_pixel_diff_fraction_tolerates_small_noise_below_fuzz() -> None:
@@ -339,14 +350,14 @@ def test_pixel_diff_fraction_tolerates_small_noise_below_fuzz() -> None:
     a = rng.random((10, 10, 3)).astype(np.float32) * 0.5
     noise = (rng.random((10, 10, 3)).astype(np.float32) - 0.5) * 0.01
     b = np.clip(a + noise, 0.0, 1.0)
-    assert qa.pixel_diff_fraction(a, b, threshold=qa.PIXEL_FUZZ) == 0.0
+    assert qa_compare.pixel_diff_fraction(a, b, threshold=qa_compare.PIXEL_FUZZ) == 0.0
 
 
 def test_pixel_diff_fraction_shape_mismatch_raises() -> None:
     a = np.zeros((10, 10, 3), dtype=np.float32)
     b = np.zeros((5, 5, 3), dtype=np.float32)
     try:
-        qa.pixel_diff_fraction(a, b)
+        qa_compare.pixel_diff_fraction(a, b)
     except ValueError:
         pass
     else:
@@ -468,7 +479,7 @@ def test_compare_slice_rejects_unstable_reference_calibration(tmp_path: Path) ->
     )
     assert result["selfCalibration"]["pass"] is False
     assert result["pass"] is False
-    assert qa.slice_measurement_status(result) == "unmeasurable"
+    assert qa_report.slice_measurement_status(result) == "unmeasurable"
 
 
 def test_rendered_reference_instability_is_unmeasurable() -> None:
@@ -477,8 +488,8 @@ def test_rendered_reference_instability_is_unmeasurable() -> None:
         "rendered": {"selfCalibration": {"pass": False, "diffFraction": 0.31}},
         "pass": False,
     }
-    assert qa.slice_measurement_status(row) == "unmeasurable"
-    assert qa.failed_reference_calibration(row) == row["rendered"]["selfCalibration"]
+    assert qa_report.slice_measurement_status(row) == "unmeasurable"
+    assert checker_limits.failed_reference_calibration(row) == row["rendered"]["selfCalibration"]
 
 
 # --------------------------------------------------------------------------
@@ -537,7 +548,7 @@ def test_section_quick_separates_unstable_reference_from_measured_failure() -> N
     assert rows[0]["status"] == "unmeasurable" and rows[0]["pass"] is False
     assert rows[0]["unmeasurableOffsets"] == [0]
     assert rows[1]["status"] == "fail" and rows[1]["diffPath"] == "choose-diff.png"
-    worst = qa.worst_slices({"1440": {"width": 1440, "slices": [unstable, stable]}})
+    worst = qa_report.worst_slices({"1440": {"width": 1440, "slices": [unstable, stable]}})
     assert [row["offset"] for row in worst] == [1200]
     report = qa.build_report("demo", "https://ref.test", "http://impl.test", {
         "1440": {
@@ -683,12 +694,12 @@ def test_evidence_backed_frame_resolution_can_pass(updates: dict[str, Any], verd
     {"opaqueFrameInspectionStatus": "unresolved", "opaqueFrameInspections": [None]},
 ])
 def test_unknown_or_malformed_frame_inventory_is_incomplete(recon: dict[str, Any]) -> None:
-    assert qa.opaque_frame_summary(recon)["pass"] is False
+    assert qa_report.opaque_frame_summary(recon)["pass"] is False
 
 
 def test_explicit_no_opaque_frames_has_no_extra_gate() -> None:
-    assert qa.opaque_frame_summary({"opaqueFrameInspectionStatus": "not-required", "opaqueFrameInspections": []})["pass"] is True
-    assert qa.opaque_frame_summary(None)["status"] == "not-recorded"
+    assert qa_report.opaque_frame_summary({"opaqueFrameInspectionStatus": "not-required", "opaqueFrameInspections": []})["pass"] is True
+    assert qa_report.opaque_frame_summary(None)["status"] == "not-recorded"
 
 
 @pytest.mark.parametrize("recon", [None, {"gpuSurfaces": []}])
@@ -715,7 +726,7 @@ def test_worst_slices_sorted_descending_and_limited() -> None:
             "slices": [{"offset": 0, "diffFraction": 0.3}],
         },
     }
-    worst = qa.worst_slices(width_reports, limit=2)
+    worst = qa_report.worst_slices(width_reports, limit=2)
     assert [row["diffFraction"] for row in worst] == [0.5, 0.3]
 
 
@@ -726,7 +737,7 @@ def test_worst_slices_skips_failed_captures_with_none_diff() -> None:
             "slices": [{"offset": 0, "diffFraction": None, "reason": "screenshot capture failed"}],
         }
     }
-    assert qa.worst_slices(width_reports) == []
+    assert qa_report.worst_slices(width_reports) == []
 
 
 def test_build_markdown_includes_component_and_status() -> None:
@@ -1038,8 +1049,8 @@ def test_wait_intro_settle_observes_readiness_after_recon(monkeypatch: pytest.Mo
     def evaluate(_session: str, script: str) -> str:
         probes.append(script)
         return '{"ready":true,"overlays":[]}'
-    monkeypatch.setattr(qa, "_eval_text", evaluate)
-    monkeypatch.setattr(qa, "_screenshot", lambda *_a: pytest.fail("stable pixels are not readiness"))
+    monkeypatch.setattr(qa_browser, "_eval_text", evaluate)
+    monkeypatch.setattr(qa_browser, "_screenshot", lambda *_a: pytest.fail("stable pixels are not readiness"))
     slept: list[float] = []
     monkeypatch.setattr(qa.time, "sleep", lambda seconds: slept.append(seconds))
     assert qa.wait_intro_settle("sess", tmp_path, settle_ms=1200) is True
@@ -1049,7 +1060,7 @@ def test_wait_intro_settle_observes_readiness_after_recon(monkeypatch: pytest.Mo
 
 def test_wait_intro_settle_requires_two_clear_observations(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     samples = iter([False, True, False, True, True])
-    monkeypatch.setattr(qa, "_eval_text", lambda *_a: json.dumps({"ready": next(samples), "overlays": []}))
+    monkeypatch.setattr(qa_browser, "_eval_text", lambda *_a: json.dumps({"ready": next(samples), "overlays": []}))
     monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
     assert qa.wait_intro_settle("sess", tmp_path, settle_ms=None) is True
     receipt = json.loads((tmp_path / "intro-readiness.json").read_text())
@@ -1075,7 +1086,7 @@ def test_corrupt_motion_receipt_is_unmeasurable(
 def test_incomplete_completion_never_keeps_pass_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(qa.motion_receipts, "final_completion", lambda *_a: {
+    monkeypatch.setattr(qa_report.motion_receipts, "final_completion", lambda *_a: {
         "tier": "INCOMPLETE", "incompleteReasons": ["applicable splash failed"],
     })
     report = {"component": "story", "pass": True, "widths": {}, "verdict": "PASS"}
@@ -1106,6 +1117,7 @@ def test_run_width_repeated_slices_guard(
     monkeypatch.setattr(qa, "_open_at_width", lambda *_a: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _s: 390)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
     monkeypatch.setattr(qa, "_doc_height", lambda _s: 900.0 if mode == "flat_short" else
                         2700.0 if mode in ("near_same", "sparse_distinct") else 6773.0)
@@ -1190,18 +1202,19 @@ def test_a_slice_without_a_picture_gives_the_reason_of_the_slice() -> None:
 def test_run_width_without_recon_skips_sections_and_gpu(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     # Fully mock the agent-browser boundary so run_width exercises only its
     # own control flow (recon=None -> no sections, no GPU rects).
-    monkeypatch.setattr(qa, "_set_viewport", lambda *a, **k: None)
-    monkeypatch.setattr(qa, "_open", lambda *a, **k: None)
-    monkeypatch.setattr(qa, "_reload", lambda *a, **k: None)
+    monkeypatch.setattr(qa_browser, "_set_viewport", lambda *a, **k: None)
+    monkeypatch.setattr(qa_browser, "_open", lambda *a, **k: None)
+    monkeypatch.setattr(qa_browser, "_reload", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
-    monkeypatch.setattr(qa, "live_canvas_rects", lambda session, selectors: [])
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
+    monkeypatch.setattr(qa_slice, "live_canvas_rects", lambda session, selectors: [])
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: False)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
     monkeypatch.setattr(
-        qa,
+        qa_page_state,
         "normalize_perpetual_dom_animations",
         lambda session: {"found": 0, "normalized": 0, "ok": True},
     )
@@ -1214,7 +1227,7 @@ def test_run_width_without_recon_skips_sections_and_gpu(monkeypatch: pytest.Monk
         Image.new("RGB", (1440, 900), (5, 5, 5)).save(path)
         return True
 
-    monkeypatch.setattr(qa, "_screenshot", fake_screenshot)
+    monkeypatch.setattr(qa_page_state, "_screenshot", fake_screenshot)
 
     report = qa.run_width(
         "ref-sess",
@@ -1239,6 +1252,7 @@ def test_run_width_stops_when_virtual_scroll_does_not_advance(
     monkeypatch.setattr(qa, "_open_at_width", lambda *a: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _session: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a: None)
     monkeypatch.setattr(qa, "_doc_height", lambda _session: 42936.0)
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda *a: False)
@@ -1327,6 +1341,7 @@ def test_run_width_marks_uncovered_virtual_content_without_erasing_top_slice(
     monkeypatch.setattr(qa, "_open_at_width", lambda *a: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _session: 390)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a: None)
     monkeypatch.setattr(qa, "_doc_height", lambda _session: 900.0)
     monkeypatch.setattr(qa, "observed_section_extent", lambda *a: {
@@ -1360,6 +1375,7 @@ def test_scroll_coverage_lists_only_captured_offsets_after_driver_stalls(
     monkeypatch.setattr(qa, "_open_at_width", lambda *a: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda _session: 390)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a: None)
     monkeypatch.setattr(qa, "_doc_height", lambda _session: 2700.0)
     monkeypatch.setattr(qa, "observed_section_extent", lambda *a: {
@@ -1405,13 +1421,13 @@ def test_check_gpu_surface_is_incomplete_without_selector(tmp_path: Path) -> Non
 def test_check_gpu_surface_compares_the_region_not_the_selector(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A clone's canvas rarely keeps the original selector path; the check
     crops the same screen region on both sides instead of requiring it."""
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
-    monkeypatch.setattr(qa, "gpu_sample_context", lambda _s: {
+    monkeypatch.setattr(qa_gpu, "wait_intro_settle", lambda *_a: True)
+    monkeypatch.setattr(qa_gpu, "gpu_sample_context", lambda _s: {
         "status": "observed", "hidden": False, "visibilityState": "visible",
     })
-    monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa_gpu, "_open_at_width", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
-    monkeypatch.setattr(qa, "_scroll_to", lambda *a, **k: None)
+    monkeypatch.setattr(qa_gpu, "_scroll_to", lambda *a, **k: None)
     monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
 
     def no_selector_gate(*_a: object) -> bool:
@@ -1428,8 +1444,8 @@ def test_check_gpu_surface_compares_the_region_not_the_selector(monkeypatch: pyt
             paths.append(path)
         return paths
 
-    monkeypatch.setattr(qa, "capture_motion_frames", fake_frames)
-    monkeypatch.setattr(qa, "surface_viewport_rect", lambda *args: {"x": 0, "y": 0, "width": 1440, "height": 600})
+    monkeypatch.setattr(qa_gpu, "capture_motion_frames", fake_frames)
+    monkeypatch.setattr(qa_gpu, "surface_viewport_rect", lambda *args: {"x": 0, "y": 0, "width": 1440, "height": 600})
     surface = {
         "selector": "#hero-canvas",
         "bbox": {"x": 0, "y": 0, "width": 1440, "height": 600},
@@ -1452,8 +1468,8 @@ def test_fixed_surface_is_masked_across_its_section() -> None:
         "fixed": True,
         "range": {"top": 0, "bottom": 2700},
     }
-    inside = qa.gpu_rects_for_slice([surface], width=1440, scroll_offset=1800, viewport_height=900)
-    outside = qa.gpu_rects_for_slice([surface], width=1440, scroll_offset=2700, viewport_height=900)
+    inside = qa_compare.gpu_rects_for_slice([surface], width=1440, scroll_offset=1800, viewport_height=900)
+    outside = qa_compare.gpu_rects_for_slice([surface], width=1440, scroll_offset=2700, viewport_height=900)
     assert inside == [(0, 0, 1440, 633)]
     assert outside == []
 
@@ -1475,9 +1491,9 @@ def test_align_reference_variant_reloads_until_theme_matches(monkeypatch: pytest
         Image.new("RGB", (64, 40), color).save(path)
         return True
 
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
-    monkeypatch.setattr(qa, "_reload", fake_reload)
-    monkeypatch.setattr(qa, "_screenshot", fake_screenshot)
+    monkeypatch.setattr(qa_browser, "wait_intro_settle", lambda *_a: True)
+    monkeypatch.setattr(qa_browser, "_reload", fake_reload)
+    monkeypatch.setattr(qa_browser, "_screenshot", fake_screenshot)
     monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
     result = qa.align_reference_variant("ref", "impl", tmp_path, 0)
     assert result["aligned"] is True
@@ -1495,7 +1511,8 @@ def test_missing_section_selector_does_not_fail_width(monkeypatch: pytest.Monkey
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
-    monkeypatch.setattr(qa, "live_canvas_rects", lambda session, selectors: [])
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
+    monkeypatch.setattr(qa_slice, "live_canvas_rects", lambda session, selectors: [])
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: False)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
@@ -1504,7 +1521,7 @@ def test_missing_section_selector_does_not_fail_width(monkeypatch: pytest.Monkey
     monkeypatch.setattr(qa, "_doc_height", lambda session: 900.0)
     monkeypatch.setattr(qa, "_scroll_position", lambda session: 0.0)
     monkeypatch.setattr(
-        qa,
+        qa_page_state,
         "normalize_perpetual_dom_animations",
         lambda session: {"found": 0, "normalized": 0, "ok": True},
     )
@@ -1517,7 +1534,7 @@ def test_missing_section_selector_does_not_fail_width(monkeypatch: pytest.Monkey
         Image.new("RGB", (1440, 900), (5, 5, 5)).save(path)
         return True
 
-    monkeypatch.setattr(qa, "_screenshot", fake_screenshot)
+    monkeypatch.setattr(qa_page_state, "_screenshot", fake_screenshot)
     report = qa.run_width(
         "ref-sess",
         "impl-sess",
@@ -1551,18 +1568,18 @@ def test_slice_checks_dom_layer_and_rendered_canvas_separately(monkeypatch: pyte
         Image.new("RGB", (200, 100), color).save(path)
         return True
 
-    monkeypatch.setattr(qa, "set_gpu_hidden", fake_hidden)
-    monkeypatch.setattr(qa, "_screenshot", fake_screenshot)
+    monkeypatch.setattr(qa_slice, "set_gpu_hidden", fake_hidden)
+    monkeypatch.setattr(qa_page_state, "_screenshot", fake_screenshot)
     media_calls = {"ref": 0, "impl": 0}
 
     def fake_video(session: str) -> dict[str, Any]:
         media_calls[session] += 1
         return {"status": "captured", "videos": [{"src": "clip.mp4", "currentTime": media_calls[session]}]}
 
-    monkeypatch.setattr(qa, "_visible_video_state", fake_video)
-    monkeypatch.setattr(qa, "live_canvas_rects", lambda session, selectors: [(0, 0, 200, 100)])
+    monkeypatch.setattr(qa_slice, "_visible_video_state", fake_video)
+    monkeypatch.setattr(qa_slice, "live_canvas_rects", lambda session, selectors: [(0, 0, 200, 100)])
     monkeypatch.setattr(
-        qa,
+        qa_page_state,
         "normalize_perpetual_dom_animations",
         lambda session: {"found": 0, "normalized": 0, "ok": True},
     )
@@ -1582,6 +1599,7 @@ def test_unaligned_variant_makes_palette_inconclusive(monkeypatch: pytest.Monkey
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
@@ -1623,9 +1641,9 @@ def test_align_rejects_a_neighbouring_theme(monkeypatch: pytest.MonkeyPatch, tmp
         Image.new("RGB", (64, 40), color).save(path)
         return True
 
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
-    monkeypatch.setattr(qa, "_reload", fake_reload)
-    monkeypatch.setattr(qa, "_screenshot", fake_screenshot)
+    monkeypatch.setattr(qa_browser, "wait_intro_settle", lambda *_a: True)
+    monkeypatch.setattr(qa_browser, "_reload", fake_reload)
+    monkeypatch.setattr(qa_browser, "_screenshot", fake_screenshot)
     monkeypatch.setattr(qa.time, "sleep", lambda _s: None)
     result = qa.align_reference_variant("ref", "impl", tmp_path, 0)
     assert result["aligned"] is True
@@ -1788,29 +1806,29 @@ def test_gpu_liveness_rejects_dead_canvas_over_a_shader() -> None:
     sun with CSS; frame checks passed. A live context must cover the region."""
     ref = {"contextType": "WEBGL2", "bbox": {"x": 0, "y": 420, "width": 1440, "height": 1718}}
     dead = [{"surface": "CANVAS_UNKNOWN", "rect": {"x": 0, "y": 420, "w": 1440, "h": 1718}}]
-    live, why = qa.gpu_liveness(ref, dead)
+    live, why = qa_gpu.gpu_liveness(ref, dead)
     assert live is False
     assert "CANVAS_UNKNOWN" in why
-    ok, _ = qa.gpu_liveness(ref, [{"surface": "WEBGL2", "rect": {"x": 0, "y": 500, "w": 1440, "h": 1600}}])
+    ok, _ = qa_gpu.gpu_liveness(ref, [{"surface": "WEBGL2", "rect": {"x": 0, "y": 500, "w": 1440, "h": 1600}}])
     assert ok is True
 
 
 def test_gpu_liveness_ignores_far_canvases_and_2d_references() -> None:
     ref = {"contextType": "WEBGL2", "bbox": {"x": 0, "y": 0, "width": 1440, "height": 900}}
     far = [{"surface": "WEBGL2", "rect": {"x": 0, "y": 5000, "w": 1440, "h": 900}}]
-    assert qa.gpu_liveness(ref, far)[0] is False
-    assert qa.gpu_liveness({"contextType": "CANVAS2D", "bbox": {}}, [])[0] is True
+    assert qa_gpu.gpu_liveness(ref, far)[0] is False
+    assert qa_gpu.gpu_liveness({"contextType": "CANVAS2D", "bbox": {}}, [])[0] is True
 
 
 def test_gpu_liveness_uses_live_reference_rect_at_matching_scroll_state() -> None:
     ref = {"contextType": "WEBGL2", "bbox": {"x": 0, "y": 17808, "width": 1440, "height": 900}}
     impl = [{"surface": "WEBGL2", "rect": {"x": 0, "y": 161, "w": 1440, "h": 900}}]
-    assert qa.gpu_liveness(ref, impl)[0] is False
-    assert qa.gpu_liveness(
+    assert qa_gpu.gpu_liveness(ref, impl)[0] is False
+    assert qa_gpu.gpu_liveness(
         ref, impl, live_reference_rect={"x": 0, "y": 161, "width": 1440, "height": 900},
     )[0] is True
     shifted = [{"surface": "WEBGL2", "rect": {"x": 0, "y": 1061, "w": 1440, "h": 900}}]
-    live, reason = qa.gpu_liveness(
+    live, reason = qa_gpu.gpu_liveness(
         ref, shifted, live_reference_rect={"x": 0, "y": 161, "width": 1440, "height": 900},
     )
     assert live is False
@@ -1826,11 +1844,11 @@ def test_gpu_liveness_does_not_credit_an_unrelated_overlapping_canvas() -> None:
         {"selector": "canvas.orbit", "surface": "WEBGL2",
          "rect": {"x": 0, "y": 1061, "w": 1440, "h": 900}},
     ]
-    live, reason = qa.gpu_liveness(ref, surfaces, live_reference_rect=live_rect)
+    live, reason = qa_gpu.gpu_liveness(ref, surfaces, live_reference_rect=live_rect)
     assert live is False
     assert "y=+900px" in reason
     surfaces[1]["rect"]["y"] = 161
-    assert qa.gpu_liveness(ref, surfaces, live_reference_rect=live_rect)[0] is True
+    assert qa_gpu.gpu_liveness(ref, surfaces, live_reference_rect=live_rect)[0] is True
 
 
 def test_impl_gpu_surfaces_samples_requested_scroll_offset(
@@ -1838,12 +1856,12 @@ def test_impl_gpu_surfaces_samples_requested_scroll_offset(
 ) -> None:
     commands: list[list[str]] = []
     scrolls: list[float] = []
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
-    monkeypatch.setattr(qa, "_run_agent_browser", lambda args: commands.append(args))
-    monkeypatch.setattr(qa, "_set_viewport", lambda *_args: None)
-    monkeypatch.setattr(qa, "_reload", lambda *_args: None)
-    monkeypatch.setattr(qa, "_scroll_to", lambda _session, offset: scrolls.append(offset))
-    monkeypatch.setattr(qa, "_eval_text", lambda *_args: '{"surfaces":[{"surface":"WEBGL2","rect":{"x":0,"y":161,"w":1440,"h":900}}]}')
+    monkeypatch.setattr(qa_gpu, "wait_intro_settle", lambda *_a: True)
+    monkeypatch.setattr(qa_gpu, "_run_agent_browser", lambda args: commands.append(args))
+    monkeypatch.setattr(qa_gpu, "_set_viewport", lambda *_args: None)
+    monkeypatch.setattr(qa_gpu, "_reload", lambda *_args: None)
+    monkeypatch.setattr(qa_gpu, "_scroll_to", lambda _session, offset: scrolls.append(offset))
+    monkeypatch.setattr(qa_gpu, "_eval_text", lambda *_args: '{"surfaces":[{"surface":"WEBGL2","rect":{"x":0,"y":161,"w":1440,"h":900}}]}')
     monkeypatch.setattr(qa.time, "sleep", lambda *_args: None)
     surfaces = qa.impl_gpu_surfaces("gpu-test", "http://impl.test", tmp_path / "init.js", 0, scroll_y=17658.0)
     assert surfaces is not None and surfaces[0]["surface"] == "WEBGL2"
@@ -1855,17 +1873,17 @@ def test_impl_gpu_surfaces_samples_requested_scroll_offset(
 def test_impl_gpu_surfaces_waits_for_delayed_gpu_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
-    monkeypatch.setattr(qa, "_run_agent_browser", lambda *_args: None)
-    monkeypatch.setattr(qa, "_set_viewport", lambda *_args: None)
-    monkeypatch.setattr(qa, "_reload", lambda *_args: None)
-    monkeypatch.setattr(qa, "_scroll_to", lambda *_args: None)
+    monkeypatch.setattr(qa_gpu, "wait_intro_settle", lambda *_a: True)
+    monkeypatch.setattr(qa_gpu, "_run_agent_browser", lambda *_args: None)
+    monkeypatch.setattr(qa_gpu, "_set_viewport", lambda *_args: None)
+    monkeypatch.setattr(qa_gpu, "_reload", lambda *_args: None)
+    monkeypatch.setattr(qa_gpu, "_scroll_to", lambda *_args: None)
     monkeypatch.setattr(qa.time, "sleep", lambda *_args: None)
     samples = iter([
         '{"surfaces":[{"surface":"CANVAS_UNKNOWN","rect":{"x":0,"y":161,"w":1440,"h":900}}]}',
         '{"surfaces":[{"surface":"WEBGL2","rect":{"x":0,"y":161,"w":1440,"h":900}}]}',
     ])
-    monkeypatch.setattr(qa, "_eval_text", lambda *_args: next(samples))
+    monkeypatch.setattr(qa_gpu, "_eval_text", lambda *_args: next(samples))
     surfaces = qa.impl_gpu_surfaces(
         "gpu-delayed", "http://impl.test", tmp_path / "init.js", 0,
         scroll_y=17658.0, target_rect={"x": 0, "y": 161, "width": 1440, "height": 900},
@@ -1879,15 +1897,15 @@ def test_impl_gpu_surfaces_waits_for_delayed_gpu_context(
 
 
 def test_check_impl_reachable_pass() -> None:
-    result = qa.check_impl_reachable(200, "<html>hi</html>")
+    result = qa_health.check_impl_reachable(200, "<html>hi</html>")
     assert result["pass"] is True
     assert result["name"] == "impl-reachable"
 
 
 def test_check_impl_reachable_fails_on_bad_status_empty_body_or_error() -> None:
-    assert qa.check_impl_reachable(500, "oops")["pass"] is False
-    assert qa.check_impl_reachable(200, "")["pass"] is False
-    result = qa.check_impl_reachable(None, "", "connection refused")
+    assert qa_health.check_impl_reachable(500, "oops")["pass"] is False
+    assert qa_health.check_impl_reachable(200, "")["pass"] is False
+    result = qa_health.check_impl_reachable(None, "", "connection refused")
     assert result["pass"] is False
     assert "connection refused" in result["detail"]
 
@@ -1898,22 +1916,22 @@ def test_find_hashed_assets_extracts_vite_style_paths() -> None:
         '<link rel="stylesheet" href="/assets/index-a1b2c3d4.css?v=2">'
         '<script src="/src/main.tsx"></script>'
     )
-    assert qa.find_hashed_assets(html) == ["/assets/index-a1b2c3d4.css", "/assets/index-a1b2c3d4.js"]
+    assert qa_health.find_hashed_assets(html) == ["/assets/index-a1b2c3d4.css", "/assets/index-a1b2c3d4.js"]
 
 
 def test_find_hashed_assets_empty_for_dev_server_markup() -> None:
     html = '<script type="module" src="/src/main.tsx"></script>'
-    assert qa.find_hashed_assets(html) == []
+    assert qa_health.find_hashed_assets(html) == []
 
 
 def test_check_stale_build_skips_without_impl_root_or_hashed_assets() -> None:
-    assert qa.check_stale_build("<html></html>", None)["pass"] is True
-    assert qa.check_stale_build('<script src="/src/main.tsx"></script>', Path("/nonexistent"))["pass"] is True
+    assert qa_health.check_stale_build("<html></html>", None)["pass"] is True
+    assert qa_health.check_stale_build('<script src="/src/main.tsx"></script>', Path("/nonexistent"))["pass"] is True
 
 
 def test_check_stale_build_skips_when_dist_missing(tmp_path: Path) -> None:
     html = '<script src="/assets/index-abc123.js"></script>'
-    result = qa.check_stale_build(html, tmp_path)
+    result = qa_health.check_stale_build(html, tmp_path)
     assert result["pass"] is True
     assert "not found" in result["detail"]
 
@@ -1925,7 +1943,7 @@ def test_check_stale_build_fails_when_served_asset_missing_from_dist(tmp_path: P
         '<script src="/assets/index-abc123.js"></script>'
         '<link rel="stylesheet" href="/assets/index-def456.css">'
     )
-    result = qa.check_stale_build(html, tmp_path)
+    result = qa_health.check_stale_build(html, tmp_path)
     assert result["pass"] is False
     assert "index-def456.css" in result["detail"]
 
@@ -1934,18 +1952,18 @@ def test_check_stale_build_passes_when_all_assets_present(tmp_path: Path) -> Non
     (tmp_path / "dist" / "assets").mkdir(parents=True)
     (tmp_path / "dist" / "assets" / "index-abc123.js").write_text("x")
     html = '<script src="/assets/index-abc123.js"></script>'
-    assert qa.check_stale_build(html, tmp_path)["pass"] is True
+    assert qa_health.check_stale_build(html, tmp_path)["pass"] is True
 
 
 def test_check_unresolved_imports_skips_without_impl_root() -> None:
-    assert qa.check_unresolved_imports(None)["pass"] is True
+    assert qa_health.check_unresolved_imports(None)["pass"] is True
 
 
 def test_check_unresolved_imports_fails_on_dangling_relative_import(tmp_path: Path) -> None:
     src = tmp_path / "src"
     src.mkdir()
     (src / "App.tsx").write_text("import { Missing } from './does-not-exist';\nexport default Missing;\n")
-    result = qa.check_unresolved_imports(tmp_path)
+    result = qa_health.check_unresolved_imports(tmp_path)
     assert result["pass"] is False
     assert "does-not-exist" in result["detail"]
 
@@ -1955,81 +1973,81 @@ def test_check_unresolved_imports_passes_when_all_resolve(tmp_path: Path) -> Non
     src.mkdir()
     (src / "lib.ts").write_text("export const x = 1;\n")
     (src / "App.tsx").write_text("import { x } from './lib';\nexport default x;\n")
-    result = qa.check_unresolved_imports(tmp_path)
+    result = qa_health.check_unresolved_imports(tmp_path)
     assert result["pass"] is True
 
 
 def test_compute_std_dev_flat_vs_noisy(tmp_path: Path) -> None:
     flat = tmp_path / "flat.png"
     Image.new("RGB", (20, 20), (10, 10, 10)).save(flat)
-    assert qa.compute_std_dev(flat) < qa.BLANK_STD_DEV_THRESHOLD
+    assert qa_health.compute_std_dev(flat) < qa_health.BLANK_STD_DEV_THRESHOLD
 
     noisy_arr = (np.random.default_rng(0).integers(0, 255, size=(20, 20, 3))).astype(np.uint8)
     noisy = tmp_path / "noisy.png"
     Image.fromarray(noisy_arr).save(noisy)
-    assert qa.compute_std_dev(noisy) > qa.BLANK_STD_DEV_THRESHOLD
+    assert qa_health.compute_std_dev(noisy) > qa_health.BLANK_STD_DEV_THRESHOLD
 
 
 def test_check_blank_viewport_pass_when_both_render() -> None:
-    result = qa.check_blank_viewport(ref_std=40.0, impl_std=35.0, ref_opacity=1.0, impl_opacity=1.0)
+    result = qa_health.check_blank_viewport(ref_std=40.0, impl_std=35.0, ref_opacity=1.0, impl_opacity=1.0)
     assert result["pass"] is True
 
 
 def test_check_blank_viewport_fails_on_blank_impl_with_content_ref() -> None:
-    result = qa.check_blank_viewport(ref_std=40.0, impl_std=0.5, ref_opacity=1.0, impl_opacity=1.0)
+    result = qa_health.check_blank_viewport(ref_std=40.0, impl_std=0.5, ref_opacity=1.0, impl_opacity=1.0)
     assert result["pass"] is False
     assert "blank" in result["detail"]
 
 
 def test_check_blank_viewport_fails_on_opacity_lock_without_unlock() -> None:
-    result = qa.check_blank_viewport(ref_std=40.0, impl_std=40.0, ref_opacity=1.0, impl_opacity=0.0)
+    result = qa_health.check_blank_viewport(ref_std=40.0, impl_std=40.0, ref_opacity=1.0, impl_opacity=0.0)
     assert result["pass"] is False
     assert "opacity" in result["detail"]
 
 
 def test_normalize_console_message_strips_volatile_bits() -> None:
-    a = qa.normalize_console_message("Error at http://localhost:5173/foo at line 42")
-    b = qa.normalize_console_message("Error at http://localhost:9999/foo at line 7")
+    a = qa_health.normalize_console_message("Error at http://localhost:5173/foo at line 42")
+    b = qa_health.normalize_console_message("Error at http://localhost:9999/foo at line 7")
     assert a == b
 
 
 def test_check_console_errors_passes_when_impl_errors_also_on_ref() -> None:
     ref_lines = ["TypeError: x is not a function at http://localhost:1234/a.js:10"]
     impl_lines = ["TypeError: x is not a function at http://localhost:5678/a.js:99"]
-    result = qa.check_console_errors(ref_lines, impl_lines)
+    result = qa_health.check_console_errors(ref_lines, impl_lines)
     assert result["pass"] is True
 
 
 def test_check_console_errors_fails_on_new_impl_error() -> None:
-    result = qa.check_console_errors([], ["Uncaught TypeError: cannot read properties of undefined"])
+    result = qa_health.check_console_errors([], ["Uncaught TypeError: cannot read properties of undefined"])
     assert result["pass"] is False
     assert result["hydration"] is False
 
 
 def test_check_console_errors_flags_hydration_explicitly() -> None:
-    result = qa.check_console_errors([], ["Text content did not match. Server: \"a\" Client: \"b\""])
+    result = qa_health.check_console_errors([], ["Text content did not match. Server: \"a\" Client: \"b\""])
     assert result["pass"] is False
     assert result["hydration"] is True
     assert "hydration" in result["detail"].lower()
 
 
 def test_check_console_errors_ignores_favicon_404() -> None:
-    result = qa.check_console_errors([], ["GET http://localhost/favicon.ico 404 (Not Found)"])
+    result = qa_health.check_console_errors([], ["GET http://localhost/favicon.ico 404 (Not Found)"])
     assert result["pass"] is True
 
 
 def test_compute_overflow_and_mobile_overflow_check() -> None:
-    assert qa.compute_overflow(scroll_width=500.0, inner_width=390.0) is True
-    assert qa.compute_overflow(scroll_width=390.0, inner_width=390.0) is False
-    assert qa.check_mobile_overflow(ref_overflows=False, impl_overflows=True)["pass"] is False
-    assert qa.check_mobile_overflow(ref_overflows=True, impl_overflows=True)["pass"] is True
-    assert qa.check_mobile_overflow(ref_overflows=False, impl_overflows=False)["pass"] is True
+    assert qa_health.compute_overflow(scroll_width=500.0, inner_width=390.0) is True
+    assert qa_health.compute_overflow(scroll_width=390.0, inner_width=390.0) is False
+    assert qa_health.check_mobile_overflow(ref_overflows=False, impl_overflows=True)["pass"] is False
+    assert qa_health.check_mobile_overflow(ref_overflows=True, impl_overflows=True)["pass"] is True
+    assert qa_health.check_mobile_overflow(ref_overflows=False, impl_overflows=False)["pass"] is True
 
 
 def test_run_health_skips_browser_checks_when_impl_unreachable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(qa, "_fetch_impl_page", lambda url, timeout=5.0: (None, "", "connection refused"))
+    monkeypatch.setattr(qa_health, "_fetch_impl_page", lambda url, timeout=5.0: (None, "", "connection refused"))
     opened = []
-    monkeypatch.setattr(qa, "_open_at_width", lambda session, url, width: opened.append((session, width)))
+    monkeypatch.setattr(qa_health, "_open_at_width", lambda session, url, width: opened.append((session, width)))
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     health = qa.run_health("ref-s", "impl-s", "https://ref", "http://impl", tmp_path, impl_root=None, intro_settle_ms=None)
     assert health["pass"] is False
@@ -2046,10 +2064,10 @@ def test_run_health_runs_all_checks_when_reachable(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, required_widths: list[int] | None,
 ) -> None:
     opened: list[int] = []
-    monkeypatch.setattr(qa, "_fetch_impl_page", lambda url, timeout=5.0: (200, "<html>hi</html>", None))
-    monkeypatch.setattr(qa, "_open_at_width", lambda session, url, width: opened.append(width))
+    monkeypatch.setattr(qa_health, "_fetch_impl_page", lambda url, timeout=5.0: (200, "<html>hi</html>", None))
+    monkeypatch.setattr(qa_health, "_open_at_width", lambda session, url, width: opened.append(width))
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
+    monkeypatch.setattr(qa_health, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
 
@@ -2059,10 +2077,10 @@ def test_run_health_runs_all_checks_when_reachable(
         Image.new("RGB", (20, 20), color).save(path)
         return True
 
-    monkeypatch.setattr(qa, "_screenshot", fake_screenshot)
-    monkeypatch.setattr(qa, "_root_opacity", lambda session: 1.0)
-    monkeypatch.setattr(qa, "_console_and_error_lines", lambda session: [])
-    monkeypatch.setattr(qa, "_overflow_metrics", lambda session: (390.0, 390.0))
+    monkeypatch.setattr(qa_health, "_screenshot", fake_screenshot)
+    monkeypatch.setattr(qa_health, "_root_opacity", lambda session: 1.0)
+    monkeypatch.setattr(qa_health, "_console_and_error_lines", lambda session: [])
+    monkeypatch.setattr(qa_health, "_overflow_metrics", lambda session: (390.0, 390.0))
 
     health = qa.run_health("ref-s", "impl-s", "https://ref", "http://impl", tmp_path, impl_root=None, intro_settle_ms=100,
                            required_widths=required_widths)
@@ -2084,6 +2102,7 @@ def test_band_width_checks_dom_layer_only(monkeypatch: pytest.MonkeyPatch, tmp_p
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1280)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "run_page_checks", lambda *a, **k: [])
     monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
@@ -2123,10 +2142,55 @@ def test_band_widths_parse_and_disable() -> None:
     assert parser.parse_args(["https://ref", "http://impl", "c", "s", "--band-widths", "none"]).band_widths == "none"
 
 
+@pytest.mark.parametrize(("settles", "passes"), [(True, True), (False, False)])
+def test_slices_start_from_a_new_visit_when_checks_scrolled_the_pages(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settles: bool, passes: bool,
+) -> None:
+    """A scene that remembers its scroll history looks different after unequal check scrolling."""
+    history: dict[str, list[int]] = {"ref": [], "impl": []}
+    captured: list[dict[str, list[int]]] = []
+
+    def checks(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        history["ref"].append(9000)  # only the reference was searched for a hover target
+        return [{"name": "transition-fires", "pass": True, "detail": ""}]
+
+    def settle(_session: str, out: Path, *_a: Any) -> bool:
+        return settles or not out.name.endswith("-slices")
+
+    def capture(*_a: Any, **_k: Any) -> dict[str, Any]:
+        captured.append(json.loads(json.dumps(history)))
+        return {"diffFraction": 0.0, "ssim": 1.0, "pass": True}
+
+    monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
+    monkeypatch.setattr(qa, "_reload", lambda session: history[session].clear())
+    monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
+    monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
+    monkeypatch.setattr(qa, "wait_intro_settle", settle)
+    monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: True)
+    monkeypatch.setattr(qa, "_scroll_to", lambda session, y: history[session].append(y))
+    monkeypatch.setattr(qa, "_doc_height", lambda session: 900.0)
+    monkeypatch.setattr(qa, "_scroll_position", lambda session: 0.0)
+    monkeypatch.setattr(qa, "run_page_checks", checks)
+    monkeypatch.setattr(qa, "wait_slice_settled", lambda *a, **k: 0.0)
+    monkeypatch.setattr(qa, "capture_and_compare_slice", capture)
+    report = qa.run_width(
+        "ref", "impl", 1440, ref_url="https://ref", impl_url="http://impl", ref_root=tmp_path,
+        recon=None, intro_settle_ms=None, slice_threshold=qa.DEFAULT_SLICE_THRESHOLD,
+        ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD,
+    )
+    if settles:
+        assert captured[0]["ref"] == captured[0]["impl"] == [0]
+    assert report["pass"] is passes
+    assert report["sliceVisit"] == ("settled" if settles else "not-settled")
+
+
 def test_failing_page_check_fails_the_width(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(qa, "_reload", lambda _session: None)
     monkeypatch.setattr(qa, "_open_at_width", lambda *a, **k: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: None)
     monkeypatch.setattr(qa, "install_gpu_toggle", lambda session, selectors: True)
     monkeypatch.setattr(qa, "_scroll_to", lambda *a, **k: None)
@@ -2154,15 +2218,15 @@ def test_slice_settle_waits_for_a_reveal_to_finish(monkeypatch: pytest.MonkeyPat
     now = [0.0]
     monkeypatch.setattr(qa.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(qa.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
-    monkeypatch.setattr(qa, "set_gpu_hidden", lambda *a: None)
+    monkeypatch.setattr(qa_slice, "set_gpu_hidden", lambda *a: None)
 
     def fake_screenshot(session: str, path: Path) -> bool:
         Image.new("RGB", (40, 30), (next(frames),) * 3).save(path)
         return True
 
-    monkeypatch.setattr(qa, "_screenshot", fake_screenshot)
+    monkeypatch.setattr(qa_slice, "_screenshot", fake_screenshot)
     waited = qa.wait_slice_settled("s", tmp_path, hide_gpu=True)
-    assert 0.8 < waited < qa.SLICE_SETTLE_CAP_S
+    assert 0.8 < waited < qa_slice.SLICE_SETTLE_CAP_S
 
 
 @pytest.mark.parametrize(
@@ -2236,7 +2300,7 @@ def test_custom_primary_width_runs_motion_checks(monkeypatch: pytest.MonkeyPatch
 
 
 def test_overflow_failure_names_actual_scoped_width() -> None:
-    result = qa.check_mobile_overflow(False, True, width=1440)
+    result = qa_health.check_mobile_overflow(False, True, width=1440)
     assert result["pass"] is False
     assert "1440px" in result["detail"]
     assert "390px" not in result["detail"]

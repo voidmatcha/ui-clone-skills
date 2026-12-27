@@ -97,6 +97,7 @@ def test_export_contains_public_skills_scripts_and_rebased_guides(
         str(PROJECT / "skills/visual-debug/scripts/motion-fit/README.md"),
         str(PROJECT / "skills/visual-debug/scripts/motion-fit/guide/checking.md"),
         "skills/visual-debug/scripts/check-motion.mjs",
+        "skills/visual-debug/scripts/find-motion.mjs",
         str(PROJECT / "skills/visual-debug/scripts/page-clock.mjs"),
         "skills/visual-debug/scripts/page-clock.mjs",
         str(PROJECT / "scripts/extract/canvas2d-rebuild.mjs"),

@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from ui_clone.fast.qa_motion import match_reveal_by_text
+from ui_clone.fast.qa_reveal_match import match_reveal_by_text
 
 
 def candidate(idx: int, x: float, y: float, **extra: Any) -> dict[str, Any]:

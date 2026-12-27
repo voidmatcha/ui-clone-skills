@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { analyzeTrack, fitCubic, fitLinear, sampleCubic } from '../skills/visual-debug/scripts/motion-fit/index.js';
+import { analyzeTrack } from '../skills/visual-debug/scripts/motion-fit/index.js';
 
 const rows = (values) => values.map((px, i) => ({ ms: 100 + (i * 50) / 3, px }));
 const straight = rows([0, 1, 2, 3, 4, 5, 6, 7, 8]);

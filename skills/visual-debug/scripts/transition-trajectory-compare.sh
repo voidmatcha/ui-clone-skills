@@ -217,6 +217,26 @@ set_scroll_position() {
     >/dev/null
 }
 
+read_scroll_position() {
+  agent-browser --session "$1" eval \
+    "(() => { const lenis = window.lenis; const y = lenis && Number(lenis.limit) > 0 ? Number(lenis.scroll) : window.scrollY; return Math.round(y); })()" \
+    2>/dev/null | tr -d '\n\r ' || true
+}
+
+# A page can keep moving after the jump: a snap starts late and carries it to
+# the next stop. Wait until both pages stay at one place, for up to 3 seconds.
+wait_scroll_rest() {
+  local before="" now="" still=0 _look
+  for _look in $(seq 1 15); do
+    now="$(read_scroll_position "$SESSION_REF") $(read_scroll_position "$SESSION_IMPL")"
+    if [ "$now" = "$before" ]; then still=$((still + 1)); else still=0; fi
+    [ "$still" -ge 2 ] && return 0
+    before="$now"
+    sleep 0.2
+  done
+  echo "scroll still moving 3 s after the jump: $now" >&2
+}
+
 # Scroll height may differ between ref and impl when the impl viewport's
 # content is shorter (lazy images, missing sections). Use ref's scrollHeight
 # as the trajectory ruler; impl scrolls to the same FRACTION, not the same
@@ -280,6 +300,7 @@ settle_scroll_fraction() {
     set_scroll_position "$SESSION_IMPL" "$IMPL_Y"
     sleep "$(awk -v ms="$WAIT_SCROLL_SETTLE_MS" 'BEGIN { printf "%.3f", ms/1000 }')"
   done
+  wait_scroll_rest
 }
 
 REPORT="$DIR/transitions/trajectory-result.txt"
@@ -711,6 +732,10 @@ done
   else
     echo "❌ $FAIL_COUNT/$((PASS_COUNT + FAIL_COUNT)) sample point(s) exceeded ceiling — trajectory diverges"
     echo "Inspect diffs in $OUT_DIR/diff/ and tighten the scrub/easing parameters."
+    RANGE_GAP=$((REF_HEIGHT - IMPL_HEIGHT))
+    if [ "${RANGE_GAP#-}" -ge 1 ] && [ "${RANGE_GAP#-}" -le 4 ]; then
+      echo "The scroll ranges differ by ${RANGE_GAP#-}px, so some points were taken ${RANGE_GAP#-}px apart. Fix the document height first: hidden text or a spacer at the end of the page is a common cause."
+    fi
   fi
 } >> "$REPORT"
 

@@ -148,6 +148,11 @@ user wants a maintainable rebuild or a specific stack.
    './motion.ts')` from the same helper. Write the returned `css` into the new
    entry and use its `prefix` on authored utilities. Do not replace an
    existing application's imports without migrating its utilities.
+   Turn off the build's CSS minifier (Vite: `build: { cssMinify: false }`).
+   It can merge a selector list that uses `:has()` into `:is()`. The whole list
+   then takes its highest specificity, and another `!important` rule can win.
+   If captured selectors address children of `body`, such as `body > main`,
+   render those elements there and not inside the framework's root element.
    Check root/canvas widths and fixed-control bounds against the viewport:
    clipped overflow can conceal desktop coordinates baked into mobile output.
    Inspect intrinsic children as well as their container. A dock can have

@@ -102,7 +102,7 @@ export function installHeroGpu({ token, selectors = [] }) {
     }
     let programSerial = 0;
     const installedAt = performance.now();
-    const clockName = /(^|[._])(?:u_?)?(?:time|phase|clock|progress|t|tick|elapsed)(?:[._\[\d]|$)/i;
+    const clockName = /(^|[._])(?:u_?)?(?:time|phase|clock|progress|t|tick|elapsed)(?:[._[\d]|$)/i;
     function finish(reason) {
       if (log.done) return;
       // Consume queued mutations before taking final identity snapshots.

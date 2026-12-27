@@ -9,7 +9,6 @@ import { checkTimes } from '../skills/visual-debug/scripts/motion-fit/read-plan.
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const cli = join(root, 'skills/visual-debug/scripts/motion-fit/cli.mjs');
-const budget = 0.5;
 
 const answers = new Map();
 function workspace(t) {
@@ -38,19 +37,8 @@ function workspace(t) {
   };
 }
 
-const step = 150,
-  intervals = 24,
-  duration = step * intervals;
-const base = (ms) => 64 * Math.sin((Math.PI * ms) / duration) ** 2 * (1 + 0.25 * Math.sin((2 * Math.PI * ms) / duration));
-const trainTimes = Array.from({ length: intervals + 1 }, (_, i) => i * step);
 const reader = (curve, subjectKey, extra = (ms) => ({ readbackMs: ms, resolutionMs: 1 })) =>
   (ms) => ({ ms, px: curve(ms), subjectKey, ...extra(ms) });
-// Declared before any read: the suggested checks plus every multiple of the gap.
-const planned = (checks, maxGapMs, end = duration) =>
-  [...new Set([
-    ...checks,
-    ...(maxGapMs ? Array.from({ length: end / maxGapMs }, (_, i) => i * maxGapMs).filter((ms) => ms % step) : []),
-  ])].sort((a, b) => a - b);
 
 test('a read schedule is searched far enough on fine clocks and long gaps', (t) => {
   const invoke = workspace(t);

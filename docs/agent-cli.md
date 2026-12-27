@@ -24,7 +24,7 @@ python -m ui_clone.fast --help
 ```
 
 The wrapper exposes the same subcommands (`inspect`, `motion`, `compare`, `clone`, `recon`, `gpu`, `qa`,
-`slice`, `repair-plan`, `repair-cycle`, `candidate-qa`, `routes`, `completion`, `stamp`) as `node bin/ui-clone <subcommand> ...`. `npx ui-clone-cli`
+`held`, `native-trace`, `state-check`, `slice`, `repair-plan`, `repair-cycle`, `candidate-qa`, `routes`, `completion`, `stamp`) as `node bin/ui-clone <subcommand> ...`. `npx ui-clone-cli`
 runs the published copy, so never use it to validate checkout changes. Completion
 hooks recognize the module, `node bin/ui-clone`, and `npx ui-clone-cli` forms.
 
@@ -44,6 +44,37 @@ use the installed `ui-reverse-engineering/scripts/ui-clone.mjs` in place of
   monotonic clock and declare both tolerances before sampling. Exit 0
   indicates a timely window, 2 means outside or inconclusive and 1 means
   input or tooling error. Preserve the original diagnostic and all failures.
+
+### Find what moves
+
+`find-motion` needs no selector. It holds the page's clock, performs one action
+and reads the box, opacity, colours and `clip-path` of every element in view at
+each step. It lists
+the elements that move by themselves and the interval of each stagger:
+
+```bash
+node bin/ui-clone find-motion --url URL --copy COPY_URL \
+  --scroll-to 1800 --watch-ms 2000 --strip --out tmp/reveal
+```
+
+Leave the action out for motion that begins on load, or use `--click CSS`.
+With `--copy`, each element is paired with the copy's by its text, or else by
+tag and resting place, and compared at the same times:
+
+- `mismatch` (exit 3) names each element with its largest difference, when it
+  happens, and `lagMs` when the copy does about the same thing later. It also
+  names a stagger with another interval and an element with text that moves in
+  one page only.
+- `not-measured` (exit 2) means nothing moved, or a moving element without
+  text found no pair.
+- `match` (exit 0) covers the elements and times read. An element that differs
+  between two visits of one page is listed and left out.
+
+`--strip` saves `strip.png`, up to eight frames across the movement with the
+copy below the original. Each page is opened twice, so allow about half a
+minute for a heavy site. What a canvas draws, shadow roots, filters and masks
+are not read, and `notRead` counts the canvases in view. `webgl` names the renderer: with `software: true` a page that checks for a graphics card shows its fallback, so unset `UI_CLONE_CHROMIUM_PATH` to use the installed Chrome. `pageScroll` records where each page is at every reading; when the two pages are at different places the verdict says so and elements are not compared. A page that scrolls inside an element does not follow `--scroll-to`, which gives `not-measured`. `commonLagMs` is one shift in time shared by the elements that differ. After a load the start follows loading time, so a shared shift alone gives `not-measured`; after a click or a scroll it stays a mismatch. `--browser firefox` or `--browser webkit` uses Playwright's build of that engine, installed with `npx playwright-core install firefox webkit`. The result is diagnostic and never changes the completion verdict.
+Read one listed element closely with `check-motion` and its `selector`.
 
 ### Measure one animation
 
@@ -199,6 +230,10 @@ with measured slow asset loading, set `UI_CLONE_INTRO_READY_TIMEOUT_MS=90000`
 to allow bounded observation (default 15000, maximum 120000 ms). The check exits
 when readiness is observed; this does not replace splash timing verification.
 Retain the attempt's `intro-readiness.json` evidence when diagnosing failures.
+A recorded overlay whose selector now names several elements, such as slides
+that share one class, cannot say which element left. It is listed under
+`sharedSelectorMatches` and does not decide readiness. A loader named as one
+(`loader`, `preloader`, `loading`, `splash`) still does.
 
 An overlay's `exitMs` records its first disappearance. Check `postExit`
 in `load-lifecycle-summary.json` for subsequent observations of the same
@@ -240,6 +275,26 @@ For a long document with at least three distinct scroll offsets, a sweep whose
 reference and clone slices are all pixel-identical or perceptually identical
 has `scrollStatus: unmeasurable` and cannot pass the width; a fixed overlay can
 otherwise hide the page beneath it.
+
+Page checks scroll the two pages differently, so a full run opens both again
+before the slices (`sliceVisit: settled`). With an entry step or an aligned
+random theme it keeps the first visit (`after-page-checks`).
+
+After an unreachable offset in a full sweep, `reachableDiagnostics` can sample
+the remaining positions, up to 24 within 150 seconds, four spread ones first.
+`notSampled` lists the rest and `repair-plan` lists what fell below the limits. Inspect requested vs actual offsets on both
+pages before and after capture. Only aligned, distinct positions are compared.
+These rows stay outside official slices and coverage. For hover QA, a blocked
+child can be probed through a unique enclosing control if the identity,
+pointer position and native input can be verified on both pages.
+
+The runtime text artifact includes `phaseDiagnosis`. Read the shared states,
+missing words and changing slots, including clock-shaped strings. Observed
+times are local to each page. Overlap cannot prove matching onset or a full cycle.
+GPU `sequenceDiagnostics` compares up to twelve matched crops on a 32 by 32
+grid. Use peak frame error, signed changes and activity centers to locate
+differences. Sequential visits have no guaranteed phase alignment.
+
 A failing slice whose receipts show another image or film state on the two pages, as a
 carousel does, is photographed again with both page clocks held (`held_recheck.py`). It passes only when each page
 repeats itself, the pages differ no more than two visits to one page may, and the same comparison
@@ -492,12 +547,19 @@ rerun final QA and applicable motion checks to establish current completion.
 ```bash
 python -m ui_clone.fast held <ref-url> <impl-url> --from <fast-qa.json> --out <new-dir>
 python -m ui_clone.fast held <ref-url> <impl-url> --offsets 0,4500 --moving --out <new-dir>
-python -m ui_clone.fast held <ref-url> <impl-url> --intro 200,1200 --hover 'text=Shop' --out <new-dir>
+python -m ui_clone.fast held <ref-url> <impl-url> --intro 200,1200 --hover '[data-action="shop"]' --out <new-dir>
 ```
 
 QA photographs two live pages. A film, a moving strip or a slow frame can put them at
 different moments, so a right clone can score low. This command visits each page twice
-with the page clock held, equal frames and each film in view at the same time.
+with the page clock held and each visible film asked to seek to a fixed time.
+`videoPresentation` compares reported media times in document order when all
+[video frame callbacks](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback)
+arrive after the seek completes. A callback registered before that seek cannot
+confirm the new frame. Missing callbacks leave presentation unknown. When the browser supports
+frame callbacks, failure to confirm the seek prevents a hold. Equal
+times cannot prove equal content. A repeatable cross-page time difference stays
+`not-held` even when `videoLag` identifies a small offset.
 
 | Cause | Meaning | Next step |
 |---|---|---|
@@ -507,11 +569,25 @@ with the page clock held, equal frames and each film in view at the same time.
 | `clone` | Each page repeats itself, but the two differ | Repair what `box` shows |
 | `not-held` | A page differs from itself, or a film, font, image or offset was not equal | The cause is open. Read the listed problem |
 
-`--intro` compares the pages at times after they load, and `--hover` 100, 300 and 1000 ms after the
-pointer enters a control. `--press` does the same after a real click, and presses given
-in a row continue from each other: open a menu, then close it. `--moving` adds a comparison 200 ms after every scroll on the way to the
-offsets: without it, a reveal with a wrong delay or speed has ended before the picture is taken. None of them records video, so a busy computer does not matter. Moments
-between these times are not compared.
+`--intro` compares load times. `--hover` samples 100, 300 and 1000 ms after
+pointer entry. Use one unique CSS target per page, including in an open shadow
+root. For a child with pointer events disabled, use the same interactive owner.
+The pointer enters at the middle of the visible part. If that point is covered, the row stays unresolved.
+`--press` does the same after a real click, and presses given in a row continue
+from each other: open a menu, then close it. Hovers run after the last offset, so
+check a header that hides on scroll in a run without offsets. The probe checks the
+[hit target](https://playwright.dev/docs/actionability#receives-events) and native pointer delivery.
+`--moving` samples at 200 ms after each scroll step. Replace it with
+`--moving-at 64,160,288` for up to eight distinct times from 16 through 320 ms.
+Unobserved intervals and real-time cadence remain unverified.
+
+Use `--scroll-container '.rail' --axis x --offsets 0,300,600` for a horizontal
+strip, or `--axis y` for a vertical panel. The probe scrolls the native container
+into view and steps by its client size. Its center must be reachable. Use
+nonnegative offsets. For requests past the end, `scrollClamped` requires a
+matching positive native maximum on all four visits. A snap away from the
+expected offset by more than two pixels stays `not-held`. Check `scrollLimit`
+on each capture and `reached` against `requested`.
 
 A preview server without byte ranges, such as `python -m http.server`, cannot move a film.
 A page that draws random numbers differs from itself. Do not mask such an area: the mask also
@@ -524,6 +600,84 @@ both pages. `--click` presses one selector on both
 pages first, such as a consent button. The exit code is 0 for `conditions`, 3 for `clone`, `clone-part` and `clone-small`,
 2 for `not-held`, and 1 when the pages could not be read. The command explains a slice. It
 changes no QA score, verdict or completion.
+
+### Trace real input and intermediate motion
+
+```bash
+python -m ui_clone.fast native-trace <ref-url> <impl-url> --selector '#work' --wheel=450,900,-450 --pointer 820,610 --out <new-dir>
+python -m ui_clone.fast native-trace <ref-url> <impl-url> --selector canvas --hover '#about' --ready-ms 8000 --out <new-dir>
+```
+
+Use this supplemental diagnostic when a page transforms content at fixed
+`scrollY`, when a transparent control drives canvas pixels, or when two
+animations reach the same endpoint at different speeds. Review the URL,
+inputs and readiness first. Use unique document CSS selectors. Choose a box
+to observe independently of the hover target. No setup or click is performed.
+Give one to eight signed vertical wheel deltas or one hover entry and return.
+Use `--pointer x,y` to choose the resting point. For below-fold controls,
+`--align-hover` centers the control on each visit and checks document and
+nested offsets before comparison. Review `warnings` for page errors and
+candidate identity differences. They also say when WebGL is drawn in software,
+where a page may show a fallback without its 3D canvas. Confirm the intended counterpart first. Adjust `--width` and `--height`
+(default 1440 and 900), `--ready-ms` (5000), `--active-ms` (160) and
+`--duration-ms` (1600) before sampling.
+
+[Playwright wheel delivery](https://playwright.dev/docs/api/class-mouse#mouse-wheel)
+can precede movement. Compare two fresh reference visits A/B with one
+implementation C from trusted input delivery. The recorder retains original
+[animation frames](https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame)
+in a/b/c.json and unmasked PNGs. In `trace.json` inspect AB variation before
+AC and BC. Check start, interior and end errors, estimated speed and
+first crossings on a 20 ms grid. Intervals over 100 ms block interpolation.
+PNG brackets describe capture times. They cannot prove actual presentation.
+For sparse traces, `lastObserved` and `lastObservedMs` describe a specific
+observed frame. Do not compare these as equal-time endpoints. A late frame,
+different delivery or incomplete window leaves the probe incomplete. Inspect
+temporal changed pixels alongside geometry. Independent playback can also
+change pixels. A stationary or offscreen box cannot establish response parity.
+Exit 0 means recorded, 2 means incomplete or invalid. Neither affects QA.
+
+For wheel input inspect `scrollMotion` for each visit and `scrollSequence`
+for signed reversals. Compare document scroll, ancestor scroll, translation
+and target position. A stationary window can hide movement in a nested rail.
+Only trust a response estimate for the observed direction and sample window.
+Fitting requires dense samples across delivery, a monotone response and a
+settled tail. A fitted time constant cannot identify the site's library or
+source settings. Preserve raw samples when coverage is incomplete.
+
+### Check a repair across routes and widths
+
+Use a reviewed JSON plan containing plain paths, document offsets in CSS
+pixels and a unique visible landmark with identifying text at each offset.
+
+```json
+{"states":[{"path":"/","landmark":"h1","text":"Home"},{"path":"/about","offset":0,"landmark":"main h1","text":"About"}],"widths":[1440,768,390],"height":900,"settleMs":1000}
+```
+
+```bash
+python -m ui_clone.fast state-check https://source.test --plan plan.json --out source-samples
+python -m ui_clone.fast state-check https://source.test http://127.0.0.1:4173 --candidate http://127.0.0.1:4174 --plan plan.json --out repair-samples
+```
+
+Supply distinct HTTP(S) origins and a new directory. Omit `--candidate`
+to check just the current implementation. One to 36 state and width
+combinations run serially in desktop Chromium at DPR 1. A narrow width
+does not emulate a phone. Each combination visits source, current and
+candidate in order, then in reverse, in fresh contexts. The recorder never
+clicks discovered links. Check `unverifiedLinks`, `linksTruncated`,
+`occlusionUnknown` and missing widths separately. Use `native-trace` for
+virtual scroll or nested movement.
+
+Read `states.json` and the raw receipts beside the unmasked PNGs.
+Check status, redirects, readiness, landmark, actual offset and repeatability
+before interpreting the four cross-visit pairs per build. Document heights
+are reported separately. A variable source can coexist with a missing
+candidate landmark. A `resolved-sample` requires matching pixels and layout
+on every pair. Inspect each `regressed-sample` and remaining difference in
+`reviewQueue`. Confirm CSS timing hints on the real control. Capture windows
+and declared keyframes cannot prove phase alignment. Exit 2 means an invalid
+or unresolved run, 1 means review items remain, 0 means no queued item.
+This command neither edits builds nor grants acceptance.
 
 ## Final QA
 
@@ -583,6 +737,13 @@ Different sizes have no comparable pixel count. Check `selfCalibration` for
 reference variability and prefer the `rendered` pair when a separate DOM
 capture hides GPU surfaces. Capture normalization and media timing still
 apply. Pixel equality at a single instant cannot establish transition parity.
+
+When both pages stack canvases over one region, Fast QA pairs them by kind and
+document order. The stacks need the same number, known kinds, order and place.
+`stackPairing` records the pair, or why the surface stays ambiguous and fails. It
+says which canvas was required, and cannot notice two swapped layers of one kind,
+so motion and palette are still compared. The quick `gpu` command reads only the
+clone and keeps refusing a stack.
 
 The `fidelity` block tracks two independent sets of measurements.
 
@@ -652,7 +813,21 @@ result leaves this command nonzero. Read `experience.checks`, `missing` and
 This result covers one page and the declared actions. Other routes and
 undiscovered behaviors remain outside the claim.
 
+Check each width's `referenceQuality` and the matching `repair-plan`
+`captureReview` before changing the implementation. A collapsed source or
+missing landmark warrants a fresh capture. Inspect GPU
+`sequenceDiagnostics.pairedTiming` for capture brackets and document age
+differences. Comparing same-index frames cannot synchronize scene clocks.
+Keep original mismatches and unavailable samples.
+
 ### Reaching a hover target
+
+For skipped targets, inspect `responseDiagnostic` for transient, pseudo-element
+and neighboring changes. A bounded neighborhood can miss distant effects.
+To test for a clone-only response, set `UI_CLONE_HOVER_REPLAY=1` on a separate
+QA run. Extra input may change page state, so this always writes
+`fast-qa-iteration`. Unset it before fresh final QA. Truncated or unstable
+observations cannot establish absence of a response.
 
 Fast QA tests the center of a target first. If another element covers the
 center, it looks for a reachable point on the target and uses the same relative
@@ -686,6 +861,11 @@ frame as well as the settled states. Report duplicate frames, missing
 observations and reference disagreement separately. A paused local animation
 time is an appearance diagnostic. Keep native playback evidence alongside it.
 
+For failed transitions, inspect `repair-plan.json` issue `hoverDiagnostics`.
+A target is matched by tag, enclosing control and readable label. Text inside
+`style`, `script`, `template` and `noscript` elements is not part of the label.
+Separate measured endpoint differences from unreachable targets. The candidate
+categories describe observed hit tests and cannot establish intent.
 Some targets only appear after a control is activated. For a separate run,
 set `UI_CLONE_HOVER_PLAN` to the path of a local JSON file you reviewed. Keep
 the original run. Use the final document URLs after redirects, in reference
@@ -746,6 +926,11 @@ a different edge even when its text follows the same trajectory. Inspect
 siblings at the reported bounds when the viewport differs outside a
 matching crop.
 
+Recon writes `motion-targets.draft.json` with up to 64 candidate selectors drawn
+in turn from observed families. A selector seen by several families takes one
+place, and `alsoIn` names the others. Inspect `omittedGroups`, partial windows,
+observer targets and selectors that match several elements. A listener can exist without visible
+motion. The draft never replaces the reviewed plan or sets its denominator.
 Before building, identify interactions on the reference. Save a local
 `motion-targets.json` beside the inventory. Keep a copy with the run inputs.
 Each id is unique. Include the exact options and, for a custom wheel trace,
@@ -915,8 +1100,7 @@ or source-string match is not completion evidence.
 
 ## Repair plan
 
-After Fast QA and the applicable click/motion checks have run, route only the
-recorded failures:
+After Fast QA, route failures and missing recordings:
 
 ```bash
 python -m ui_clone.fast repair-plan \
@@ -924,7 +1108,16 @@ python -m ui_clone.fast repair-plan \
   --impl-root <implementation-root> [--ref-root tmp/ref]
 ```
 
-The command writes schema-v2 `repair-plan.json`. `queueEmpty` means no routed
+The command writes schema-v2 `repair-plan.json`. Review optional `nativeChecks`
+for failed widths with declared hover or observed wheel inputs. Verify the
+current spec, selector, readiness and timing before running a suggested command.
+Source hints are keyword matches in files whose SHA-256 still matches QA.
+They do not establish causality. Use a fresh output directory for each probe.
+When present, `recordingQueue`
+groups missing or stale families by recorder command. Review inputs and scope
+before use. Run the shared splash/scroll command once, then cover any
+`remainingWidths` separately. Recheck applicability in the source evidence.
+`queueEmpty` means no routed
 failure remains; it is not a completion claim, and `needsFullVerification`
 stays true. Each issue carries its evidence and the
 smallest diagnosis or rerun command. Static retries select one width, click
@@ -933,9 +1126,42 @@ point `auto-diagnose.sh` at the failed sample. Exit 1 means the queue is not
 empty; it is not a new acceptance gate. After repairing the queue, rerun the
 full final QA and applicable motion checks.
 
-After the motion checks, `python -m ui_clone.fast completion <component> [--ref-root tmp/ref]`
+After the motion checks, `python -m ui_clone.fast completion <component> [--ref-root tmp/ref] [--impl-root impl] [--criteria]`
 re-derives the stored `completion` block from the Fast QA rows and the current motion results and
 prints the single final tier (see Completion tiers).
+
+### Compare two repeat baselines with later QA (maintainers)
+
+```bash
+python scripts/verify/clone-qa-benchmark.py --baseline b1.json b2.json --candidate a1.json a2.json --out comparison.json
+```
+
+Supply separate official reports for one reference, build and requested scope.
+The comparator checks the run mode, primary width and diagnostic or replay
+settings as inputs. A final run can lose eligibility after the sweep. The
+comparator retains that outcome and checks its noise-bound or stochastic
+evidence against the report before comparing observations.
+The two baselines must share a checker. Use a fresh output path. Keep the
+original hashes, machine observations and raw scores. Exit 1 (`REVIEW`) flags
+changes to stable fields, numbers outside the two baseline values, and new
+categorical values. This includes improvements and calibration changes.
+Existing variation or ambiguous duplicate identity alone returns 3 (`INCONCLUSIVE`). Only unchanged fields
+throughout return 0 (`UNCHANGED`). Exit 2 indicates invalid inputs or output.
+Inspect each candidate separately. Two repeats cannot bound site variance
+or prove causation.
+
+For multiple saved sites, run
+`python scripts/verify/clone-qa-matrix.py --manifest matrix.json --out fresh.json`.
+
+```json
+{"schemaVersion":1,"cases":[{"id":"home","cohort":"development","refUrl":"https://source.test/","implUrl":"http://127.0.0.1:4173/","widths":[1440],"baseline":["b1.json","b2.json"],"candidate":["a1.json"]}]}
+```
+
+Paths resolve from the manifest. Use two distinct baseline captures and at
+least one later capture per case. Never reuse reports or duplicate a source
+URL and width. Reserve `independent` for held-out cases. An empty cohort
+stays `NOT_MEASURED`. Verify coverage separately from unchanged verdicts.
+The exit codes follow the single-site comparison.
 
 ### Checker build stamp
 

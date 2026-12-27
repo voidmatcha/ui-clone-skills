@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from ui_clone.fast import qa_motion as qm
+from ui_clone.fast import qa_reveal, qa_reveal_match
 
 
 def _failure(candidate_id: str, category: str) -> dict[str, str]:
@@ -34,9 +35,9 @@ def _pass_result(
 
 
 def _run_two_passes(monkeypatch: Any, first_failure: dict[str, str], second_failure: dict[str, str]) -> dict[str, Any]:
-    monkeypatch.setattr(qm.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(qa_reveal.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(
-        qm,
+        qa_reveal,
         "_reveal_trigger_pass",
         MagicMock(
             side_effect=[
@@ -102,8 +103,8 @@ def test_candidate_identity_uses_text_occurrence_and_geometry_without_path() -> 
         {"idx": 3, "text": "same copy", "x": 10, "y": 100, "w": 400, "h": 40},
     ]
 
-    wrapper = qm._candidate_identity(candidates[0], candidates)
-    child = qm._candidate_identity(candidates[1], candidates)
+    wrapper = qa_reveal_match._candidate_identity(candidates[0], candidates)
+    child = qa_reveal_match._candidate_identity(candidates[1], candidates)
 
     assert wrapper != child
     assert "occurrence=0" in wrapper
@@ -111,8 +112,8 @@ def test_candidate_identity_uses_text_occurrence_and_geometry_without_path() -> 
 
 
 def _run_results(monkeypatch: Any, first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
-    monkeypatch.setattr(qm.time, "sleep", lambda _seconds: None)
-    monkeypatch.setattr(qm, "_reveal_trigger_pass", MagicMock(side_effect=[first, second]))
+    monkeypatch.setattr(qa_reveal.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(qa_reveal, "_reveal_trigger_pass", MagicMock(side_effect=[first, second]))
     return qm._run_reveal_trigger("ref", "impl", None, Path("/tmp/out"), MagicMock())
 
 
@@ -180,14 +181,14 @@ def test_confirmed_failure_survives_another_pair_disappearing(monkeypatch: Any) 
 def test_unmatched_reveal_receipt_identifies_reference_text_changes(
     monkeypatch: Any, reload_text: str, expected_reason: str
 ) -> None:
-    monkeypatch.setattr(qm.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(qa_reveal.time, "sleep", lambda _seconds: None)
     first = _pass_result([])
     first["checked"] = 0
     first["matched"] = 0
     first["note"] = "none matched"
     first["unresolved"] = [{"text": "first rotating tape", "signature": "html>body>span",
                             "reason": "no unambiguous semantic/text counterpart"}]
-    monkeypatch.setattr(qm, "_reveal_trigger_pass", MagicMock(return_value=first))
+    monkeypatch.setattr(qa_reveal, "_reveal_trigger_pass", MagicMock(return_value=first))
     qa = MagicMock()
     qa._unwrap_eval_json.return_value = [{"text": reload_text, "signature": "html>body>span"}]
 
@@ -206,5 +207,32 @@ def test_text_difference_at_another_node_does_not_claim_per_load_variance() -> N
     unresolved = [{"text": "missing copy", "signature": "original>node", "reason": "no counterpart"}]
     # Avoid the settle delay in this direct diagnostic check.
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(qm.time, "sleep", lambda _seconds: None)
-        assert qm._annotate_reveal_text_variance(unresolved, "ref", qa) == unresolved
+        patch.setattr(qa_reveal.time, "sleep", lambda _seconds: None)
+        assert qa_reveal._annotate_reveal_text_variance(unresolved, "ref", qa) == unresolved
+
+
+def _card(idx: int, place: int, **changes: Any) -> dict[str, Any]:
+    """One of two equal labels in sections that share their heading, as on a page with two products."""
+    return {"idx": idx, "text": "portable", "tag": "h3", "sectionHeading": "lightfish", "opacity": 0, "transform": "none", "ariaHidden": None,
+            "signature": f"html:nth-of-type(1)>body:nth-of-type(1)>div:nth-of-type({place})>h3:nth-of-type(1)",
+            "x": 32, "y": 9000 * place, "w": 347, "h": 32, **changes}
+
+
+def test_a_repeated_text_is_matched_by_an_equal_path_tag_position_and_size() -> None:
+    ref, impl = [_card(0, 1), _card(1, 2)], [_card(10, 2), _card(11, 1)]
+    assert qa_reveal_match.match_reveal_by_text(ref, impl) == {0: 11, 1: 10}
+
+
+@pytest.mark.parametrize("changes", [
+    {"y": 9001}, {"x": 33}, {"signature": "html:nth-of-type(1)>body:nth-of-type(1)>main:nth-of-type(1)>h3:nth-of-type(1)"},
+    {"signature": "h3:nth-of-type(1)"}, {"signature": None}, {"y": None},
+])
+def test_one_difference_keeps_a_repeated_text_unresolved(changes: dict[str, Any]) -> None:
+    ref, impl = [_card(0, 1), _card(1, 2)], [_card(10, 1, **changes), _card(11, 2)]
+    assert 0 not in qa_reveal_match.match_reveal_by_text(ref, impl)
+
+
+def test_two_candidates_with_one_identity_stay_unresolved() -> None:
+    pair = [_card(10, 1), _card(11, 1)]
+    assert qa_reveal_match.match_reveal_by_text([_card(0, 1)], pair) == {}
+    assert qa_reveal_match.match_reveal_by_text([_card(0, 1), _card(1, 1)], pair) == {}

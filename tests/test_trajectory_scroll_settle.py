@@ -92,3 +92,36 @@ console.log(JSON.stringify(eval({json.dumps(source)})));
     assert 'eval --stdin' in source
     assert "discover-trajectory-points.js" in source
     assert "[0-9]+([.][0-9]+)?" in source
+
+
+@pytest.mark.parametrize(("positions", "last", "warned"), [
+    ("9040 9040 9200 9400 9490 9490 9490", 9490, False),  # a snap that starts after a pause
+    ("5000", 5000, False),
+    (" ".join(str(n) for n in range(40)), None, True),  # a page that scrolls by itself
+])
+def test_trajectory_waits_until_a_snap_has_carried_the_page_to_its_stop(
+    tmp_path: Path, positions: str, last: int | None, warned: bool,
+) -> None:
+    source = SCRIPT.read_text(encoding="utf-8")
+    helper = "wait_scroll_rest() {" + source.split("wait_scroll_rest() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+    assert "wait_scroll_rest" in source.split("settle_scroll_fraction() {", 1)[1].split("\n}", 1)[0]
+    script = f"""
+set -euo pipefail
+SESSION_REF=ref SESSION_IMPL=impl
+at=({positions})
+echo 0 > "$1/step"
+sleep() {{ echo $(($(cat "$DIR/step") + 1)) > "$DIR/step"; }}
+DIR="$1"
+read_scroll_position() {{
+  if [ "$1" = impl ]; then echo 9490; return; fi
+  local n; n=$(cat "$DIR/step"); [ "$n" -lt "${{#at[@]}}" ] || n=$((${{#at[@]}} - 1))
+  echo "${{at[$n]}}"
+}}
+{helper}
+wait_scroll_rest
+read_scroll_position ref
+"""
+    proc = subprocess.run(["bash", "-c", script, "bash", str(tmp_path)],
+                          capture_output=True, text=True, timeout=30, check=True)
+    assert last is None or int(proc.stdout) == last
+    assert ("still moving" in proc.stderr) is warned

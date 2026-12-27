@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from PIL import Image
 
-from ui_clone.fast import entry_step, qa
+from ui_clone.fast import entry_step, qa, qa_calibration
 from ui_clone.fast.checker_limits import passing_check_agrees
 from ui_clone.fast.repair_plan import _qa_scope_args
 
@@ -36,7 +36,8 @@ def pages(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(entry_step, "GATE_LEAVE_S", 0.3)
     monkeypatch.setattr(qa, "_screenshot", shot)
     monkeypatch.setattr(qa, "_run_agent_browser", click)
-    monkeypatch.setattr(qa, "wait_intro_settle", lambda *_: True)
+    for module in (qa, qa_calibration):
+        monkeypatch.setattr(module, "wait_intro_settle", lambda *_: True)
     return data
 
 
@@ -122,6 +123,7 @@ def test_confirmed_cover_requires_body_evidence_before_scoring(
     monkeypatch.setattr(qa, "_open_at_width", lambda *_: None)
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda *_: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *_: True)
     row = qa.run_width("ref", "impl", 1440, ref_url="https://ref/", impl_url="http://impl/",
                        ref_root=tmp_path, recon={"entrySurvey": {"blockingWidths": [1440]}},
@@ -167,7 +169,7 @@ def test_unproven_gate_excludes_reload_samples(
 ) -> None:
     row = measure(tmp_path)
     pages["state"]["r"]["state"] = "blocked"
-    monkeypatch.setattr(qa, "_reload", lambda _: None)
+    monkeypatch.setattr(qa_calibration, "_reload", lambda _: None)
     stats: dict[str, Any] = {"reloads": 0}
     assert qa.capture_reload_frames(
         "r", [{"offset": 0}], requested=1, width=1440, slice_dir=tmp_path, ref_root=tmp_path,

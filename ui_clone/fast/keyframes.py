@@ -116,10 +116,16 @@ _COMMA = re.compile(
 )
 
 
+# A shadow may leave out its blur and spread. Browsers keep the short form inside a keyframe.
+_SHADOW_LENGTHS = re.compile(rf"(?<![\w.,(+-]){_NUMBER}px(?:\s+{_NUMBER}px){{1,3}}(?![\w.%])")
+
+
 def _canonical(prop: str, value: str) -> str:
     """Drop space around commas, which browsers keep as written inside var() values."""
     if prop.startswith("--"):
         return value  # a script can read the exact text of a custom property
+    if prop == "box-shadow" and "var(" not in value and "calc(" not in value:
+        value = _SHADOW_LENGTHS.sub(lambda match: " ".join((*match[0].split(), "0px", "0px")[:4]), value)
     return _COMMA.sub(lambda match: match[1] or ",", value)
 
 

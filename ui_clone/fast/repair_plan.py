@@ -16,12 +16,12 @@ from pathlib import Path
 from typing import Any
 
 from ui_clone.fast import checker_limits, frame_uniformity, motion_receipts
-from ui_clone.fast.qa import (
-    failed_reference_calibration,
-    is_geometry_noise_candidate,
-    slice_measurement_status,
-)
+from ui_clone.fast.checker_limits import failed_reference_calibration
+from ui_clone.fast.native_guidance import native_guidance
+from ui_clone.fast.qa_page_state import is_geometry_noise_candidate
+from ui_clone.fast.qa_report import slice_measurement_status
 from ui_clone.fast.recon import validate_component
+from ui_clone.fast.text_phase import phase_next_step
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VISUAL_DEBUG_SCRIPTS = REPO_ROOT / "skills" / "visual-debug" / "scripts"
@@ -125,6 +125,31 @@ def _check_diagnosis(
     return f"bash {_q(VISUAL_DEBUG_SCRIPTS / script)} {args}"
 
 
+def _hover_diagnostics(entries: list[Any]) -> list[dict[str, Any]]:
+    """Keep measured differences separate from input paths that still need review."""
+    rows = []
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("outcome") not in ("unmeasurable", "fail"):
+            continue
+        side = "implementation" if "implementation" in entry else "reference"
+        probe = entry.get(side)
+        for key in ("before", "_hover", "preparation", "candidates"):
+            probe = probe.get(key) if isinstance(probe, dict) else None
+        categories = sorted({item["category"] for item in (probe if isinstance(probe, list) else [])
+                             if isinstance(item, dict) and isinstance(item.get("category"), str)})
+        if entry["outcome"] == "fail":
+            step = "Compare paired endpoints and transition timing in the retained receipts."
+        elif {"invisible", "outside-viewport", "hidden", "zero-area"}.intersection(categories):
+            step = "Verify the panel, scroll container or slide phase on both pages before declaring a UI_CLONE_HOVER_PLAN route."
+        elif "pointer-transparent" in categories:
+            step = "Identify the visible control receiving native input and verify its relationship to the subject."
+        else:
+            step = "Check the hit target before, during and after the pointer move for covers or layout shifts."
+        rows.append({"selector": entry.get("selector"), "outcome": entry["outcome"],
+                     "reason": entry.get("reason"), "candidateCategories": categories, "nextStep": step})
+    return rows
+
+
 def _failed_width_rows(
     report: dict[str, Any],
     *,
@@ -162,6 +187,14 @@ def _failed_width_rows(
             for row in report["checks"]
         ):
             command = None
+        if name == "transition-fires" and isinstance(check.get("entries"), list):
+            issue["hoverDiagnostics"] = _hover_diagnostics(check["entries"])
+        if name == "runtime-text-sequence" and check.get("phaseClassification"):
+            issue["phaseClassification"] = check["phaseClassification"]
+            issue["diagnosis"] = {
+                "evidence": check.get("artifact"), "field": "phaseDiagnosis",
+                "nextStep": phase_next_step({"classification": check["phaseClassification"]}),
+            }
         if command:
             issue["diagnosisCommand"] = command
         if check.get("status") == "unmeasurable" and check.get("failures"):
@@ -269,7 +302,7 @@ def _gpu_diagnosis(gpu: dict[str, Any], qa_path: Path, index: int) -> dict[str, 
             "ageInterpretation": "samplingContext documentAgeMs and loadEventAgeMs measure document/load age, not elapsed time since observed readiness; boundary visibility does not prove uninterrupted foreground sampling.",
             "observed": {key: gpu[key] for key in (
                 "refAnimates", "implAnimates", "implLive", "implLiveRequired", "introReadiness", "captureScrollY",
-                "captureRegion", "scrollReachability", "samplingContext", "motionSummaries",
+                "captureRegion", "scrollReachability", "samplingContext", "motionSummaries", "sequenceDiagnostics",
             ) if key in gpu},
             "artifacts": artifacts,
         },
@@ -476,6 +509,35 @@ def _failed_fast_qa(
             "evidence": str(qa_path),
             "rerunCommand": rerun,
         }
+        if report.get("colorScheme") == "dark" and measurable_slices:
+            issue["colorScheme"] = (
+                "Both pages were measured with a dark OS appearance, which the visual-debug scripts and a plain "
+                "Playwright page do not use. If the pages differ in theme, check how each one picks it on a first load."
+            )
+        if measurable_slices:
+            # One cause can fail many offsets, and the worst one alone hides a second cause.
+            issue["failingSlices"] = [
+                {**{key: row.get(key) for key in ("offset", "diffFraction", "ssim", "diffPath")},
+                 # The DOM layer can match while the page with its canvases does not.
+                 **({"rendered": {key: row["rendered"].get(key)
+                                  for key in ("ssim", "paletteDistance", "refPath", "implPath")}}
+                    if row.get("domPass") and isinstance(row.get("rendered"), dict) else {})}
+                for row in measurable_slices
+            ]
+        if report.get("scrollIssue"):
+            issue["scrollIssue"] = report["scrollIssue"]
+            issue["detail"] += f"; {report['scrollIssue']}. Check driver and actual offsets before editing layout"
+            if report.get("reachableDiagnostics"):
+                issue["detail"] += " (see reachableDiagnostics for aligned observations only)"
+                below = [
+                    {"offset": row.get("captureOffset"),
+                     **{key: row["comparison"].get(key) for key in ("diffFraction", "ssim", "diffPath")}}
+                    for row in report["reachableDiagnostics"].get("rows", [])
+                    if row.get("status") == "sampled" and isinstance(row.get("comparison"), dict)
+                    and not row["comparison"].get("pass")
+                ]
+                if below:
+                    issue["reachableBelowLimits"] = below
         if video_phase_slices:
             issue["attributionStatus"] = "video-phase-unverified"
             issue["videoPhaseOffsets"] = [row.get("offset") for row in video_phase_slices]
@@ -825,6 +887,26 @@ def _motion_not_run_issue(
     }
 
 
+def _recording_queue(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Preserve obligations while scheduling each missing recorder command once."""
+    tasks: dict[str, dict[str, Any]] = {}
+    for issue in issues:
+        family = issue.get("target")
+        if family not in ("click", "hover", "splash", "scroll"):
+            continue
+        if issue.get("kind") not in (f"{family}-not-run", f"{family}-stale"):
+            continue
+        command = issue["rerunCommand"]
+        task = tasks.setdefault(command, {
+            "command": command, "families": [], "remainingWidths": (
+                issue.get("motionRerunCoverage") or {}
+            ).get("remainingWidths", []),
+            "reviewInputs": family in ("click", "hover"),
+        })
+        task["families"].append(family)
+    return list(tasks.values())
+
+
 def build_repair_plan(
     ref_url: str,
     impl_url: str,
@@ -947,6 +1029,27 @@ def build_repair_plan(
         # Never better than the derivation, never better than the open issues.
         order = (checker_limits.TIER_PASS, checker_limits.TIER_LIMITS, checker_limits.TIER_INCOMPLETE)
         tier = max(tier, final["tier"], key=order.index)
+    captures = []
+    if qa_valid and qa and qa.get("refUrl") == ref_url and qa.get("implUrl") == impl_url:
+        for width, result in qa["widths"].items():
+            if not isinstance(result, dict):
+                continue
+            quality = result.get("referenceQuality")
+            if isinstance(quality, dict) and quality.get("status") == "at-risk":
+                captures.append({"width": width, "review": "reference", "findings": quality.get("findings")})
+            for check in result.get("checks") or []:
+                if not isinstance(check, dict) or check.get("name") != "transition-fires":
+                    continue
+                for entry in check.get("entries") or []:
+                    response = entry.get("responseDiagnostic") if isinstance(entry, dict) else None
+                    if isinstance(response, dict) and response.get("classification") in (
+                        "clone-only-observed-response", "reference-response-outside-subject-endpoints"
+                    ):
+                        captures.append({"width": width, "review": "hover", "selector": entry.get("selector"),
+                                         "response": response["classification"],
+                                         "nextStep": "Repeat with native-trace at the same width and inspect the surrounding controls."})
+    recordings = _recording_queue(issues)
+    guidance = native_guidance(qa, ref_url, impl_url, ref_dir, impl_root) if qa_valid and qa else []
     return {
         "schemaVersion": 2,
         "component": component,
@@ -962,6 +1065,9 @@ def build_repair_plan(
             "notMeasured": sorted({checker_limits.NOT_MEASURED[limit["reason"]] for limit in limits}),
             "unresolvedCount": len(repairable),
         },
+        **({"captureReview": captures} if captures else {}),
+        **({"nativeChecks": guidance} if guidance else {}),
+        **({"recordingQueue": recordings} if recordings else {}),
         "issueCount": len(issues),
         "issues": issues,
         "nextCommand": next(
@@ -1005,6 +1111,10 @@ def main(argv: list[str] | None = None) -> int:
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"Wrote {output}: {plan['issueCount']} issue(s)")
+    if plan.get("nativeChecks"):
+        print(f"Review {len(plan['nativeChecks'])} native input diagnostic(s) in nativeChecks before another capture.")
+    if plan.get("recordingQueue"):
+        print(f"Missing or stale recordings: {len(plan['recordingQueue'])} distinct command(s) in recordingQueue")
     if plan["nextCommand"]:
         print(f"Next: {plan['nextCommand']}")
     return 0 if plan["queueEmpty"] else 1

@@ -68,7 +68,7 @@ UI_CLONE_VMC_SELF_CALIBRATE="${UI_CLONE_VMC_SELF_CALIBRATE:-1}"
 export UI_CLONE_VMC_SELF_CALIBRATE
 
 # Canvas hiding (video-transition-compare.sh, opt-in there): the fast-QA
-# approach to the same noise source (ui_clone/fast/qa.py's
+# approach to the same noise source (ui_clone/fast/qa_browser.py's
 # install_gpu_toggle hides canvas for its DOM layer the same way) — a live
 # GPU/WebGL canvas bleeding into an unrelated click target's ROI can be
 # non-deterministic enough that self-calibration's margin cannot absorb it
@@ -97,6 +97,8 @@ fi
 # so gated intros finish before targets are probed (recon.json introSettleMs).
 # shellcheck source=lib/intro-settle.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/intro-settle.sh"
+# shellcheck source=../../../scripts/lib/python.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/scripts/lib/python.sh"
 if [ -z "${UI_CLONE_INTRO_SETTLE_MS:-}" ]; then
   UI_CLONE_INTRO_SETTLE_MS="$(intro_settle_wait_ms "$REF_DIR" 0)"
   export UI_CLONE_INTRO_SETTLE_MS
@@ -129,7 +131,7 @@ fi
 
 EXPERIENCE_BINDING=""
 if [ -f "$REF_DIR/fast-qa.json" ] && [ -f "$REF_DIR/transition-spec.json" ]; then
-  EXPERIENCE_BINDING="$(PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.experience \
+  EXPERIENCE_BINDING="$(PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" ui_clone_python -m ui_clone.fast.experience \
     "$REF_DIR" click "$ORIG_URL" "$IMPL_URL")"
 fi
 NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -464,7 +466,7 @@ PY_SETUP
       PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.click_probe \
         "$ORIG_URL" "$IMPL_URL" "$SELECTOR" "$SESSION-cp${VP_SESSION_SUFFIX}-$RUN_COUNT" \
         "$TARGET_DIR/network-probe.json" >> "$RESULT" 2>&1 \
-        && PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ui_clone.fast.motion_receipts click \
+        && PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" ui_clone_python -m ui_clone.fast.motion_receipts click \
           "$TARGET_DIR" "$TARGET_DIR/network-probe.json" "$RESULT" "$TARGET_ID" "$VP_LABEL" >> "$RESULT" 2>&1 || true
     elif [ "$COMPARE_STATUS" -eq 1 ]; then
       echo "# Idle-page network diagnostic skipped: selector setup required or unavailable; measured divergence remains unresolved." >> "$RESULT"
@@ -487,7 +489,7 @@ done
 if [ -n "$PRIOR_RESULT" ]; then
   MERGE_RC=0
   MERGE_OUT="$(PYTHONPATH="$(cd "$(dirname "$0")/../../.." && pwd)${PYTHONPATH:+:$PYTHONPATH}" \
-    python3 -m ui_clone.fast.motion_receipts merge-click "$PRIOR_RESULT" "$RESULT" 2>&1)" || MERGE_RC=$?
+    ui_clone_python -m ui_clone.fast.motion_receipts merge-click "$PRIOR_RESULT" "$RESULT" 2>&1)" || MERGE_RC=$?
   MERGE_LINE="$(printf '%s\n' "$MERGE_OUT" | sed -n 's/^merged: //p')"
   if [ "$MERGE_RC" -ne 0 ] || { [ -n "$MERGE_OUT" ] && [ -z "$MERGE_LINE" ] && ! printf '%s' "$MERGE_OUT" | grep -q '^click result merge: none'; }; then
     # Earlier rows may now be missing from the result: say so, never leave it looking complete.

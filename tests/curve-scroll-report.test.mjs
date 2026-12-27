@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { compareScrollLayers, compareScrollRepeats } from '../skills/visual-debug/scripts/motion-fit/index.js';
 
 function trial() {
   const timesMs = Array.from({ length: 60 }, (_, i) => 16 * (i + 1));

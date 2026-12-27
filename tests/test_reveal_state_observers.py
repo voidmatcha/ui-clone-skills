@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from ui_clone.fast import qa_motion as qm
+from ui_clone.fast import qa_reveal, qa_reveal_traversal
 
 
 def observer_config() -> dict[str, Any]:
@@ -44,7 +45,7 @@ def test_observer_requires_bound_code_and_explicit_provenance(change: dict[str, 
     config = observer_config()
     config["impl"].update(change)
     with pytest.raises(ValueError):
-        qm._reveal_observers(config)
+        qa_reveal_traversal._reveal_observers(config)
 
 
 @pytest.mark.parametrize("config", [{"_loadError": "invalid JSON"}, {}, [], "bad", {"schemaVersion": 1},
@@ -60,21 +61,21 @@ def test_declared_invalid_config_is_unmeasurable(config: Any, tmp_path: Path) ->
 
 def test_state_and_candidates_are_measured_in_one_javascript_evaluation() -> None:
     observer = observer_config()["ref"]
-    code = qm._state_capture_js(observer, "(() => JSON.stringify([{idx: 7}]))()")
+    code = qa_reveal_traversal._state_capture_js(observer, "(() => JSON.stringify([{idx: 7}]))()")
     setup = "const window={actualTravel: 42}, innerWidth=1440, innerHeight=900, scrollX=0, scrollY=0; const document={hidden:false};"
     raw = subprocess.check_output(["node", "-e", setup + "console.log(" + code + ")"], text=True, timeout=10)
     value = json.loads(raw)
     assert value["candidates"] == [{"idx": 7}]
-    assert qm._validated_state_capture(value)["observedState"] == {"travel": 42}
+    assert qa_reveal_traversal._validated_state_capture(value)["observedState"] == {"travel": 42}
 
 
 def test_same_eval_detects_state_drift_during_inventory() -> None:
     observer = observer_config()["ref"]
-    code = qm._state_capture_js(observer, "(() => {window.actualTravel++; return '[]';})()")
+    code = qa_reveal_traversal._state_capture_js(observer, "(() => {window.actualTravel++; return '[]';})()")
     setup = "const window={actualTravel: 42}, innerWidth=1440, innerHeight=900, scrollX=0, scrollY=0; const document={hidden:false};"
     value = json.loads(subprocess.check_output(["node", "-e", setup + "console.log(" + code + ")"], text=True, timeout=10))
     with pytest.raises(ValueError, match="changed during"):
-        qm._validated_state_capture(value)
+        qa_reveal_traversal._validated_state_capture(value)
 
 
 @pytest.mark.parametrize("field,value", [
@@ -86,7 +87,7 @@ def test_invalid_state_measurements_fail_closed(field: str, value: Any) -> None:
     payload = envelope(rows())
     payload["before"][field] = payload["captureState"][field] = value
     with pytest.raises(ValueError):
-        qm._validated_state_capture(payload)
+        qa_reveal_traversal._validated_state_capture(payload)
 
 
 @pytest.mark.parametrize("value", [None, "viewport-css-px"])
@@ -98,7 +99,7 @@ def test_missing_or_wrong_coordinate_space_is_explicit_measurement_failure(value
         else:
             payload[key]["coordinateSpace"] = value
     with pytest.raises(ValueError, match="coordinate system"):
-        qm._validated_state_capture(payload)
+        qa_reveal_traversal._validated_state_capture(payload)
 
 
 def test_retry_keeps_only_final_complete_inventory_receipt() -> None:
@@ -106,7 +107,7 @@ def test_retry_keeps_only_final_complete_inventory_receipt() -> None:
     qa._unwrap_eval_json.side_effect = lambda value: value
     qa._eval_text.side_effect = [envelope(rows(), 10, 5), True, envelope(rows()[:1], 20, 7)]
     receipt: dict[str, Any] = {}
-    candidates, limit, complete = qm._candidate_inventory(
+    candidates, limit, complete = qa_reveal_traversal._candidate_inventory(
         "ref", qa, lambda _: "(() => '[]')()", "cleanup", 2,
         observer=observer_config()["ref"], receipt=receipt,
     )
@@ -126,7 +127,7 @@ def test_saturated_inventory_never_gets_complete_receipt() -> None:
         payloads.append(envelope([rows()[0]] * (2 ** (attempt + 1))))
     qa._eval_text.side_effect = payloads
     receipt: dict[str, Any] = {}
-    _, _, complete = qm._candidate_inventory("ref", qa, lambda _: "(() => '[]')()", "cleanup", 2,
+    _, _, complete = qa_reveal_traversal._candidate_inventory("ref", qa, lambda _: "(() => '[]')()", "cleanup", 2,
                                            observer=observer_config()["ref"], receipt=receipt)
     assert complete is False
     assert receipt["inventoryComplete"] is False
@@ -148,13 +149,13 @@ def configured_qa(monkeypatch: Any, *, drift: bool = False, different: bool = Fa
                         200 if stability else 100, travel)
 
     qa._eval_text.side_effect = evaluate
-    monkeypatch.setattr(qm.time, "sleep", lambda _: None)
+    monkeypatch.setattr(qa_reveal.time, "sleep", lambda _: None)
     def samples(*_: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         sequence = [{"opacity": 0, "transform": "none"}]
         if reveal:
             sequence.append({"opacity": 1, "transform": "none"})
         return ({str(i): sequence for i in (0, 1)}, {str(i): sequence for i in (10, 11)})
-    monkeypatch.setattr(qm, "_sample_reveal_states_pair", samples)
+    monkeypatch.setattr(qa_reveal, "_sample_reveal_states_pair", samples)
     return qa
 
 

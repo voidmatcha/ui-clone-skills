@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ui_clone.fast.qa import build_markdown, noise_bound_calibration_text
+from ui_clone.fast.qa_report import build_markdown, noise_bound_calibration_text
 
 
 def _report(width: dict[str, Any]) -> dict[str, Any]:

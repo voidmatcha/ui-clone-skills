@@ -5,7 +5,7 @@ ref-vs-ref SSIM as low as 0.42 on one click target — genuine noise a 0.03
 margin cannot absorb, traced to a live GPU/WebGL <canvas> (position:fixed,
 covering unrelated page regions per surface-map.json) bleeding into that
 target's small ROI crop. video-transition-compare.sh now supports an opt-in
-canvas-hide mode, the same technique ui_clone/fast/qa.py's
+canvas-hide mode, the same technique ui_clone/fast/qa_browser.py's
 install_gpu_toggle uses for its DOM layer: inject visibility:hidden on every
 <canvas> before the action, on ref, refcal, and impl alike. GPU surfaces are
 verified separately (fast QA's live-context and motion checks), so this

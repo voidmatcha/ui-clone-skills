@@ -19,7 +19,7 @@ Match entry, overlays, URL hash and pointer access before diagnosing timing.
 - **Saved records** — stay offline. Use Node 20+ for positions.
   `node "$SCRIPTS_DIR/motion-fit/cli.mjs" --motion FILE`
   Inspect uncertainty (`--explain`) and plan checks (`--max-gap-ms N`).
-  For one page element start with
+  One page element:
   `node "$SCRIPTS_DIR/check-motion.mjs" --help` ([guide](scripts/motion-fit/README.md)). Other options: `--plan-reads`, [bounded replay](references/field-guide.md#bounded-replay).
   Preserve gaps and one `subjectKey` per track. Separate [state switches](references/field-guide.md#state-switches).
   [Compare controlled wheel trials](references/field-guide.md#controlled-wheel-trials) from input.
@@ -39,7 +39,7 @@ seeking or visits only when requested or needed. Skip unrelated site-wide QA.
 
 | Symptom | Probe |
 | --- | --- |
-| Timing | Click or load: `check-motion.mjs --copy`. Scroll: [`ui-clone motion REF --against IMPL --selector CSS`](references/field-guide.md#timing). [Repeat](references/field-guide.md#repeated-inputs) entry and return. Compare timing with declarations. |
+| Timing | Unknown element: `find-motion.mjs --copy`. Click or load: `check-motion.mjs --copy`. Scroll: [`ui-clone motion REF --against IMPL --selector CSS`](references/field-guide.md#timing). [Repeat](references/field-guide.md#repeated-inputs) entry and return. Compare timing with declarations. |
 | Scrolling cards | [Compare fixed and settled frames](references/field-guide.md#repeated-inputs) with `--return`. For inner scrollers verify `--scroll-root`, `scrollTop` and `metricSelector`. Preserve `fixedTiming`, `fixedClock`, `timeGrid`, `selectorStates`, `uniformRGB`, `localDifference` and first fractional boxes. For page-driven motion use `--cadence-ms auto` and report unresolved `documentTiming` steps. |
 | Missing reveal | Check `revealCheck`, [hero entry](references/field-guide.md#hero-and-visibility), loader exit, content and fonts. For flips check signed tilt and ancestor perspective. |
 | Missing effects | Separate [GPU startup](references/field-guide.md#rendering) from [clock drift](references/field-guide.md#rendering). Inspect gaps and moving frames. |

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from ui_clone.fast import qa
+from ui_clone.fast import qa, qa_browser, qa_gpu, qa_health
 from ui_clone.fast import slice as slice_cli
 
 
@@ -189,7 +189,8 @@ def test_blocked_reference_keeps_failure_receipt_without_browser(
         pytest.fail("blocked reference reached the browser")
 
     monkeypatch.setattr(qa, "run_health", forbidden)
-    monkeypatch.setattr(qa, "_run_agent_browser", forbidden)
+    for module in (qa, qa_browser, qa_gpu, qa_health):
+        monkeypatch.setattr(module, "_run_agent_browser", forbidden)
     code = slice_cli.run_slice(
         "https://reference.test", "http://implementation.test", "page", "test",
         width=1440, offsets=[4500], impl_root=impl, ref_root=tmp_path / "ref",
@@ -209,6 +210,7 @@ def test_sparse_capture_reuses_canonical_capture_in_visit_order(
     monkeypatch.setattr(qa, "_open_at_width", lambda session, *a: opened.append(session))
     monkeypatch.setattr(qa, "_align_pointer", lambda *_sessions: True)
     monkeypatch.setattr(qa, "_inner_width", lambda session: 1440)
+    monkeypatch.setattr(qa, "_color_scheme", lambda *_a: "light")
     monkeypatch.setattr(qa, "_doc_height", lambda session: 12000)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *a, **k: True)
     monkeypatch.setattr(qa, "_scroll_driver", lambda session: {"kind": "native"})
@@ -264,3 +266,6 @@ def test_a_stopped_run_keeps_its_measured_rows_without_a_verdict(
     assert (kept["status"], kept["notMeasured"], len(kept["slices"])) == ("incomplete", [900, 1800], 1)
     assert "pass" not in kept
     assert "screen 1/3 at 0 pass ssim 0.990" in capsys.readouterr().err
+    qa._keep_progress(tmp_path, 1440, [0], [
+        {"offset": 0, "pass": False, "ssim": 1.0, "domPass": True, "rendered": {"pass": False, "ssim": 0.034}}])
+    assert "at 0 fail rendered ssim 0.034" in capsys.readouterr().err

@@ -84,6 +84,7 @@ test('a held page clock reads a script-driven animation at any time', { skip: !e
       ['a.pause(); setTimeout(() => a.play(), 500);', [0, 0, 133, 200]],
     ].map(async ([more, expected]) => assert.deepEqual(await at(more), expected, more)));
     const style = `<style>#n{transition:transform 900ms linear}</style>${box}`;
+    // oxlint-disable-next-line no-unused-expressions -- reading offsetLeft forces layout before the transition starts
     const rows = await visit({ start: () => { const n = document.getElementById('n'); n.offsetLeft; n.style.transform = 'translateX(300px)'; }, times: [0, 450, 900] }, style);
     assert.deepEqual(rows.map((r) => Math.round(r.px)), [0, 150, 300]);
   });

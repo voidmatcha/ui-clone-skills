@@ -2,225 +2,300 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Measure hover on a label that clips or slides itself away, if its link or
+  button stays hovered at the same point. Record the browser's colour scheme in
+  Fast QA and mention a dark one in `repair-plan`. Open both pages again after
+  the page checks, so a scene that depends on its scroll history is captured in
+  the same state on both. Show the score of the composited layer when only that
+  layer fails. Drop a section name that scrolling put in the address before a
+  text capture. Scroll the text capture to the end of pages up to about
+  58,000 px, once the first copy has stopped appearing, and list the words that
+  differ. Give `held` more time for a long intro. When scroll ranges differ by
+  a few pixels, the trajectory report names that first. Name the address that was
+  read when a text capture ends on another page. When a preloader locks
+  scrolling, `find-motion` suggests a longer `--lead-ms`.
+- Name a hover target by the words a visitor can read. A `<style>` inside a
+  button used to be part of its name, so a clone that keeps that style in its
+  stylesheet got `no matching hover target identity`.
+- `find-motion` leaves out an element that has no area and paints nothing, such as
+  a fixed wrapper of `<style>` elements. It used to follow the scroll and make
+  every comparison `not-measured` when the copy left it out.
+- `find-motion` and `native-trace` record which renderer draws WebGL, and
+  `native-trace` warns when it is software. A page that checks for a graphics card
+  then shows a fallback, and a selector for its 3D canvas matched nothing without
+  saying why.
+- Pair stacked canvases with the reference when it stacks them too: the same
+  number, the same known kinds in the same order, each in the same place. Fast QA
+  used to reject every stack as ambiguous, so a faithful copy of one could never
+  pass. Any difference still fails, and motion and palette are still compared.
+  `stackPairing` records the pair or why there is none.
+- Pin a video that gets its source after the scroll recorder froze the page. Its
+  `autoplay` attribute started it again, and the two sides showed different frames.
+- The CSS preservation guide warns that a build's CSS minifier can change which
+  captured rule wins, and that `body >` selectors need direct children of the body.
+- Match a repeated reveal text when the same tag stands at the same full DOM path
+  with the same position and size on both pages, and only once on each. Two
+  products that share a heading used to leave every such row unmeasured. Any
+  difference keeps the row unresolved.
+- Tell a loader from its namesakes by the note that recon now keeps. Without that
+  note a selector shared by several elements still decides nothing.
+- Report `NO_TARGETS` when recon identified no WebGL or WebGPU surfaces.
+  Preserve the composite gate and expose how many entries it did not check.
+- Compare final QA eligibility changes backed by reference variability.
+  Reject unexplained vetoes and changes to diagnostic or replay scope.
+- Compare reviewed routes, widths and scroll offsets with `state-check`.
+  Repeat both builds and the source, flag unavailable pages and retain
+  regressions separately from repairs. Surface readiness risks in `repair-plan`.
+- Record hover responses outside the target, nested and transformed scroll
+  drivers, reversals and GPU timing uncertainty. Extra hover input is opt-in
+  and restricted to iteration reports. Compare saved QA across sites with
+  `scripts/verify/clone-qa-matrix.py`. Keep all of these diagnostics outside grading.
+- Draft motion targets from reference observations. Recheck enclosing controls
+  for hover, sample aligned snap positions separately and expose missing
+  recordings in `repair-plan`. Diagnose changing text and GPU sequences.
+- Add `held --moving-at` and `--scroll-container` for intermediate frames and
+  nested scrollers. Record video frame times and verify pointer delivery.
+  Compare repeated official reports with `scripts/verify/clone-qa-benchmark.py`.
+  Diagnostic samples never count toward acceptance.
+- Trace trusted wheel and hover inputs with `native-trace`. Compare intermediate
+  geometry, speed and unmasked frames with two source visits. Suggest reviewed
+  inputs and matching source lines in `repair-plan`. Verify hover owners, native
+  scroll limits and post-seek frame callbacks. Flag out-of-range measurements
+  even when the two benchmark baselines differ.
+
+- Add `ui-clone find-motion`, which needs no selector. It holds the page's
+  clock, performs one load, click or scroll and reads the box, opacity, colours and
+  `clip-path` of every element in view at each step. It also records where each
+  page is scrolled to, and reports pages at different places before any element.
+  A whole sequence that only starts earlier or later after a load is reported
+  as a start that was not measured, not as different motion. `--browser firefox` and
+  `--browser webkit` run it in Playwright's build of those engines. It lists the elements that move by
+  themselves, leaves out children that a moving parent carries, and gives the
+  interval of each stagger. With `--copy` it pairs each element with the
+  copy's, compares them at the same times and names a different easing, a
+  delay (`lagMs`), a stagger with another interval and an element that moves
+  in one page only. `--strip` saves the movement as one picture. Each page is
+  read twice, and what differs between the two visits is listed and left out.
+  The result is diagnostic and changes no completion verdict.
+
+- In `auto-diagnose`, compare what each page paints on top at points spread over
+  the whole failed slice, and name the element that covers the reference
+  content first. It read only the reference page and only the top rows before, so
+  a hero that stayed pinned over the next section was reported as a font.
+  `repair-plan` lists every failing slice of a width in `failingSlices`, not
+  only the worst. Both are diagnostic and change no verdict.
+
+- After a page snaps away from a requested scroll offset, sample every remaining
+  position the two pages both reach, not only four, and list those below the
+  limits. The width stays unmeasurable and official slices are unchanged.
+
+- Compare repeated words that GSAP `SplitText` wraps in `<div>` elements. Each
+  word is paired with the same occurrence in the clone's identical paragraph and
+  keeps its own verdict. Unequal counts and ambiguous paragraphs stay unresolved.
+
+- Report page-wide `gsap.defaults` values in the bundle extraction, with the
+  number of tweens that name no duration or ease of their own. A copy that
+  missed them ran those tweens at the library's 0.5 s.
+
+- Let `readHeld` run a callback after each read while the page stands still.
+
+- Intro readiness no longer waits for a recorded overlay whose selector names
+  several elements now. Autoplaying full-screen slides that share one class
+  kept a real page, the original included, from ever being ready, so QA gave
+  no scores. Such rows are listed under `sharedSelectorMatches`.
+
+- In the `held` diagnosis, wait only for images that the browser itself counts
+  as on screen, and name an image that is late. A lazy image clipped by an
+  ancestor is never fetched, and it made every row of a real page `not-held`.
+
+- Lint the JavaScript with oxlint in the local CI, with only the rules for code
+  that is certainly wrong, plus an undefined name and an import that the other
+  file does not export. Remove the unused imports and variables it found.
+
+- Name every GitHub action by its commit, give the CI read-only access, keep
+  the checkout token off disk, and check the workflow files with actionlint
+  and zizmor in CI. Add `.gitattributes` so that text files keep LF endings.
+
+- Test the npm archive itself: unpack it and run each Node command from
+  outside the checkout, so a script missing from the `files` list fails here.
+
+- Give each selector one place in `motion-targets.draft.json`. An element seen
+  by several sources took several places, so on one page 64 leads named 31
+  elements and left 111 groups out. Capture a sticky canvas while the box it
+  sticks inside is on screen, not at the top of its section. Read a `box-shadow` keyframe
+  the same with or without its zero blur and spread. When only the time shown by
+  a clock differs, the text check says so and still fails. Scroll the reveal
+  check to the document end, which the cap of 12 steps left out on a tall page.
+  In `find-motion`, leave a `<style>` or `<script>` kept inside an element out of
+  its text, and pair a clock that shows another time. Before each capture of the
+  scroll trajectory, wait until both pages stay at one place. A page that snaps
+  was read on its way to the stop. Begin the scroll positions 8 seconds after
+  the page opens, or after the measured intro when that is longer. A local copy
+  loads sooner and was read inside its intro.
 - Run `held` on Python 3.11 again. One line needed 3.12, so the command did
   not start in the hook environment. `.python-version` now makes local runs
   and CI test the oldest supported Python.
-
 - Load the pinned `playwright-core` in `held` from the shared motion runtime,
   as the other recorders do. It failed on every install without a
   `node_modules` folder in the checkout.
-
 - Stop waiting for a browser that does not close within 10 s in `held`, and
   keep the finished pictures. A capture that runs out of time now says how
   far it came.
-
 - Move the pointer to the visible part of a `held --hover` target. A target
   outside the window is reported as not held. It used to count as a match.
-
 - Compare a slice normally when both pages took the source off a looping
   video. One page doing so, or a video that failed to load, stays
   unmeasurable.
-
 - Name a full-viewport loader in the teardown when it left after the overlay
   probe had stopped, instead of saying that none was seen.
-
 - End the text sweep of `qa` where the page can scroll. A body pulled up by a
   negative margin is taller than that, so the sweep never finished and the
   text check stayed unmeasurable on both pages.
-
 - Accept a text state that `qa` caught once in the middle of a slide change,
   when the samples before and after it show every one of its texts.
-
 - Say in the `qa` report why script-driven videos could not be shown at one
   time, such as durations of 5.143 s and 5.009 s.
-
 - Tell the agent in the stop message to deliver as `INCOMPLETE` when motion
   recordings were not run and the user did not ask for them. The message
   used to demand recordings that the skill says to run only on request.
-
 - Record `finalUrl` in `recon.json` when the site redirects to another host.
-
 - Say in the `held` output that a held clock can change load order, so
   positions come from ordinary visits.
-
 - Keep Python bytecode out of the plugin folder in the documented setup.
-
 - Judge a `held --hover` moment also on the hovered target with a small
   margin. A button that had lost its tilt used to match, because the rest
   of the window was equal.
-
 - Follow a page that reloads after `held --click`, as consent buttons often
   do. The command used to stop with an error and lose the finished visits.
-
 - List the controls of a consent panel in the entry survey whatever their
   language, and say when no decline option was recognized by its label.
-
 - Name the files behind an `unknown` DOM strategy in the `qa` report.
-
 - Do not wait for the slides of a carousel as if they were a loader. Slides
   hidden in one step, while a like slide stayed, used to stop `qa` before it
   graded anything, even with the reference on both sides.
-
 - Do not count half-revealed words as other text in `qa`. A fragment is
   accepted only when the next sample shows a longer text at the same place
   that starts with it.
-
 - Find the decline button of a consent notice when an icon-font glyph stands
   before its label, and canvases inside open shadow roots.
-
 - Record the plain `div` blocks of a page as sections in `recon` when the named
   sections cover less than half of it. Pages from builders such as Webflow used
   to get one section and a coverage called complete. Sections that share their
   classes now each get a selector of their own.
-
 - Link Webflow events to their actions when the minified configuration holds
   `!0`, `!1` or hexadecimal numbers, and say so when one could not be read.
-
 - Do not count a clock with a blinking colon, or the random letters of a
   scramble effect that both pages show, as other text in `qa`.
-
 - Read the Lenis options of a minified call such as `new x.default({...})`.
-
 - Label a prerendered build `components` in `qa` when authored JSX accounts for
   its words. It was `unknown` before.
-
 - Set the engine root from the loaded skill first, so that a session cannot pick
   another copy on the same computer.
-
 - Go on scoring in `qa` when a page takes over the scroll and both pages come to
   rest at the same place further down. The report names that place. A scroll
   that does not move the page still stops the check.
-
 - Call a slice `unmeasurable` in the completion list, not `failed`, when the
   reference does not match itself, and name `held --same-random` there.
-
 - Recognize `Decline all` and like labels in the entry survey, and give consent
   buttons a selector from their `data-` attributes.
-
 - Say `identical` in `held` when no pixel differs, and list its exit codes in
   `--help`.
-
 - Tell how to add inline scripts to the bundle list, and stop naming an agent
   and a step that no longer exist.
-
 - Read `)`, `;` and `|` in a command as the shell does, so the hooks no longer
   create a folder named `tmp/diag)`.
-
 - Warn in the CSS preservation guide that Vite's CSS minifier can drop
   `rotate`, `scale` and `translate`, and say that a build without requested
   recordings is delivered as `INCOMPLETE`.
-
 - Compare text that GSAP SplitText cuts into inline `div` letters by
   paragraph in `reveal-trigger`. Only `span` letters were grouped, so 423 of
   426 targets on esrbespoke.au stayed unmeasured. A visible word wrapper no
   longer makes its hidden letters count as shown.
-
 - Report a steady difference below the QA limits as `clone-small` in `held`,
   with exit code 3. It was called `conditions`, which blamed the moment of
   the picture for a defect of the clone.
-
 - Add `held --press SELECTOR`. It compares both pages 100, 300 and 1000 ms
   after a real click, and a second press can close what the first opened.
-
 - Name the page and both frame times when only one film fails to reach a
   frame. A scroll check without a picture now gives the reason of the slice.
-
 - Tell the builder to install the exact library version that recon reports.
-
 - Do not wait for a layer that recon saw stay when it shares a class with a
   loader that left. Webflow puts `w-embed` on both, so `qa` stopped before
   the first picture on productionportugal.com, on the reference too.
-
 - Accept a label that one sample caught cut by the window edge, and list the
   text that only one page showed when the scroll texts differ.
-
 - Leave parts of a custom cursor out of the hover targets. They lie in a
   fixed layer that the pointer passes through.
-
 - Ignore a lazy film without an address in `held`. It made every row
   `not-held` and blamed the server or the browser.
-
 - List a tall `footer` among the recon sections.
-
 - Find films inside the open shadow root of a player element such as
   `<mux-video>` in `qa` and `held`. The entry survey no longer asks to review
   such a player, and names the element when it asks.
-
 - Check a page for random content when one slice has no picture. That single
   slice ended the check, so vivmgmt.com, which draws a new gallery on each
   visit, was reported as plain failures.
-
 - Notice in recon that the first screen shows other images on another load,
   even when the colors stay alike. The teardown and the QA report then point
   to `held --same-random`.
-
 - Stop suggesting `--same-random` in `held` when it is already on.
-
 - Wait up to 5 s for an entry gate to leave before `qa` checks what lies
   behind it, and for its button to appear in the text check. A gate that
   fades for two seconds failed at random, also when a site was compared
   with itself.
+- Score a screen where the page snaps or takes over the scroll, when both pages
+  come to rest at the same place further down. `qa` stopped at the first such
+  place before. A clone that rests elsewhere is still unmeasurable from there.
+
+- Run the scroll entry, click binding and motion receipt steps with Python 3.11 when
+  `python3` is older. Under the 3.9 of macOS they crashed, and the report blamed
+  incomplete scroll evidence.
+- Hold autoplaying loops while a screen is compared, as script-played ones already
+  were. A page that restarts its paused films every few seconds left those
+  screens unmeasurable.
 
 - Say that the clone lacks a snap or scroll takeover when only the
   reference moved on from a scroll offset. The report blamed the driver.
-
 - Warn in recon and the teardown when most pictures and films did not load.
   `qa` calls pictures that neither page received unmeasurable, not a pass.
-
 - Offer a selector from `aria-label` for controls in the entry survey.
-
 - Photograph a moving canvas on both pages at the same time. The clone came
   about 3 s later, after its entrance had ended, and failed on
   grail-app.com for that alone.
-
 - Measure a fixed canvas that mounts on scroll where it draws most, not
   where a section covers it.
-
 - Skip the hover check for a decorative canvas that the pointer passes
   through, unless a `:hover` rule around it styles it.
-
 - Add `held --wheel` for a page that scrolls by its own code, and call an
   offset that no visit reached `not-held`. On santionispirits.com the first
   screen was compared and labelled 1360.
-
 - Warn in recon when sections lie far below the end of the document.
-
 - Accept a reviewed `--entry-selector` that is not a `<button>`: an element
   with a button role or a pointer cursor, also a clear one over a canvas.
   The entry survey lists such choices of an age gate for review.
-
 - Find a canvas by a parent alias when it also has classes of its own.
-
 - Start `qa` on a page that keeps its loader element for good. The layer
   counts as over when recon saw it outlast the last cover, and it is clear,
   lets the pointer through and covers nothing. mecha-xyz.webflow.io could
   not be measured at all.
-
 - Measure a small canvas again until it stops growing before recon drops it.
   A scrub that lagged behind the scroll hid the WebGL model of that site.
-
 - Fill the title, tags, child counts and text of the teardown.
-
 - Compare the text around a running clock in `qa`. Both pages must show a
   clock that keeps time and tells the same time. A stopped clock, a wrong
   time zone or a counter still fails.
-
 - Scroll `qa` to where a sticky canvas draws most when it starts below the
   top of its section. It used to be measured where it was not on screen. A
   canvas that never draws there stays unmeasurable.
-
 - Report `clone-part` in `held` when the window as a whole is within the QA
   limits but a part visibly differs. Two missing heading lines used to be
   called `clone-small`, as was a difference of a few edge pixels.
-
 - Tell a loader from other elements with the same class in `qa`. Recon notes
   what still answers to the loader's selector once it has left. On
   deltacafes.com the loader is a `.bg`, and so is every button background,
   so neither page ever counted as ready.
-
 - Say in `held` when the same part of the window differs in three rows or
   more, as a consent bar does, and when a film was never loaded.
-
 - Recognize a decline button in more European languages in the entry survey.
 
 - Photograph a failed slice again with both page clocks held in `qa` when its

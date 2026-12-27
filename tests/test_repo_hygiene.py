@@ -71,9 +71,9 @@ def test_github_ci_uses_node24_action_majors() -> None:
     # Assert the intent — every usage is pinned — rather than a job count, so
     # adding a job does not require editing a magic number here.
     for action, pinned in (
-        ("actions/checkout@", "actions/checkout@v7.0.1"),
-        ("astral-sh/setup-uv@", "astral-sh/setup-uv@v10.0.1"),
-        ("actions/setup-node@", "actions/setup-node@v7.0.0"),
+        ("actions/checkout@", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"),
+        ("astral-sh/setup-uv@", "astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1"),
+        ("actions/setup-node@", "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0"),
     ):
         total = workflow.count(action)
         assert total > 0, f"{action} disappeared from the workflow"
@@ -81,6 +81,12 @@ def test_github_ci_uses_node24_action_majors() -> None:
             f"every {action} usage must be pinned to {pinned}: "
             f"{total} usages, {workflow.count(pinned)} pinned"
         )
+    # A tag can be moved to other code. Every action is named by its commit, with the version beside it.
+    uses = re.findall(r"uses: (\S+)", workflow)
+    assert uses and all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", use) for use in uses), uses
+    # No job gets more than read access, and no checkout leaves its token on disk.
+    assert "\npermissions:\n  contents: read\n" in workflow
+    assert workflow.count("persist-credentials: false") == workflow.count("actions/checkout@")
 
 
 def test_docs_directory_is_not_globally_ignored() -> None:

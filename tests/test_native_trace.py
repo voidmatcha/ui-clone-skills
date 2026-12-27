@@ -1,0 +1,298 @@
+"""Native response comparisons remain supplemental even on identical inputs."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PIL import Image
+
+from ui_clone.fast import native_trace as trace
+
+
+def fixture(tmp_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    args = [
+        "https://ref.test",
+        "http://impl.test",
+        "--selector",
+        "#box",
+        "--width",
+        "16",
+        "--height",
+        "16",
+        "--wheel=200",
+        "--duration-ms",
+        "400",
+        "--out",
+        str(tmp_path),
+    ]
+    plan = trace.parse_plan(args)
+    rows: dict[str, Any] = {}
+    for side in trace.SIDES:
+        initial = {
+            "identity": {"tag": "CANVAS"},
+            "hoverIdentity": None,
+            "fonts": "loaded",
+            "visibility": "visible",
+        }
+        before = dict.fromkeys(trace.FIELDS, 0.0)
+        frames = []
+        for t in range(20, 421, 20):
+            # Both reach -200, but the candidate jumps at input.
+            y = -200 if side == "c" else -min(t / 2, 200)
+            frames.append({**before, "top": y, "t": t + 10, "visibleBox": True})
+        event = {"t": 10, "type": "wheel", "trusted": True, "mode": 0, "delta": 200, "x": 8, "y": 8}
+        step = {
+            "problems": [],
+            "before": {**before, "t": 2},
+            "frames": frames,
+            "events": [event],
+            "shots": {"active": [170, 210], "end": [410, 440]},
+        }
+        rows[side] = {
+            "initial": initial,
+            "destination": args[0],
+            "problems": [],
+            "idle": [0, 1],
+            "steps": [step],
+        }
+        for name in ("idle", "0-active", "0-end"):
+            image = Image.new("RGB", (16, 16))
+            image.putpixel((1, 1), (255, 255, 255))
+            if name == "0-active" and side == "c":
+                image.putpixel((2, 2), (255, 0, 0))
+            image.save(tmp_path / f"{side}-{name}.png")
+    return plan, rows
+
+
+def test_identical_endpoints_do_not_hide_a_jump(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    report = trace.summarize(plan, rows)
+    assert report["status"] == "recorded" and report["acceptanceEligible"] is False
+    assert report["diagnosticOnly"] and "pass" not in report
+    step = report["steps"][0]
+    assert step["response"]["c"]["changedPixelsFromPrevious"] == {"active": 1, "end": 0}
+    assert step["active"]["pixels"]["pairs"]["ac"]["ae"] == 1 and step["end"]["pixels"]["exact"]
+    trajectory = step["trajectory"]["top"]
+    pair = trajectory["pairs"]["ac"]
+    assert pair["startError"] == pair["endError"] == 0
+    assert pair["worstInteriorError"] == 190 and pair["maxSpeedErrorPerSecond"] == 9500
+    assert trajectory["timing"]["a"]["firstCrossingMs"]["50"] == 200
+    assert trajectory["timing"]["c"]["firstCrossingMs"]["50"] == 20
+    assert "firstCrossingMs" not in step["trajectory"]["scroll"]["timing"]["a"]
+    assert "easing" in step["hints"][0]["inspect"]
+    assert "fixed scrollY" in step["hints"][1]["inspect"]
+    json.dumps(report, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "mode",
+        "delta",
+        "trusted",
+        "x",
+        "type",
+        "gap",
+        "late",
+        "early",
+        "missing",
+        "extra",
+        "short",
+        "before",
+        "idle",
+        "hidden",
+        "destination",
+        "identity",
+    ],
+)
+def test_missing_or_incomparable_evidence_stays_incomplete(tmp_path: Path, bad: str) -> None:
+    plan, rows = fixture(tmp_path)
+    step = rows["b"]["steps"][0]
+    if bad == "gap":
+        del step["frames"][2:9]
+    elif bad == "short":
+        del step["frames"][-2:]
+    elif bad == "late":
+        step["shots"]["active"][1] += 120
+    elif bad == "early":
+        step["shots"]["active"][0] -= 10
+    elif bad == "before":
+        step["before"]["t"] = -100
+    elif bad == "missing":
+        step["events"].clear()
+    elif bad == "extra":
+        step["events"] *= 2
+    elif bad == "idle":
+        (tmp_path / "c-idle.png").unlink()
+    elif bad == "hidden":
+        rows["b"]["initial"]["visibility"] = "hidden"
+    elif bad == "identity":
+        rows["b"]["initial"]["identity"] = {}
+    elif bad == "destination":
+        rows["b"]["destination"] = "https://different.test"
+    else:
+        step["events"][0][bad] = None
+    result = trace.summarize(plan, rows)
+    assert result["status"] == "incomplete"
+    assert result["problems"] or result["steps"][0]["problems"]
+    assert result["acceptanceEligible"] is False
+
+
+def test_hover_requires_entry_and_exit_on_input_clock(tmp_path: Path) -> None:
+    from copy import deepcopy
+
+    plan, rows = fixture(tmp_path)
+    plan.update(hover="#button", wheel=None)
+    for row in rows.values():
+        row["initial"]["point"] = [4, 4]
+        event = row["steps"][0]["events"][0]
+        event.update(type="pointermove", x=4, y=4, hit=True)
+        exit_step = deepcopy(row["steps"][0])
+        exit_step["events"][0].update(t=510, x=8, y=8, hit=False)
+        exit_step["before"]["t"] = 505
+        row["steps"].append(exit_step)
+    assert not trace._validate_step(plan, 0, rows) and not trace._validate_step(plan, 1, rows)
+    rows["b"]["steps"][1]["events"][0]["hit"] = True
+    assert "exit" in trace._validate_step(plan, 1, rows)[0]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        [],
+        ["--wheel=0"],
+        ["--wheel=1,2", "--hover", "#a"],
+        ["--wheel=22", "--pointer", "1440,0"],
+        ["--hover", "  "],
+        ["--wheel=1", "--active-ms", "1900"],
+    ],
+)
+def test_input_bounds(extra: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        trace.parse_plan(
+            ["https://ref.test", "http://impl.test", "--selector", "#a", "--out", "never", *extra]
+        )
+
+
+def test_existing_output_is_preserved(tmp_path: Path) -> None:
+    assert (
+        trace.main(
+            [
+                "https://ref.test",
+                "http://impl.test",
+                "--selector",
+                "#a",
+                "--out",
+                str(tmp_path),
+                "--wheel=-400",
+            ]
+        )
+        == 2
+    )
+    assert not list(tmp_path.iterdir())
+
+
+def test_page_errors_and_candidate_identity_changes_preserve_observations(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    rows["a"]["pageErrors"] = ["analytics callback"]
+    rows["c"]["initial"]["identity"]["id"] = "surface"
+    report = trace.summarize(plan, rows)
+    assert len(report["warnings"]) == 2
+    assert report["steps"][0]["trajectory"]["top"]["pairs"]["ac"]["worstInteriorError"] > 0
+    assert not report["acceptanceEligible"]
+
+
+def test_late_screenshot_does_not_discard_independent_geometry(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    rows["a"]["steps"][0]["shots"]["active"][1] += 200
+    report = trace.summarize(plan, rows)
+    assert report["status"] == "incomplete"
+    step = report["steps"][0]
+    assert not step["active"]["timingValid"]
+    assert "easing" in step["hints"][0]["inspect"]
+    assert "changedPixelsFromPrevious" not in step["response"]["c"]
+
+
+def test_alignment_requires_document_and_nested_scroll_match(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    plan.update(hover="#hit", alignHover=True)
+    for row in rows.values():
+        row["initial"]["offsets"] = [[0, 800], [0, 10]]
+        row["steps"] *= 2
+    rows["c"]["initial"]["offsets"][1][1] = 400
+    report = trace.summarize(plan, rows)
+    assert "alignment" in report["problems"][0]
+    assert report["status"] == "incomplete"
+
+
+def test_sparse_observations_cannot_be_reported_as_continuous_motion(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    del rows["a"]["steps"][0]["frames"][2:9]
+    report = trace.summarize(plan, rows)
+    step = report["steps"][0]
+    assert report["status"] == "incomplete" and "trajectory" not in step
+    assert step["response"]["a"]["lastObserved"]["top"] == -200
+    assert step["response"]["a"]["maxFrameGapMs"] == 160
+    assert step["response"]["a"]["lastObservedMs"] == 420
+
+
+def test_change_on_only_one_side_is_identified_without_scoring(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    step = trace.summarize(plan, rows)["steps"][0]
+    assert step["hints"][-1]["changedPixels"] == {"a": 0, "b": 0, "c": 1}
+    assert step["hints"][-1]["phase"] == "active"
+
+
+def test_latest_pre_input_frame_binds_the_start_and_speed(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    step = rows["a"]["steps"][0]
+    step["before"].update(t=-80, top=42)
+    step["frames"].insert(0, {**step["before"], "t": 9, "top": 0})
+    result = trace.summarize(plan, rows)["steps"][0]
+    assert result["response"]["a"]["beforeMs"] == -1
+    assert result["trajectory"]["top"]["pairs"]["ab"]["startError"] == 0
+    assert result["trajectory"]["top"]["pairs"]["ab"]["maxSpeedErrorPerSecond"] == 0
+
+
+def test_gap_across_delivery_is_not_split_into_two_short_gaps(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    step = rows["a"]["steps"][0]
+    step["before"]["t"] = -80
+    result = trace.summarize(plan, rows)["steps"][0]
+    assert result["response"]["a"]["maxFrameGapMs"] == 110
+    assert "trajectory" not in result
+    assert "across input" in result["problems"][0]
+
+
+@pytest.mark.parametrize("counter,baseline", [(None, 0), (1, 80), (0, 0)])
+def test_coarse_clock_does_not_move_start_to_post_wheel_frame(
+    tmp_path: Path, counter: int | None, baseline: int
+) -> None:
+    plan, rows = fixture(tmp_path)
+    data = rows["a"]["steps"][0]
+    data["frames"].insert(0, {**data["frames"][0], "t": 10, "top": 80})
+    if counter is not None:
+        data["events"][0]["framesBefore"] = counter
+    result = trace.summarize(plan, rows)["steps"][0]
+    assert result["response"]["a"]["before"]["top"] == baseline
+    assert result["scrollMotion"]["a"]["channels"]["top"]["parameters"]["from"] == baseline
+
+
+@pytest.mark.parametrize("webgl,warned", [
+    ({"renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device))", "software": True}, True),
+    ({"renderer": None, "software": True}, True),
+    ({"renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro)", "software": False}, False),
+    ({"renderer": None, "software": None}, False),
+    (None, False),
+])
+def test_software_webgl_is_named_without_changing_the_result(tmp_path: Path, webgl: Any, warned: bool) -> None:
+    plan, rows = fixture(tmp_path)
+    report = trace.summarize(plan, rows)
+    before = (report["status"], list(report["problems"]), len(report["warnings"]))
+    trace.note_renderer(report, webgl)
+    assert (report["status"], report["problems"]) == before[:2]
+    assert report["webgl"] == webgl
+    assert len(report["warnings"]) - before[2] == int(warned)

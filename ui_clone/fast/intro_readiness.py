@@ -177,7 +177,7 @@ def probe(tmp_dir: Path) -> str:
             stacked = _stacked_layers(rows)
             kept = _kept_layers(data, rows)
             selectors = [{"selector": row["selector"], "identity": row.get("identity"), "stayed": _stayed_twins(row, rows),
-                          "remaining": _remaining(row),
+                          "remaining": _remaining(row), "noted": bool(row.get("remaining")),
                           "reconHistory": _history(data, row)}
                          for index, row in enumerate(rows) if index not in stacked
                          and isinstance(row.get("selector"), str)
@@ -195,6 +195,7 @@ PROBE = r"""(() => {
   const observed = new Set();
   const history = new Map();
   const ambiguous = new Map();
+  const shared = new Map();
   function identityMatches(el, identity) {
     if (!identity || identity.schemaVersion !== 1 || identity.truncated ||
         !Array.isArray(identity.classes) || !Array.isArray(identity.childTags) ||
@@ -228,10 +229,13 @@ PROBE = r"""(() => {
             seen < innerWidth * innerHeight * row.remaining.smallerThan) continue;
         const matchesIdentity = identityMatches(el, row.identity);
         if (matchesIdentity === true) {
+          // A selector that now names several elements cannot say which one was the
+          // overlay that left: slides and cards share one class. Such a row is listed
+          // and decides nothing, unless recon noted what else answers to it: then only
+          // the loader itself is left here. A loader named as one is still found below.
+          if (matches.length > 1 && !row.noted) { shared.set(selector, matches.length); continue; }
           observed.add(el);
-          // An identity can describe several cards sharing one class selector.
-          history.set(el, matches.length === 1 && !history.has(el)
-            ? row.reconHistory : 'selector-ambiguous');
+          history.set(el, history.has(el) ? 'selector-ambiguous' : row.reconHistory);
         }
         else ambiguous.set(el, {selector, reason: matchesIdentity === false ?
           'captured-identity-mismatch' : 'captured-identity-unavailable'});
@@ -290,6 +294,7 @@ PROBE = r"""(() => {
   const readyState = document.readyState;
   const fontsReady = !document.fonts || document.fonts.status === 'loaded';
   return {schemaVersion:1, readyState, fontsReady, scanLimited, overlays, ambiguousMatches,
+    sharedSelectorMatches: [...shared].map(([selector, matches]) => ({selector, matches})),
     unmeasurable: scanLimited || !!ambiguousMatches.length,
     ready: !!document.body && readyState === 'complete' && fontsReady && !scanLimited &&
       !overlays.length && !ambiguousMatches.length};

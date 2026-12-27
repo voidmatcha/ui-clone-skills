@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ui_clone.fast import qa_motion as qm
+from ui_clone.fast import qa_reveal, qa_reveal_traversal
 from ui_clone.fast import scroll_input as si
 
 
@@ -73,7 +73,7 @@ def measurements(plan: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], 
 
 
 def validate(value: dict[str, Any], traversal: dict[str, Any], action: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any]:
-    return qm._validate_traversal_samples(value, ["0"], traversal, capture(100), action, raw,
+    return qa_reveal_traversal._validate_traversal_samples(value, ["0"], traversal, capture(100), action, raw,
                                          (10, 10.01), (10.7, 10.71), "test")
 
 
@@ -83,13 +83,13 @@ def test_plan_resolves_only_from_sidecar_directory_and_hashes_dependencies(tmp_p
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
     with pytest.raises(ValueError, match="configuration directory"):
-        qm._reveal_traversal(config, None)
-    traversal = qm._reveal_traversal(config, tmp_path)
+        qa_reveal_traversal._reveal_traversal(config, None)
+    traversal = qa_reveal_traversal._reveal_traversal(config, tmp_path)
     assert traversal and traversal["planPath"] == str(tmp_path / "plan.json")
     assert traversal["configurationSha256"] == hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
     (tmp_path / "dependency.py").write_text("# changed\n")
     with pytest.raises(ValueError, match="changed"):
-        qm._reveal_traversal(config, tmp_path)
+        qa_reveal_traversal._reveal_traversal(config, tmp_path)
 
 
 @pytest.mark.parametrize("change", [
@@ -103,12 +103,12 @@ def test_declared_bounds_fail_closed(change: dict[str, Any], tmp_path: Path) -> 
     config, _ = plan_config(tmp_path)
     config["traversal"].update(change)
     with pytest.raises(ValueError):
-        qm._reveal_traversal(config, tmp_path)
+        qa_reveal_traversal._reveal_traversal(config, tmp_path)
 
 
 def test_verified_frames_are_inside_actual_input_checkpoint_windows(tmp_path: Path) -> None:
     config, plan = plan_config(tmp_path)
-    traversal = qm._reveal_traversal(config, tmp_path)
+    traversal = qa_reveal_traversal._reveal_traversal(config, tmp_path)
     assert traversal
     value, action, raw = measurements(plan)
     si.validate_action(plan, raw, "test", **{ "started": 10.02, "ended": 10.68})
@@ -122,7 +122,7 @@ def test_verified_frames_are_inside_actual_input_checkpoint_windows(tmp_path: Pa
                                     "baseline", "checkpoint_state", "checkpoint_time", "wrong_token", "truncated", "overflow", "clock"])
 def test_invalid_temporal_or_identity_evidence_is_incomplete(defect: str, tmp_path: Path) -> None:
     config, plan = plan_config(tmp_path)
-    traversal = qm._reveal_traversal(config, tmp_path)
+    traversal = qa_reveal_traversal._reveal_traversal(config, tmp_path)
     assert traversal
     value, action, raw = measurements(plan)
     if defect in ("hidden", "origin", "viewport", "gap", "state_schema", "numeric"):
@@ -163,7 +163,7 @@ def test_invalid_temporal_or_identity_evidence_is_incomplete(defect: str, tmp_pa
     ([{**node(1), "transform": "matrix(1,0,0,1,10,0)"}] * 2, "missing", "hidden-to-released"),
 ])
 def test_offscreen_release_and_later_exposure_are_separate(sequence: list[dict[str, Any]], status: str, reason: str) -> None:
-    actual, detail, observations = qm._traversal_reveal_verdict(sequence, deepcopy(sequence))
+    actual, detail, observations = qa_reveal_traversal._traversal_reveal_verdict(sequence, deepcopy(sequence))
     assert actual == status and reason in detail
     if status == "pass":
         assert observations["ref"]["initiallyHidden"] is True
@@ -174,16 +174,16 @@ def test_offscreen_release_and_later_exposure_are_separate(sequence: list[dict[s
 
 @pytest.mark.parametrize("impl", [[node(1, True)] * 3, [node(0)] * 3, [node(0), node(1), node(1)]])
 def test_clone_static_never_released_or_never_exposed_fails(impl: list[dict[str, Any]]) -> None:
-    assert qm._traversal_reveal_verdict([node(0), node(1), node(1, True)], impl)[0] == "fail"
+    assert qa_reveal_traversal._traversal_reveal_verdict([node(0), node(1), node(1, True)], impl)[0] == "fail"
 
 
 def run_sampler(tmp_path: Path, mutation: str = "", bounds: dict[str, Any] | None = None) -> dict[str, Any]:
     config, _ = plan_config(tmp_path)
-    traversal = qm._reveal_traversal(config, tmp_path)
+    traversal = qa_reveal_traversal._reveal_traversal(config, tmp_path)
     assert traversal
     traversal.update(bounds or {})
-    start = qm._traversal_start_js(observer(), "data-ui-clone-reveal-probe", ["0"], traversal, "test")
-    stop = qm._traversal_stop_js("test")
+    start = qa_reveal_traversal._traversal_start_js(observer(), "data-ui-clone-reveal-probe", ["0"], traversal, "test")
+    stop = qa_reveal_traversal._traversal_stop_js("test")
     setup = """
 let stamp=100,tick;const performance={now:()=>stamp,timeOrigin:1000};
 const window={actualTravel:0},innerWidth=1440,innerHeight=900,scrollX=0,scrollY=0;
@@ -224,7 +224,7 @@ def test_browser_sampler_fails_instead_of_truncating(bound: dict[str, Any], tmp_
 
 def test_one_measured_reveal_does_not_hide_static_or_parallax_candidates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config, _ = plan_config(tmp_path)
-    traversal = qm._reveal_traversal(config, tmp_path)
+    traversal = qa_reveal_traversal._reveal_traversal(config, tmp_path)
     qa = MagicMock()
     qa._unwrap_eval_json.side_effect = lambda value: value
     qa._eval_text.return_value = {"before": capture(200), "captureState": capture(200)}
@@ -236,12 +236,12 @@ def test_one_measured_reveal_does_not_hide_static_or_parallax_candidates(tmp_pat
         kwargs["receipt"].update(capture(100), inventoryComplete=True, candidateCount=3)
         return candidates, 100, True
 
-    monkeypatch.setattr(qm, "_candidate_inventory", inventory)
-    monkeypatch.setattr(qm, "match_reveal_by_text", lambda *args, **kw: {0: 0, 1: 1, 2: 2})
+    monkeypatch.setattr(qa_reveal, "_candidate_inventory", inventory)
+    monkeypatch.setattr(qa_reveal, "match_reveal_by_text", lambda *args, **kw: {0: 0, 1: 1, 2: 2})
     samples = {"0": [node(0), node(1), node(1, True)], "1": [node(1, True)] * 3, "2": [node(1, True)] * 3}
-    monkeypatch.setattr(qm, "_sample_reveal_traversal", lambda *args: (samples, samples))
-    monkeypatch.setattr(qm.time, "sleep", lambda _: None)
-    result = qm._reveal_trigger_pass("ref", "impl", None, qa, state_observers=qm._reveal_observers(config),
+    monkeypatch.setattr(qa_reveal, "_sample_reveal_traversal", lambda *args: (samples, samples))
+    monkeypatch.setattr(qa_reveal.time, "sleep", lambda _: None)
+    result = qa_reveal._reveal_trigger_pass("ref", "impl", None, qa, state_observers=qa_reveal_traversal._reveal_observers(config),
                                      traversal=traversal, traversal_directory=tmp_path)
     assert result["checked"] == 1
     assert [row["status"] for row in result["outcomes"]] == ["pass", "missing", "routed"]
@@ -257,19 +257,19 @@ def phased_sequence(release_phase: int) -> list[dict[str, Any]]:
 
 def test_same_endpoint_does_not_pass_a_late_wrong_input_reveal() -> None:
     ref, impl = phased_sequence(1), phased_sequence(3)
-    status, reason, observations = qm._traversal_reveal_verdict(ref, impl)
+    status, reason, observations = qa_reveal_traversal._traversal_reveal_verdict(ref, impl)
     assert observations["ref"]["checkpoints"] == observations["impl"]["checkpoints"]
     assert status == "fail" and "different verified real-input phase" in reason
-    assert qm._traversal_group_verdict([ref, deepcopy(ref)], [impl, deepcopy(impl)])[0] == "fail"
+    assert qa_reveal_traversal._traversal_group_verdict([ref, deepcopy(ref)], [impl, deepcopy(impl)])[0] == "fail"
 
 
 def test_overlapping_phase_intervals_or_missed_inputs_are_not_aligned() -> None:
     ref, impl = phased_sequence(1), phased_sequence(1)
     impl[0]["inputPhaseRange"] = [1, 1]
-    assert qm._traversal_reveal_verdict(ref, impl)[0] == "missing"
+    assert qa_reveal_traversal._traversal_reveal_verdict(ref, impl)[0] == "missing"
     impl[0]["inputPhaseRange"] = [0, 0]
     impl[1]["inputPhaseRange"] = [3, 3]
-    assert qm._traversal_reveal_verdict(ref, impl)[0] == "missing"
+    assert qa_reveal_traversal._traversal_reveal_verdict(ref, impl)[0] == "missing"
 
 
 def test_checkpoint_style_and_exposure_are_compared_at_exact_measured_phase() -> None:
@@ -277,7 +277,7 @@ def test_checkpoint_style_and_exposure_are_compared_at_exact_measured_phase() ->
     for sequence in (ref, impl):
         sequence[2]["checkpointIds"] = ["middle"]
     impl[2]["inViewport"] = False
-    assert qm._traversal_reveal_verdict(ref, impl)[0] == "fail"
+    assert qa_reveal_traversal._traversal_reveal_verdict(ref, impl)[0] == "fail"
 
 
 @pytest.mark.parametrize("clipping", ["clipPath:'inset(100%)'", "maskImage:'url(mask.svg)'", "clip:'rect(0px,0px,0px,0px)'"])
@@ -286,7 +286,7 @@ def test_browser_unknown_css_clipping_cannot_prove_exposure(clipping: str, tmp_p
     assert result["complete"] is True
     assert result["frames"][2]["nodes"]["0"]["exposureKnown"] is False
     sequence = [node(0), {**node(1, True), "exposureKnown": False}]
-    assert qm._traversal_reveal_verdict(sequence, deepcopy(sequence))[0] == "missing"
+    assert qa_reveal_traversal._traversal_reveal_verdict(sequence, deepcopy(sequence))[0] == "missing"
 
 
 def test_shared_action_requires_no_recording_epoch_and_preserves_input_validation(tmp_path: Path) -> None:
@@ -332,7 +332,7 @@ def checkpoint_observer() -> dict[str, Any]:
 def phase_measurements(tmp_path: Path) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     config, plan = plan_config(tmp_path)
     config["traversal"]["checkpointObservers"] = {side: checkpoint_observer() for side in ("ref", "impl")}
-    traversal = qm._reveal_traversal(config, tmp_path)
+    traversal = qa_reveal_traversal._reveal_traversal(config, tmp_path)
     assert traversal
     value, action, raw = measurements(plan)
     for frame in value["frames"]:
@@ -360,7 +360,7 @@ def test_different_eased_values_can_share_exact_observed_lifecycle_phase(tmp_pat
     assert [c["observedPhase"] for c in ref["checkpoints"]] == [c["observedPhase"] for c in impl["checkpoints"]]
     assert ref["checkpoints"][0]["observedState"] != impl["checkpoints"][0]["observedState"]
     assert impl["frames"][1]["captureState"]["observedState"] != ref["samples"]["0"][1]["observedState"]
-    assert qm._traversal_reveal_verdict(ref["samples"]["0"], impl["samples"]["0"])[0] == "pass"
+    assert qa_reveal_traversal._traversal_reveal_verdict(ref["samples"]["0"], impl["samples"]["0"])[0] == "pass"
     legacy = {key: item for key, item in traversal.items() if key != "checkpointObservers"}
     with pytest.raises(ValueError, match="no canonical same-state frame"):
         validate(value, legacy, action, raw)
@@ -405,14 +405,14 @@ def test_checkpoint_observers_require_hash_and_provenance(change: dict[str, Any]
     config["traversal"]["checkpointObservers"] = {side: checkpoint_observer() for side in ("ref", "impl")}
     config["traversal"]["checkpointObservers"]["impl"].update(change)
     with pytest.raises(ValueError):
-        qm._reveal_traversal(config, tmp_path)
+        qa_reveal_traversal._reveal_traversal(config, tmp_path)
 
 
 def test_bool_phase_producer_reads_actual_flags_in_same_frame(tmp_path: Path) -> None:
     config, _ = plan_config(tmp_path)
-    traversal = qm._reveal_traversal(config, tmp_path)
+    traversal = qa_reveal_traversal._reveal_traversal(config, tmp_path)
     assert traversal
-    script = qm._traversal_start_js(observer(), "probe", ["0"], traversal, "test",
+    script = qa_reveal_traversal._traversal_start_js(observer(), "probe", ["0"], traversal, "test",
                                     checkpoint_observer=checkpoint_observer())
     setup = """
 let stamp=100,tick; const performance={now:()=>stamp,timeOrigin:1000};
@@ -422,7 +422,7 @@ const document={hidden:false,querySelectorAll:()=>[el]};
 const getComputedStyle=()=>({opacity:'0',transform:'none',filter:'none',display:'block',visibility:'visible',overflowX:'visible',overflowY:'visible'});
 const setInterval=(f)=>{tick=f;return 1},clearInterval=()=>{},setTimeout=()=>2,clearTimeout=()=>{};
 """
-    code = setup + "const installed=" + script + ";stamp=130;window.actualTravel=.99999991;window.actualOpen=true;tick();stamp=160;console.log(" + qm._traversal_stop_js("test") + ");"
+    code = setup + "const installed=" + script + ";stamp=130;window.actualTravel=.99999991;window.actualOpen=true;tick();stamp=160;console.log(" + qa_reveal_traversal._traversal_stop_js("test") + ");"
     result = json.loads(subprocess.check_output(["node", "-e", code], text=True, timeout=10))
     assert result["frames"][0]["captureState"]["observedPhase"] == {"open": False}
     frame = result["frames"][1]

@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from ui_clone.fast import qa_motion as motion
+from ui_clone.fast import qa_hover, qa_reveal
 
 
 class Session:
@@ -46,24 +46,24 @@ END = ("blue", True, False)
 
 
 def test_sample_after_slow_entry_and_exit(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(motion.time, "sleep", lambda _: None)
+    monkeypatch.setattr(qa_reveal.time, "sleep", lambda _: None)
     session = Session([BASE, BASE, ("navy", True, True), END, ("navy", False, True), BASE])
-    measured = motion._measure_hover_delta("fixed", ".control", session)
+    measured = qa_hover._measure_hover_delta("fixed", ".control", session)
     assert measured and measured[0] and measured[2]["color"] == "blue"
     assert session.actions[1] == ["mouse", "move", "100", "115"]
     assert measured[1]["_hover"]["reset"]["color"] == "black"
 
 
 def test_continuous_transition_cannot_pass(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(motion.time, "sleep", lambda _: None)
+    monkeypatch.setattr(qa_reveal.time, "sleep", lambda _: None)
     session = Session([BASE, BASE] + [("navy", True, True)] * 50)
-    measured = motion._measure_hover_delta("loop", ".control", session)
+    measured = qa_hover._measure_hover_delta("loop", ".control", session)
     assert measured and measured[1]["_hover"]["status"] == "unmeasurable"
     assert "settle" in measured[1]["_hover"]["reason"]
 
 
 def test_stable_mismatch_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(motion.time, "sleep", lambda _: None)
+    monkeypatch.setattr(qa_reveal.time, "sleep", lambda _: None)
     session = Session([BASE, BASE, END, ("navy", False, False), BASE])
-    measured = motion._measure_hover_delta("stuck", ".control", session)
+    measured = qa_hover._measure_hover_delta("stuck", ".control", session)
     assert measured and measured[1]["_hover"]["reason"] == "hover state did not reset"

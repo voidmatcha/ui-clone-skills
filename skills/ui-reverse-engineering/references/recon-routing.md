@@ -34,8 +34,9 @@ Identify smooth scroll, native timelines and scroll/click triggers. When handlin
 entry/tutorial/room gates follow [stateful experiences](stateful-experience.md);
 short pre-unlock height cannot exclude later states.
 
-Use `motion-inventory.json` and load order to
-[plan targets](field-guide.md#motion-targets).
+Review `motion-targets.draft.json` against `motion-inventory.json` and load order.
+Resolve repeated selectors and omitted interactions on the reference. Before building,
+[plan targets](field-guide.md#motion-targets) in `motion-targets.json`. Leads cannot prove coverage.
 Sweep viewport steps, hover interactives and click tabs/accordions/menus.
 Unexplained movement remains OBSERVED. When handling runtime Webflow IX2/Framer/GSAP or
 missing library parameters use [bundle analysis](bundle-analysis.md), downloading
@@ -48,6 +49,12 @@ deceptive impersonation or access bypass. Authorized benign interfaces retain
 the requested scope, including banking/wallet/checkout appearances.
 
 ## Record the plan
+
+For multiple routes sample reviewed landmarks with
+`python -m ui_clone.fast state-check <source-origin> --plan plan.json --out <new-dir>`.
+Example
+`{"states":[{"path":"/about","landmark":"h1","text":"About"}],"widths":[1440,768,390]}`.
+Keep unvisited states unverified.
 
 `ROUTING.md` records topology, tracks/DOM strategy, GPU selector/box/z-index/
 pointer-events/driver, and each observed effect's target, trigger, active interval,
