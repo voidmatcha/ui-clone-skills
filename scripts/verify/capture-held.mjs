@@ -4,7 +4,7 @@
  * that two visits differ only when the pages do. Reads one JSON plan on stdin:
  * { visits: [{ name, url }], offsets: [{ y, steps }], position, out, width,
  *   height, intro: [ms], hovers: [selector], presses: [selector], hoverMs: [ms],
- *   introMs, settleMs, moving, frameMs, click, sameRandom }. Used by `python -m ui_clone.fast held`.
+ *   introMs, settleMs, moving, frameMs, click, sameRandom, wheels: [px] }. Used by `python -m ui_clone.fast held`.
  */
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -155,6 +155,17 @@ try {
         }
         await page.evaluate(run, [plan.settleMs, plan.frameMs]);
         await shoot(String(y));
+      }
+      // A page that draws its own scroll has no offset to ask for. Turn a real wheel instead, alike on both pages.
+      let turned = 0;
+      for (const distance of plan.wheels ?? []) {
+        if (!turned) await page.mouse.move(plan.width / 2, plan.height / 2);
+        for (; turned < distance; turned += Math.min(100, distance - turned)) {
+          await page.mouse.wheel(0, Math.min(100, distance - turned));
+          await page.evaluate(run, [plan.frameMs, plan.frameMs]);
+        }
+        await page.evaluate(run, [plan.settleMs, plan.frameMs]);
+        await shoot(`wheel ${distance} px`, { wheel: distance });
       }
       const targets = [...plan.hovers.map((selector) => ['hover', selector]), ...(plan.presses ?? []).map((selector, i) => ['press', selector, `press ${i + 1} `])];
       for (const [kind, selector, label = 'hover '] of targets) {

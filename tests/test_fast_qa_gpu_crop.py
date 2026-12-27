@@ -302,6 +302,17 @@ def test_a_surface_that_mounts_on_scroll_is_measured_where_it_shows(
         assert at == {"ref": expected, "impl": expected}
 
 
+def test_an_alias_that_names_the_parent_finds_a_canvas_with_its_own_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    alias = "div[class~='Container'] > canvas"
+    ref = {**gpu_reference(), "selector": "html > body > canvas", "semanticAliases": [alias]}
+    rows = [aliased_candidate("canvas.one", "canvas[class~='h-full']")]
+    assert qa.gpu_liveness(ref, rows, validated_reference_aliases=[alias])[0] is False
+    for count, live in ((2, False), (1, True)):
+        monkeypatch.setattr(qa, "_eval_text", lambda *_a, count=count: json.dumps([{"alias": alias, "count": count, "row": 0}]))
+        qa._add_live_aliases("impl", rows, [alias])
+        assert qa.gpu_liveness(ref, rows, validated_reference_aliases=[alias])[0] is live
+
+
 def aliased_candidate(selector: str, *aliases: str, y: float = 0) -> dict[str, Any]:
     return {**gpu_candidate(selector, y=y), "semanticAliases": list(aliases),
             "semanticAliasMatches": [{"selector": alias, "count": 1} for alias in aliases]}

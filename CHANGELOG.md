@@ -179,6 +179,18 @@
 - Skip the hover check for a decorative canvas that the pointer passes
   through, unless a `:hover` rule around it styles it.
 
+- Add `held --wheel` for a page that scrolls by its own code, and call an
+  offset that no visit reached `not-held`. On santionispirits.com the first
+  screen was compared and labelled 1360.
+
+- Warn in recon when sections lie far below the end of the document.
+
+- Accept a reviewed `--entry-selector` that is not a `<button>`: an element
+  with a button role or a pointer cursor, also a clear one over a canvas.
+  The entry survey lists such choices of an age gate for review.
+
+- Find a canvas by a parent alias when it also has classes of its own.
+
 ## [0.9.2] - 2026-12-25
 
 - Rewrite the README in four languages around what a new visitor needs first,

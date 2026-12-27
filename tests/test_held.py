@@ -412,3 +412,27 @@ def test_a_lazy_film_without_an_address_is_nothing_to_hold(tmp_path: Path) -> No
     broken = tmp_path / "broken.html"
     broken.write_text('<video width="400" height="300" src="missing.mp4"></video>', encoding="utf-8")
     assert held.main([broken.as_uri(), broken.as_uri(), "--offsets", "0", "--intro-ms", "100", "--settle-ms", "100", "--out", str(tmp_path / "bad")]) == 2
+
+
+def test_an_offset_that_no_visit_reached_is_not_compared(tmp_path: Path) -> None:
+    top = shots(tmp_path, SAME)
+    for shot in top.values():
+        shot["reached"] = 0
+    row = held.explain(top, asked=1360)
+    assert row["cause"] == "not-held" and "no visit left the top" in row["problems"][0]
+    assert held.explain(top, asked=0)["cause"] == held.explain(top)["cause"] == "conditions"
+    assert held.explain(shots(tmp_path, SAME), asked=1360)["cause"] == "conditions"
+
+
+@pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_a_page_that_scrolls_by_its_own_code_is_compared_with_the_wheel(tmp_path: Path) -> None:
+    urls = []
+    for name, color in (("reference", "navy"), ("wrong", "red")):
+        file = tmp_path / f"{name}.html"
+        file.write_text(f"""<style>body{{margin:0;overflow:hidden}}#s{{position:fixed;inset:0}}#s div{{height:900px;background:teal}}
+#s div+div{{background:{color}}}</style><div id="s"><div></div><div></div></div><script>let y=0;
+addEventListener('wheel',e=>{{y=Math.min(900,y+e.deltaY);s.style.transform=`translateY(${{-y}}px)`}})</script>""", encoding="utf-8")
+        urls.append(file.as_uri())
+    held.main([*urls, "--offsets", "900", "--wheel", "0,900", "--intro-ms", "100", "--settle-ms", "100", "--out", str(tmp_path / "out")])
+    rows = json.loads((tmp_path / "out" / "held.json").read_text(encoding="utf-8"))["slices"]
+    assert {row["moment"]: row["cause"] for row in rows} == {"900": "not-held", "wheel 0 px": "conditions", "wheel 900 px": "clone"}

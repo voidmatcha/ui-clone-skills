@@ -132,6 +132,21 @@
       hit: !!hit && el.contains(hit), button, privacy, overlay});
     if (findings.length >= 24) { scanLimited = true; break; }
   }
+  // An age gate is often made of plain elements. Name its choices for review, without calling it a blocker.
+  if (locked && !findings.some(f => f.control)) {
+    let cover = null;
+    for (let n = center; n && n !== body && n !== root; n = n.parentElement)
+      if (getComputedStyle(n).position === 'fixed' && clipped(n) >= .9 && !n.matches('main,[role="main"]')) cover = n;
+    const inside = cover && (cover.innerText || '').trim().length <= 400 ? [...cover.querySelectorAll('div,span,p,li,b')].slice(0, 400) : [];
+    const plain = inside.filter(n => getComputedStyle(n).cursor === 'pointer' && getComputedStyle(n).visibility === 'visible' && clipped(n) > 0 &&
+      getComputedStyle(n.parentElement).cursor !== 'pointer' && !n.closest('a[href],button,form') && /^.{1,24}$/.test((n.innerText || '').trim()));
+    if (plain.length && plain.length <= 4) for (const n of plain) {
+      const place = [...n.parentElement.children].indexOf(n) + 1;
+      const q = keys(n).concat(keys(n).map(k => k + ':nth-child(' + place + ')')).find(k => document.querySelectorAll(k).length === 1);
+      findings.push({kind: 'entry', selector: selector(n) || q || null, control: true, blocksView: false, button: false,
+        label: n.innerText.trim(), conflictingLabel: false, hit: true, privacy: false, overlay: true});
+    }
+  }
   const all = body.getElementsByTagName('*');
   for (let i = 0; i < Math.min(all.length, 12000); i++) {
     const host = all[i];

@@ -604,6 +604,14 @@ _BROKEN_MEDIA_JS = """(() => {
 })()"""
 
 
+def own_scroll(sections: list[dict[str, Any]], doc_height: Any) -> dict[str, Any] | None:
+    """Sections far below the end of the document mean that the page moves them by its own code."""
+    tops = [float(row["top"]) for row in sections if isinstance(row.get("top"), int | float)]
+    if not tops or not isinstance(doc_height, int | float) or doc_height <= 0 or max(tops) < doc_height + DEFAULT_VIEWPORT_HEIGHT:
+        return None
+    return {"documentHeight": doc_height, "lowestSection": max(tops)}
+
+
 def broken_media(browser: AgentBrowser) -> dict[str, Any] | None:
     """Count pictures and films that did not arrive. Most of them missing means the clone cannot be right."""
     found = browser.eval_json(_BROKEN_MEDIA_JS)
@@ -1337,6 +1345,9 @@ def _run_recon_with_browser(
         except Exception as exc:  # noqa: BLE001 - unknown ancestry cannot hide sections
             steps.append(StepResult("clip-section-ancestry", False, str(exc)))
     manifest["sections"] = build_manifest_sections(spec_tokens or {}, specs_written, clip_ancestry)
+    reach = own_scroll(manifest["sections"], (manifest.get("docHeightByWidth") or {}).get(str(spec_width)))
+    if reach:
+        manifest["ownScroll"] = reach
     try:
         media = broken_media(browser)
     except Exception:  # noqa: BLE001 - a warning only
@@ -1494,6 +1505,10 @@ def main(argv: list[str] | None = None) -> int:
         if manifest["entrySurvey"]["action"] == "review-controls" and not manifest["entrySurvey"].get("reviewCandidates"):
             print("Entry survey: no decline or entry option was recognized by its label. Read the controls in observations[].findings.")
     media = manifest.get("brokenMedia") or {}
+    reach = manifest.get("ownScroll")
+    if reach:
+        print(f"recon warning: the document is {reach['documentHeight']:.0f}px high but a section starts at {reach['lowestSection']:.0f}px. "
+              "The page scrolls by its own code, so the sweep saw only its first screen. Capture it with real wheel input and compare it with `held --wheel`.")
     if media.get("mostlyMissing"):
         print(f"recon warning: {media['broken']} of {media['total']} pictures and films did not load ({', '.join(media['hosts'])}). "
               "The site may refuse this browser. Tell the user before building: a clone can only show what was received.")

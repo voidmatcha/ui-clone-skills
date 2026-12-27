@@ -167,6 +167,12 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
   await page.setContent('<div role="dialog" style="position:fixed;inset:0"><button id="go">Enter without cookies</button></div>'+
     '<div style="position:fixed;inset:0">Loading</div>');
   const behind=await page.evaluate(script);
+  const gates=[];
+  for(const [lock,text] of [['hidden','Are you of legal age?'],['auto','Are you of legal age?'],['hidden','Story '.repeat(100)]]){
+    await page.setContent('<body style="overflow:'+lock+'"><div style="position:fixed;inset:0"><p>'+text+'</p>'+
+      '<div class="action" style="cursor:pointer">Yes</div><div class="action" style="cursor:pointer">No</div></div></body>');
+    gates.push((await page.evaluate(script)).findings.map(f=>[f.kind,f.label,f.selector,f.blocksView]));
+  }
   await page.setContent('<main style="position:fixed;inset:0"><p>This site requires WebGPU.</p></main>');
   const capability=await page.evaluate(script);
   await page.setContent('<div style="position:fixed;inset:0"><input type=button value="Enter"></div>' +
@@ -188,7 +194,7 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
     const access=await page.evaluate(probe);
     checks.push([access.state,access.moving]);
   }
-  console.log(JSON.stringify({ordinary,banner,dutch,icon,all,unchanged,blocking,panels,resolved,behind,capability,additional,checks}));
+  console.log(JSON.stringify({ordinary,banner,dutch,icon,all,unchanged,blocking,panels,resolved,behind,gates,capability,additional,checks}));
  } finally {await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
@@ -203,6 +209,7 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
     assert entry_survey.plan([initial])["blockingWidths"] == [390]
     assert data["panels"] == [True, True, False, False]
     assert not any(f["blocksView"] for f in data["banner"]["findings"])
+    assert data["gates"] == [[["entry", "Yes", "div.action:nth-child(2)", False], ["entry", "No", "div.action:nth-child(3)", False]], [], []]
     assert entry_survey.plan([initial, free])["blockingWidths"] == []
     assert entry_survey.plan([free, dict(initial, phase="sweep", width=768)])["blockingWidths"] == [768]
     assert [f["label"] for f in data["dutch"]["findings"] if f["control"]] == ["Weiger", "Accepteer"]

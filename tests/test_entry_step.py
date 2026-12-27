@@ -33,6 +33,7 @@ def pages(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return True
 
     monkeypatch.setattr(entry_step, "_state", lambda s, _sel: dict(state[s]))
+    monkeypatch.setattr(entry_step, "GATE_LEAVE_S", 0.3)
     monkeypatch.setattr(qa, "_screenshot", shot)
     monkeypatch.setattr(qa, "_run_agent_browser", click)
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *_: True)

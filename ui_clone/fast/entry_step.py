@@ -11,7 +11,7 @@ from PIL import Image
 
 from . import entry_survey, qa
 
-# Match one visible, non-submitting button. A responsive layout can omit
+# Match one visible, non-submitting button, or an element that acts as one. A responsive layout can omit
 # the gate entirely. Do not dismiss overlays by mutating the document.
 _PROBE = r"""(() => {
   const matches = [...document.querySelectorAll(SELECTOR)];
@@ -22,14 +22,21 @@ _PROBE = r"""(() => {
   });
   if (!nodes.length) return {state:'absent', url:location.href};
   const el = nodes[0], r = el.getBoundingClientRect();
-  for (let parent = el; parent; parent = parent.parentElement) {
-    if (Number(getComputedStyle(parent).opacity) === 0) {
-      return {state:'blocked', url:location.href};
-    }
-  }
+  let clear = false;
+  for (let parent = el; parent; parent = parent.parentElement)
+    clear ||= Number(getComputedStyle(parent).opacity) === 0;
+  // A page can draw the control on a canvas and lay a clear element over it for the pointer.
+  const drawn = [...document.querySelectorAll('canvas')].some(n => {
+    const c = n.getBoundingClientRect(), x = r.left+r.width/2, y = r.top+r.height/2;
+    return c.left <= x && x <= c.right && c.top <= y && y <= c.bottom && getComputedStyle(n).visibility === 'visible';
+  });
+  if (clear && !drawn) return {state:'blocked', url:location.href};
+  const control = el instanceof HTMLButtonElement ||
+    (el instanceof HTMLElement && !el.matches('a,area,input,select,textarea,label,iframe') &&
+     (el.getAttribute('role') === 'button' || getComputedStyle(el).cursor === 'pointer'));
   const hit = document.elementFromPoint(r.left+r.width/2, r.top+r.height/2);
-  const ok = matches.length === 1 && el instanceof HTMLButtonElement && !el.matches(':disabled') &&
-    !el.form && !el.closest('a[href], [inert], [aria-disabled="true"]') && hit && el.contains(hit);
+  const ok = matches.length === 1 && control && !el.matches(':disabled') &&
+    !el.closest('form') && !el.form && !el.closest('a[href], [inert], [aria-disabled="true"]') && hit && el.contains(hit);
   return {state:ok?'button':'blocked', url:location.href};
 })()"""
 
@@ -91,6 +98,11 @@ def measure(
         folder.mkdir(parents=True, exist_ok=True)
         sessions = {"ref": reference, "impl": implementation}
         before = {k: _state(s, selector) for k, s in sessions.items()}
+        # A loader can still lie over the gate when the page counts as ready.
+        deadline = time.monotonic() + GATE_LEAVE_S
+        while any(x.get("state") == "blocked" for x in before.values()) and time.monotonic() < deadline:
+            time.sleep(0.1)
+            before = {k: _state(s, selector) for k, s in sessions.items()}
         row["before"] = before
         if all(x.get("state") == "absent" for x in before.values()):
             return {**row, "pass": True, "status": "pass", "detail": "both layouts have no visible entry"}

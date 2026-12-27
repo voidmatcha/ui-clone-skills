@@ -87,7 +87,7 @@ def compare(a: Path, b: Path) -> dict[str, Any]:
             "changedPixels": int(changed.sum()), "box": box}
 
 
-def explain(shots: dict[str, dict[str, Any]], same_random: bool = False) -> dict[str, Any]:
+def explain(shots: dict[str, dict[str, Any]], same_random: bool = False, asked: int | None = None) -> dict[str, Any]:
     """Name the cause for one offset from the four visits."""
     files = {name: Path(shots[name]["file"]) for name in VISITS}
     itself = {"reference": compare(files["ref-1"], files["ref-2"]), "implementation": compare(files["impl-1"], files["impl-2"])}
@@ -113,6 +113,8 @@ def explain(shots: dict[str, dict[str, Any]], same_random: bool = False) -> dict
     reached = [float(value) for value in (shots[name].get("reached") for name in VISITS) if isinstance(value, int | float)]
     if len(reached) < len(VISITS) or max(reached) - min(reached) > 2:
         problems.append(f"the visits stopped at different scroll offsets {reached}")
+    elif asked and max(reached) < 2:
+        problems.append(f"no visit left the top of the page for offset {asked}: it is as high as the window or scrolls by its own code, so compare it with --wheel")
     for side, pair in itself.items():
         if pair["ssim"] < HELD_SSIM or pair["diffFraction"] > HELD_DIFF:
             first = shots["ref-1" if side == "reference" else "impl-1"]
@@ -203,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="compare 100, 300 and 1000 ms after a real click, last of all; repeat it to go on from there, such as to close a menu")
     parser.add_argument("--moving", action="store_true",
                         help="also compare 200 ms after every scroll on the way, while reveals still run")
+    parser.add_argument("--wheel", type=moments, default=[], metavar="PX",
+                        help="comma-separated distances to turn a real mouse wheel, for a page that scrolls by its own code")
     parser.add_argument("--click", help="selector pressed after the intro on both pages, such as a consent button")
     parser.add_argument("--same-random", action="store_true",
                         help="give both pages the same random numbers; the pages then draw what no visitor sees")
@@ -216,18 +220,18 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"cannot read the offsets: {exc}")
     if args.report and not offsets:
         parser.error("there is no failed slice to explain")
-    if not offsets and not args.intro and not args.hover and not args.press:
-        parser.error("give --from, --offsets, --intro, --hover or --press")
+    if not offsets and not args.intro and not args.hover and not args.press and not args.wheel:
+        parser.error("give --from, --offsets, --intro, --hover, --press or --wheel")
     if offsets and min(offsets) < 0:
         parser.error("offsets must not be negative")
     if args.moving and not offsets:
         parser.error("--moving needs --from or --offsets")
     out = args.out.resolve()
     scrolls = scroll_steps(offsets, args.height)
-    shots = len(offsets) + len(args.intro) + 3 * len(args.hover + args.press) + (sum(len(scroll["steps"]) for scroll in scrolls) if args.moving else 0)
+    shots = len(offsets) + len(args.intro) + len(args.wheel) + max(args.wheel, default=0) // 2000 + 3 * len(args.hover + args.press) + (sum(len(scroll["steps"]) for scroll in scrolls) if args.moving else 0)
     plan = {"visits": [{"name": name, "url": args.ref_url if name.startswith("ref") else args.impl_url} for name in VISITS],
             "offsets": scrolls, "moving": args.moving, "position": scroll_driver.position_script(), "out": str(out),
-            "width": args.width, "height": args.height, "intro": args.intro, "hovers": args.hover, "presses": args.press, "hoverMs": [100, 300, 1000], "introMs": args.intro_ms, "settleMs": args.settle_ms, "frameMs": 16, "click": args.click, "sameRandom": args.same_random}
+            "width": args.width, "height": args.height, "intro": args.intro, "hovers": args.hover, "presses": args.press, "wheels": args.wheel, "hoverMs": [100, 300, 1000], "introMs": args.intro_ms, "settleMs": args.settle_ms, "frameMs": 16, "click": args.click, "sameRandom": args.same_random}
     try:
         done = subprocess.run(["node", str(SCRIPT)], input=json.dumps(plan), capture_output=True, text=True,
                               timeout=120 + 20 * shots, check=False)
@@ -243,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     taken = [{name: visits[name][at] for name in VISITS} for at in visits["ref-1"]]
     with ThreadPoolExecutor(4) as pool:
         rows = [{"offset": int(at) if at.isdigit() else None, "moment": at, **explained, "visits": shots}
-                for at, shots, explained in zip(visits["ref-1"], taken, pool.map(lambda row: explain(row, args.same_random), taken), strict=True)]
+                for at, shots, explained in zip(visits["ref-1"], taken, pool.map(lambda at, row: explain(row, args.same_random, int(at) if at.isdigit() else None), visits["ref-1"], taken), strict=True)]
     report = {"schemaVersion": 1, "diagnosticOnly": True, "acceptanceEligible": False, "refUrl": args.ref_url, "implUrl": args.impl_url,
               "width": args.width, "height": args.height, "sameRandom": args.same_random, "slices": rows}
     (out / "held.json").write_text(json.dumps(report, indent=2), encoding="utf-8")

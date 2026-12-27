@@ -4471,10 +4471,29 @@ LIVE_GPU_TYPES = gpu_track.LIVE_CONTEXTS
 GPU_OVERLAP_MIN = 0.3
 
 
+def _add_live_aliases(session: str, rows: list[dict[str, Any]], aliases: list[str]) -> None:
+    """Ask the page which canvas a reference alias finds. The surface map names a canvas with a class by that class only."""
+    locators = [row.get("selector") for row in rows]
+    script = (
+        "(() => { const one = selector => { try { const nodes = document.querySelectorAll(selector);"
+        " return {count: nodes.length, node: nodes.length === 1 ? nodes[0] : null}; } catch (_) { return {count: 0, node: null}; } };"
+        " const own = " + json.dumps(locators) + ".map(selector => selector ? one(selector).node : null);"
+        " return " + json.dumps(aliases) + ".map(alias => { const found = one(alias);"
+        " return {alias, count: found.count, row: found.node ? own.indexOf(found.node) : -1}; }); })()"
+    )
+    found = _unwrap_eval_json(_eval_text(session, script))
+    for item in found if isinstance(found, list) else []:
+        at = item.get("row") if isinstance(item, dict) else None
+        if type(at) is not int or not 0 <= at < len(rows) or item.get("count") != 1 or item.get("alias") not in aliases:
+            continue
+        known = rows[at].get("semanticAliases")
+        rows[at]["semanticAliases"] = sorted({*(known if isinstance(known, list) else []), item["alias"]})
+
+
 def impl_gpu_surfaces(
     session: str, impl_url: str, init_wrapper: Path, settle_ms: int | None,
     *, scroll_y: float = 0.0, target_rect: dict[str, Any] | None = None,
-    viewport_width: int = REFERENCE_BBOX_WIDTH,
+    viewport_width: int = REFERENCE_BBOX_WIDTH, aliases: list[str] | None = None,
 ) -> list[dict[str, Any]] | None:
     """Surface map of the clone at the reference capture offset.
 
@@ -4501,6 +4520,8 @@ def impl_gpu_surfaces(
             if isinstance(data, dict) and isinstance(data.get("captureState"), dict):
                 for row in rows:
                     row["captureState"] = data["captureState"]
+            if aliases:
+                _add_live_aliases(session, rows, aliases)
             if target_rect is None or gpu_liveness(
                 {"contextType": "WEBGL2"}, rows, live_reference_rect=target_rect,
             )[0] or time.monotonic() >= deadline:
@@ -4934,7 +4955,7 @@ def run_qa(
                     impl_surfaces = impl_gpu_surfaces(
                         f"{session}-impl-gpu-{surface_index}", impl_url, wrapper, intro_settle_ms,
                         scroll_y=float(capture_scroll_y), target_rect=live_rect,
-                        viewport_width=required_rendered[0],
+                        viewport_width=required_rendered[0], aliases=result.get("validatedReferenceAliases"),
                     )
                     if impl_surfaces is None:
                         liveness_problem = "clone GPU liveness probe failed or returned unusable data"

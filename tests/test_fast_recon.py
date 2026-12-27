@@ -1105,6 +1105,12 @@ def test_reference_variants_single_theme(tmp_path: Path) -> None:
     assert result["distinct"] == 1 and result["imageSets"] == 0
 
 
+@pytest.mark.parametrize(("height", "found"), [(900, True), (30824, False), (30017, False), (None, False)])
+def test_sections_below_the_document_mean_the_page_scrolls_by_its_own_code(height: Any, found: bool) -> None:
+    sections: list[dict[str, Any]] = [{"top": 17507}, {"top": 30017}, {"top": None}]
+    assert (recon.own_scroll(sections, height) is not None) is found
+
+
 def test_mostly_missing_pictures_are_a_blocker() -> None:
     browser = _ThemeBrowser([(20, 20, 20)])
     browser.eval_json = lambda _script: {"total": 4, "broken": 3, "hosts": ["cdn.test"]}  # type: ignore[attr-defined]
