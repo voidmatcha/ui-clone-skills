@@ -106,6 +106,7 @@ target_match_index_from_rect() { echo 0; }
 target_scroll_y_from_rect() { echo 0; }
 perform_action() { echo "action $1" >> "$EVENTS"; }
 write_video_source_metadata() { :; }
+require_recorder_fps() { :; }
 resolve_selector_setup
 if true; then
 '''

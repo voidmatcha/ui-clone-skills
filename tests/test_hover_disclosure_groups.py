@@ -54,7 +54,9 @@ def test_disclosure_groups_require_one_closed_panel(defect: str | None, expected
       s==='[aria-controls]'?(defect==='duplicate-control'?[control,{...control}]:[control]):
       s==='[id="p"]'?(defect==='duplicate-panel'?[panel,{...panel}]:[panel]):[],
       elementFromPoint:()=>({closest:()=>defect==='covered'?{}:control})};
-    globalThis.getComputedStyle=e=>({display:'block',visibility:e.hidden?'hidden':'visible',opacity:'1'});
+    // Visibility is inherited, as in a browser.
+    const unseen=e=>!!e&&(e.hidden||unseen(e.parentElement));
+    globalThis.getComputedStyle=e=>({display:'block',visibility:unseen(e)?'hidden':'visible',opacity:'1'});
     """.replace("DEFECT", json.dumps(defect))
     value = _evaluate(_discovery_script(), fixture)
     assert (value is not None) is expected

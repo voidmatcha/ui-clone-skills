@@ -324,6 +324,8 @@
   `agent-browser` 0.45 sends a frame only when the page paints, so every
   recording with a still moment was unmeasurable. Frames missing during motion
   are still refused.
+- Compare a click or hover recording faster: read the free disk space once for
+  many frames when there is plenty.
 - `find-motion` and `check-motion` use the browser library that the installer
   keeps in the shared cache, so an installed plugin needs nothing extra.
 - Point at the right element for a `:hover` inside `:is()`, `:where()` or

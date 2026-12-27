@@ -308,9 +308,20 @@ PY
 # producer directly and re-check free space afterwards. Any shortfall, an
 # unreadable size or UI_CLONE_VMC_GUARD_PYTHON=1 uses the Python guard, which
 # stays the only writer of resource-status.json.
+#
+# With 1 GiB to spare beyond that, one reading of the free space covers the next
+# 32 frames for at most 3 seconds. Starting df, awk and stat for each frame took
+# most of a comparison on a computer that scans every new process.
 guard_materialization() {
   local phase="$1" mode="$2" source="$3"
   shift 3
+  if [[ "$mode" == "single" && "$#" -gt 0 && "${UI_CLONE_VMC_GUARD_PYTHON:-0}" != "1" && "${_GUARD_FRAMES:-0}" -gt 0 \
+      && $((SECONDS - _GUARD_READ_AT)) -lt 3 ]]; then
+    _GUARD_FRAMES=$((_GUARD_FRAMES - 1))
+    "$@"
+    return
+  fi
+  _GUARD_FRAMES=0
   # A "reserve" call that carries a producer (stream extraction) keeps the
   # supervised Python path; only bare reserve checks and ROI-sized per-frame
   # producers take the fast path.
@@ -331,6 +342,7 @@ guard_materialization() {
       local producer_status=0
       "$@" || producer_status=$?
       if _guard_free && [ "$free" -ge "$reserve" ]; then
+        if [ "$free" -ge $((reserve + bound + 1073741824)) ]; then _GUARD_FRAMES=32; _GUARD_READ_AT=$SECONDS; fi
         return "$producer_status"
       fi
       # The producer left less than the reserve: let the Python guard record it.
