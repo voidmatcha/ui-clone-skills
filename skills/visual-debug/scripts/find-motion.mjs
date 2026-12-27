@@ -95,10 +95,25 @@ const probe = `(() => {
       return ++count;
     },
     collect() {
+      // A wrapper of styles or scripts has a place but no area, so following the scroll it seems to move. Nobody can see it.
+      // Anything that could still paint keeps it: text, an area inside, a shadow, an outline, a pseudo-element or a drawing.
+      const area = (el) => { const r = el.getBoundingClientRect(); return r.width * r.height > 0 || Boolean(rows.get(el)?.some((v) => v && v[2] * v[3] > 0)); };
+      const draws = (el) => {
+        const css = getComputedStyle(el);
+        return !(el instanceof HTMLElement) || css.boxShadow !== 'none' || css.outlineStyle !== 'none' || Boolean(el.shadowRoot) ||
+          ['::before', '::after'].some((p) => {
+            // A clearfix is a pseudo-element that holds one space.
+            const own = getComputedStyle(el, p), bare = own.backgroundImage === 'none' && /^(transparent|rgba\\(.*, 0\\))$/.test(own.backgroundColor) &&
+              own.boxShadow === 'none' && own.outlineStyle === 'none' && ['Top', 'Right', 'Bottom', 'Left'].every((side) => own['border' + side + 'Width'] === '0px');
+            return !['none', 'normal'].includes(own.content) && !(bare && /^"\\s*"$/.test(own.content));
+          });
+      };
+      const blank = (el) => !area(el) && !text(el) && ![el, ...el.querySelectorAll('*')].some((n) => !n.matches(unseen) && (area(n) || draws(n)));
       const changed = new Map();
       for (const [el, row] of rows) {
         const filled = Array.from({ length: count }, (_, i) => row[i] ?? null), first = filled.find(Boolean);
         if (!first || !filled.some((v, i) => !v !== !filled[0] || (v && v.some((n, c) => Math.abs(n - first[c]) > still(c))))) continue;
+        if (blank(el)) continue;
         changed.set(el, filled);
       }
       const order = [...changed.keys()];

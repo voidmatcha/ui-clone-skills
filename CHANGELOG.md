@@ -14,6 +14,15 @@
   a few pixels, the trajectory report names that first. Name the address that was
   read when a text capture ends on another page. When a preloader locks
   scrolling, `find-motion` suggests a longer `--lead-ms`.
+- Name a hover target by the words a visitor can read. A `<style>` inside a
+  button used to be part of its name, so a clone that keeps that style in its
+  stylesheet got `no matching hover target identity`. Let both pages rest equally
+  long at a canvas before it is sampled. The implementation used to be filmed
+  seconds after its entrance had ended, while the reference still showed the tail
+  of its own.
+- `find-motion` leaves out an element that has no area and paints nothing, such as
+  a fixed wrapper of `<style>` elements. It used to follow the scroll and make
+  every comparison `not-measured` when the copy left it out.
 - Report `NO_TARGETS` when recon identified no WebGL or WebGPU surfaces.
   Preserve the composite gate and expose how many entries it did not check.
 - Compare final QA eligibility changes backed by reference variability.

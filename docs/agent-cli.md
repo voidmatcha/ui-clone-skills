@@ -839,6 +839,8 @@ observations and reference disagreement separately. A paused local animation
 time is an appearance diagnostic. Keep native playback evidence alongside it.
 
 For failed transitions, inspect `repair-plan.json` issue `hoverDiagnostics`.
+A target is matched by tag, enclosing control and readable label. Text inside
+`style`, `script`, `template` and `noscript` elements is not part of the label.
 Separate measured endpoint differences from unreachable targets. The candidate
 categories describe observed hit tests and cannot establish intent.
 Some targets only appear after a control is activated. For a separate run,

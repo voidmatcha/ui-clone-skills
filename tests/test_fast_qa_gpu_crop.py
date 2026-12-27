@@ -374,3 +374,30 @@ def test_gpu_liveness_accepts_unique_identity_or_unique_geometry_only() -> None:
     ref = gpu_reference()
     assert qa_gpu.gpu_liveness(ref, [gpu_candidate(ref["selector"]), gpu_candidate("canvas.unrelated")])[0] is True
     assert qa_gpu.gpu_liveness(ref, [gpu_candidate("canvas.rebuilt"), gpu_candidate("canvas.distant", y=1800)])[0] is True
+
+
+def test_both_pages_rest_equally_long_before_their_canvas_is_sampled(
+    capture_stubs: list[Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Sampling the reference takes seconds. An implementation scrolled at the same moment used to be
+    filmed long after its entrance had ended, so only the reference showed the tail of that entrance."""
+    clock = {"now": 0.0}
+    arrived: dict[str, float] = {}
+    rested: dict[str, float] = {}
+    monkeypatch.setattr(qa_gpu.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(qa_gpu.time, "sleep", lambda seconds: clock.update(now=clock["now"] + seconds))
+    monkeypatch.setattr(qa_gpu, "_scroll_to", lambda session, _y: arrived.update({session: clock["now"]}))
+    monkeypatch.setattr(qa_gpu, "scroll_reachability", lambda *_a: {})
+    monkeypatch.setattr(qa_gpu, "surface_viewport_rect", lambda *_a: {"x": 0, "y": 0, "width": 1440, "height": 900})
+    film = qa_gpu.capture_motion_frames
+
+    def frames(session: str, out_dir: Path, **kwargs: Any) -> list[Path]:
+        rested[session] = clock["now"] - arrived[session]
+        clock["now"] += 2.6
+        return film(session, out_dir, **kwargs)
+
+    monkeypatch.setattr(qa_gpu, "capture_motion_frames", frames)
+    result = qa.check_gpu_surface("ref", "impl", surface(), tmp_path, ref_url="https://ref", impl_url="http://impl")
+    assert result["verdict"] == "pass"
+    assert rested["ref"] >= 0.3
+    assert rested["impl"] == pytest.approx(rested["ref"], abs=0.05)

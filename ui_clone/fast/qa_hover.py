@@ -171,10 +171,14 @@ def _hover_prepare_js(
         return false;
       };
       if(nodes.every(displayHidden)) return {status:'not-applicable',reason:'all matching targets are display:none at this viewport'};
+      // Embedded styles and scripts are text nodes too, but nobody reads them as a label.
+      const wordsOf = node => !node?.childNodes ? node?.textContent || '' : [...node.childNodes].map(child =>
+        child.nodeType===3 ? child.data : ['STYLE','SCRIPT','TEMPLATE','NOSCRIPT'].includes(String(child.tagName).toUpperCase()) ? '' :
+          wordsOf(child)).join('');
       const semantic = el => {
         const owner = el.closest('button,a,[role="button"],label') || el;
         return {tag:el.tagName, owner:owner.tagName,
-          name:(owner.getAttribute('aria-label') || owner.textContent || (route?.phase && owner.querySelector('img')?.alt) || '').replace(/\s+/g,' ').trim().slice(0,160)};
+          name:(owner.getAttribute('aria-label') || wordsOf(owner) || (route?.phase && owner.querySelector('img')?.alt) || '').replace(/\s+/g,' ').trim().slice(0,160)};
       };
       const anchor = el => {
         const r=el.getBoundingClientRect();

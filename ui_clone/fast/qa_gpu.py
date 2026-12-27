@@ -276,8 +276,8 @@ def check_gpu_surface(
         if result["referenceVariant"].get("unmeasurable"):
             result.update(verdict="incomplete", reason="UNMEASURABLE: variant reload intro not ready")
             return result
+    arrived = time.monotonic()
     _scroll_to(ref_session, scroll_y)
-    _scroll_to(impl_session, scroll_y)
     time.sleep(0.3)
     result["scrollReachability"] = scroll_reachability(ref_session, scroll_y)
 
@@ -306,7 +306,14 @@ def check_gpu_surface(
         result.update(verdict="incomplete", reason=f"surface crop is unmeasurable: {exc}")
         return result
 
+    # The pages are filmed one after the other, so each arrives at the surface just before its own turn.
+    # Otherwise an entrance still ending on the reference is long over on the implementation.
+    rest = time.monotonic() - arrived
     ref_frames, ref_context = capture_gpu_sample(ref_session, out_root / "gpu" / slug / "ref")
+    arrived = time.monotonic()
+    _scroll_to(impl_session, scroll_y)
+    time.sleep(max(0.0, rest - (time.monotonic() - arrived)))
+    result["restBeforeSamplingMs"] = round(rest * 1000)
     impl_frames, impl_context = capture_gpu_sample(impl_session, out_root / "gpu" / slug / "impl")
     result["samplingContext"] = {"ref": ref_context, "impl": impl_context}
     context_problems = [f"{side} sampling visibility {context['visibility']}"

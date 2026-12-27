@@ -285,3 +285,36 @@ def test_passive_route_requires_matching_native_control(defect: str | None) -> N
     assert receipt["status"] == ("unmeasurable" if defect else "ready")
     if defect is None:
         assert receipt["passive"] is True and receipt["inputIdentity"] == reference["inputIdentity"]
+
+
+@pytest.mark.parametrize(("visible_text", "status"), [("Next", "ready"), ("Back", "unmeasurable")])
+def test_a_style_element_inside_a_control_is_not_part_of_its_name(visible_text: str, status: str) -> None:
+    """A clone moves embedded styles into its stylesheet. Only words a visitor can read identify a control."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is unavailable for generated JavaScript validation")
+    fixture = r"""
+      globalThis.innerWidth=1440; globalThis.innerHeight=900; globalThis.scrollY=0;
+      const text=value=>({nodeType:3,data:value,nodeValue:value,textContent:value});
+      const make=(tag,kids)=>({nodeType:1,tagName:tag,childNodes:kids,parentElement:null,
+        get textContent(){return kids.map(k=>k.textContent).join('');},
+        closest(){return this;},getAttribute:()=>null,contains:()=>false,querySelector:()=>null,
+        setAttribute(key,value){this[key]=value;},removeAttribute(){},
+        getBoundingClientRect:()=>({x:20,y:20,width:20,height:20})});
+      const nodes=[KIDS];
+      globalThis.document={querySelectorAll:s=>s==='.go'?nodes:[],elementFromPoint:()=>nodes[0]};
+      globalThis.scrollTo=()=>{}; globalThis.setTimeout=callback=>callback();
+      globalThis.getComputedStyle=()=>({display:'block',visibility:'visible',opacity:'1'});
+    """
+
+    def prepare(kids: str, reference: dict[str, Any] | None = None) -> dict[str, Any]:
+        script = qa_hover._hover_prepare_js(".go", reference)
+        result = subprocess.run([node or ""], input="(async()=>{" + fixture.replace("KIDS", kids) + "const result=await "
+                                + script + ";console.log(JSON.stringify(result));})()",
+                                capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0, result.stderr
+        return dict(json.loads(result.stdout))
+
+    reference = prepare("make('A',[make('STYLE',[text('.go:hover{scale:2}')]),make('SPAN',[text('Next')])])")
+    assert reference["identity"]["name"] == "Next"
+    assert prepare(f"make('A',[make('SPAN',[text('{visible_text}')])])", reference)["status"] == status

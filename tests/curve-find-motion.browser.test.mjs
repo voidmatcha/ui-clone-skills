@@ -233,3 +233,32 @@ b{position:absolute;top:300px;left:0;width:40px;height:40px;background:#000;tran
   assert.match(stuck.reason, /window of the original did not scroll to 900 px/);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('a fixed wrapper that paints nothing is not a missing element, and one that paints still is', { timeout: 60000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'find-motion-empty-'));
+  // A fixed element follows the scroll, so its place on the page changes. The wrapper holds only styles and a clearfix.
+  const html = (wrapper) => `<!doctype html><style>body{margin:0;height:4000px}
+#tag{position:fixed;top:0;left:0;width:40px;height:40px;background:#000}.w{position:fixed;top:0;left:0;width:100%}</style>${wrapper}<div id="tag"></div>`;
+  const empty = '<style>.e::before,.e::after{content:" ";display:table}</style><section class="w"><div class="e"><style>.x{color:red}</style></div></section>';
+  const paints = {
+    child: '<section class="w"><div style="position:absolute;top:90px;width:50px;height:50px;background:red"></div></section>',
+    shadow: '<section class="w" style="box-shadow:0 0 0 4px red"></section>',
+    before: '<style>.w::before{content:"";position:absolute;top:90px;width:50px;height:50px;background:red}</style><section class="w"></section>',
+    line: '<svg class="w" width="300" height="20" style="overflow:visible"><path d="M0 10H300" stroke="red" stroke-width="4"/></svg>',
+  };
+  writeFileSync(join(dir, 'copy.html'), html(''));
+  const file = (name) => pathToFileURL(join(dir, `${name}.html`)).href;
+  const run = (name, wrapper) => {
+    writeFileSync(join(dir, `${name}.html`), html(wrapper));
+    const more = ['--copy', file('copy'), '--scroll-to', '900', '--lead-ms', '200', '--watch-ms', '160'];
+    return call(['--url', file(name), ...more], join(dir, `out-${name}`));
+  };
+  const nothing = await run('empty', empty);
+  assert.deepEqual([nothing.code, nothing.verdict, nothing.missingInCopy], [0, 'match', []], nothing.err || nothing.reason);
+  for (const [name, wrapper] of Object.entries(paints)) {
+    const seen = await run(name, wrapper);
+    assert.equal(seen.verdict, 'not-measured', `${name}: ${seen.err || seen.reason}`);
+    assert.ok(seen.missingInCopy.length > 0, name);
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
