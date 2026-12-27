@@ -13,13 +13,13 @@ python -m ui_clone.fast qa <url> <impl-url> <component> <session> --impl-root im
 
 `held` samples equal clock times. Choose times inside effects and unique, reachable
 controls. For staggered reveals replace `--moving` with `--moving-at 64,160,288`.
-Repair confirmed `clone` rows. For missing targets or canvases keep the reference
+Repair confirmed `clone` rows. For random effects add `--same-random`. For missing targets or canvases keep the reference
 class on the corresponding element and verify behavior.
 If ordinary visits agree but `held` differs, match the visits and report.
 Do not retry `UNMEASURABLE` rows unchanged or wait for lower load.
 To name the elements behind a wrong delay, easing or stagger, run
 `node "$UI_CLONE_ROOT/bin/ui-clone" find-motion --url <url> --copy <impl-url> --watch-ms 3000 --out <new dir>`
-from load, and again with `--scroll-to <px>` or `--click <css>`. It changes no row.
+from load, then with `--scroll-to <px>` or `--click <css>`.
 
 Require React entry/authored components and conflict-free Tailwind. Static HTML/
 TypeScript or page-sized strings in React do not prove component reconstruction.

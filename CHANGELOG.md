@@ -14,6 +14,16 @@
   a few pixels, the trajectory report names that first. Name the address that was
   read when a text capture ends on another page. When a preloader locks
   scrolling, `find-motion` suggests a longer `--lead-ms`.
+- Pair the copies of a repeated text, as in a marquee, when both pages lay them out
+  alike, and pair a live clock with the clone's clock. `reveal-trigger` used to leave
+  each of them unresolved. Judge a block whose words appear on scroll by those
+  words, not by a heading in it that never hides. That was a false failure.
+- Accept random letters while a text is scrambled in or out, if both pages settle
+  on the same text. `held` calls four identical pictures identical even when a
+  playing film could not be moved to a set time.
+- Stop hover and click recordings after two targets in a row for which the
+  recording encoder fell behind, and say so. Each further target used to take
+  minutes and end the same way.
 - Name a hover target by the words a visitor can read. A `<style>` inside a
   button used to be part of its name, so a clone that keeps that style in its
   stylesheet got `no matching hover target identity`.

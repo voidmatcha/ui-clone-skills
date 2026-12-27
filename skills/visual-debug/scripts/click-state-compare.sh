@@ -351,7 +351,8 @@ fi
 
 FAIL_COUNT=0
 UNMEASURABLE_COUNT=0
-RECORDER_LIMIT=""  # set once the installed recorder cannot reach the frame rate
+RECORDER_LIMIT=""  # set once the installed recorder cannot reach the frame rate, or cannot keep up
+ENCODER_BEHIND=0  # targets in a row that could not be recorded because the encoder fell behind
 RUN_COUNT=0
 
 # Build viewport list. Empty VIEWPORTS = single iteration (back-compat).
@@ -425,7 +426,12 @@ for VP in "${VP_LIST[@]}"; do
     # The last "UNMEASURABLE: <cause>" line the compare printed (ANSI colour stripped).
     COMPARE_CAUSE="$(sed $'s/\x1b\\[[0-9;]*m//g' "$COMPARE_LOG" | sed -n 's/^[[:space:]]*UNMEASURABLE: //p' | tail -n 1)"
     rm -f "$COMPARE_LOG"
-    case "$COMPARE_CAUSE" in *"has no record --fps option"*) RECORDER_LIMIT="$COMPARE_CAUSE" ;; esac
+    case "$COMPARE_CAUSE" in
+      *"has no record --fps option"*) RECORDER_LIMIT="$COMPARE_CAUSE" ;;
+      *"encoder fell behind"*) ENCODER_BEHIND=$((ENCODER_BEHIND + 1)) ;;
+      *) ENCODER_BEHIND=0 ;;
+    esac
+    [ "$ENCODER_BEHIND" -lt 2 ] || RECORDER_LIMIT="the recording encoder fell behind on two targets in a row; run it again when the computer is less busy"
     # video-transition-compare.sh's exit-code contract: 0=clean, 1=measured
     # SSIM divergence, 2=UNMEASURABLE (ROI/setup/recording failure — no
     # measurement was ever taken). Collapsing both non-zero cases into

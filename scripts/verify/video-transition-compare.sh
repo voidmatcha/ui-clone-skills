@@ -3190,6 +3190,10 @@ stop_record_with_receipt() {
   agent-browser --session "$session" --json record stop > "${video%/*}/record-stop.json" \
     2> "${video%/*}/record-stop.stderr" || code=$?
   if [ "$code" -ne 0 ]; then
+    if grep -qi 'encoder fell' "${video%/*}/record-stop.json" 2>/dev/null; then
+      echo "UNMEASURABLE: recorder stop failed: the recording encoder fell behind this page on this computer (see ${video%/*}/record-stop.json)" >&2
+      return 2
+    fi
     echo "UNMEASURABLE: recorder stop failed (see ${video%/*}/record-stop.json)" >&2
     return 2
   fi

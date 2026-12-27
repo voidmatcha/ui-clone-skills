@@ -686,6 +686,32 @@ def _without_scramble(capture: dict[str, Any]) -> tuple[dict[str, Any], int]:
     return {**capture, "samples": samples}, proven
 
 
+def _scrambled_edges(capture: dict[str, Any]) -> dict[str, tuple[str, set[str]]]:
+    """Per slot, the one text that stayed and the texts seen while it was scrambled in or out.
+
+    Each of those lasted one sample, is no longer than the text that stayed and starts with the same two letters.
+    """
+    found: dict[str, tuple[str, set[str]]] = {}
+    for slot, row in _slot_runs(capture).items():
+        stayed = {text for text, count in row if count >= SETTLED_SAMPLES}
+        passing = [(text, count) for text, count in row if text not in stayed]
+        if len(stayed) != 1 or len({text for text, _ in passing}) < 2:
+            continue
+        whole = next(iter(stayed))
+        if all(count == 1 and len(text) <= len(whole) and len(text) > 2 and text[:2] == whole[:2] for text, count in passing):
+            found[slot] = (whole, {text for text, _ in passing})
+    return found
+
+
+def _without_edges(capture: dict[str, Any], edges: dict[str, tuple[str, set[str]]], wholes: set[str]) -> dict[str, Any]:
+    def calm(record: dict[str, Any]) -> dict[str, Any]:
+        whole, passing = edges.get(record.get("slot", ""), ("", set()))
+        return {**record, "text": whole} if whole in wholes and record["text"] in passing else record
+    records = [calm(record) for record in capture["records"]]
+    return {**capture, "records": records, "blocks": [record["text"] for record in records],
+            "samples": [[calm(record) for record in sample] for sample in capture["samples"]]}
+
+
 def _blinking(capture: dict[str, Any]) -> set[tuple[str, str]]:
     """Pairs of texts that one slot shows in turn and that differ in marks only, like 09:30 and 09 30."""
     pairs: set[tuple[str, str]] = set()
@@ -945,6 +971,10 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
         (calm_ref, ref_slots), (calm_impl, impl_slots) = _without_scramble(ref), _without_scramble(impl)
         if min(ref_slots, impl_slots) >= SCRAMBLED_SLOTS:
             ref, impl = calm_ref, calm_impl
+        # Letters drawn at random while a text appears or leaves. Both pages must settle on the same text.
+        ref_edges, impl_edges = _scrambled_edges(ref), _scrambled_edges(impl)
+        if wholes := {whole for whole, _ in ref_edges.values()} & {whole for whole, _ in impl_edges.values()}:
+            ref, impl = _without_edges(ref, ref_edges, wholes), _without_edges(impl, impl_edges, wholes)
     ref_blocks, impl_blocks = ref.get("blocks", []), impl.get("blocks", [])
     if not violations:
         ref_catalog, impl_catalog = _catalog(ref), _catalog(impl)

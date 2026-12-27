@@ -155,11 +155,18 @@ def test_changed_pixels_are_counted_on_the_same_scale_as_in_qa(tmp_path: Path) -
     assert held.compare(tmp_path / "quiet.png", tmp_path / "strong.png")["diffFraction"] == 0.5
 
 
+def test_a_playing_film_that_cannot_be_moved_leaves_identical_pictures_identical(tmp_path: Path) -> None:
+    film: dict[str, Any] = {"films": [{"held": False, "canSeek": True}]}
+    row = held.explain(shots(tmp_path, SAME, **film))
+    assert row["cause"] == "conditions" and row["explanation"] == held.IDENTICAL and not row["problems"]
+    row = held.explain(shots(tmp_path, MOVED, **film))
+    assert row["cause"] == "not-held" and any("could not be moved" in problem for problem in row["problems"])
+
+
 @pytest.mark.parametrize("lefts", [SAME, MOVED])
 @pytest.mark.parametrize(("changed", "text"), [
     ({"films": [{"held": False, "canSeek": False}]}, "byte ranges"),
     ({"films": [{"held": False, "canSeek": False, "loaded": False}]}, "loaded nothing"),
-    ({"films": [{"held": False, "canSeek": True}]}, "could not be moved"),
     ({"films": [{"held": False, "canSeek": False, "playable": False}]}, "cannot play"),
     ({"imagesReady": False}, "image"), ({"fontsReady": False}, "fonts"),
     ({"reached": 700}, "scroll offsets"), ({"reached": None}, "scroll offsets"),

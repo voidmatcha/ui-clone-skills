@@ -15,6 +15,7 @@ from ui_clone.fast.qa_reveal_match import (
     _reveal_failure_category,
     aggregate_group_samples,
     group_split_fragments,
+    match_repeats,
     match_reveal_by_text,
     match_split_text_groups,
     match_split_words,
@@ -397,6 +398,8 @@ def _reveal_trigger_pass(
     # Split-text fragments (one span per character or word) never match one by one: the same letter repeats
     # across the paragraph. Compare each paragraph's text and reveal timing instead.
     groups, loose = group_split_fragments([c for c in ref_candidates if int(c["idx"]) not in matches])
+    matches.update(match_repeats(loose, impl_candidates, matches))
+    loose = [c for c in loose if int(c["idx"]) not in matches]
     resolved_groups, group_unresolved = match_split_text_groups(groups, impl_candidates, inventory_complete=impl_complete)
     unresolved = [
         {

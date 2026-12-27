@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -94,6 +95,9 @@ def compare(a: Path, b: Path) -> dict[str, Any]:
             "changedPixels": int(changed.sum()), "box": box}
 
 
+FILM_NOT_MOVED = "a film on the {} could not be moved to a set time"
+
+
 def explain(shots: dict[str, dict[str, Any]], same_random: bool = False, asked: int | None = None) -> dict[str, Any]:
     """Name the cause for one offset from the four visits."""
     missing = [name for name in VISITS if name not in shots]
@@ -110,7 +114,7 @@ def explain(shots: dict[str, dict[str, Any]], same_random: bool = False, asked: 
         side = "reference" if name.startswith("ref") else "implementation"
         for film in shots[name].get("films", []):
             if not film["held"]:
-                problems.append(f"a film on the {side} could not be moved to a set time"
+                problems.append(FILM_NOT_MOVED.format(side)
                                 + (": this browser cannot play it; set UI_CLONE_CHROMIUM_PATH to one that can" if film.get("playable") is False
                                    else "" if film["canSeek"] else ": it has loaded nothing, as with preload=\"none\"" if film.get("loaded") is False
                                    else ": its server may not support byte ranges"))
@@ -211,6 +215,9 @@ def explain(shots: dict[str, dict[str, Any]], same_random: bool = False, asked: 
         around = [compare_area(files[a], files[b], area) for a in VISITS[:2] for b in VISITS[2:]]
         poorest = min(around, key=lambda pair: (within_limits(pair), pair["ssim"], -pair["diffFraction"]))
         target = {"area": area, **poorest}
+    # Four identical pictures leave nothing that a playing film could have changed. One that did not play may hide a difference.
+    if all(pair["changedPixels"] == 0 for pair in [*pairs, *itself.values()]):
+        problems = [problem for problem in problems if not re.fullmatch(FILM_NOT_MOVED.format("(reference|implementation)"), problem)]
     if problems:
         cause = "not-held"
     elif all(within_limits(pair) for pair in pairs) and (target is None or within_limits(target)):
@@ -333,7 +340,8 @@ def main(argv: list[str] | None = None, *, quiet: bool = False) -> int:
                         help="comma-separated distances to turn a real mouse wheel, for a page that scrolls by its own code")
     parser.add_argument("--click", help="selector pressed after the intro on both pages, such as a consent button")
     parser.add_argument("--same-random", action="store_true",
-                        help="give both pages the same random numbers; the pages then draw what no visitor sees")
+                        help="give both pages the same random numbers, to compare scrambled text, random staggers or endless motion; "
+                             "code that draws in another order still gets other numbers")
     args = parser.parse_args(argv)
     if args.out.exists():
         parser.error(f"{args.out} exists and may hold earlier evidence")

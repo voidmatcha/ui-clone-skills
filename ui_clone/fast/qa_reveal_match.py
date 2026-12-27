@@ -45,6 +45,11 @@ def normalize_text(text: str | None) -> str:
     return re.sub(r"\s+", " ", (text or "").strip().lower())
 
 
+def pair_text(text: str | None) -> str:
+    """The text by which two elements are paired. A time of day differs between two visits, so it counts as one word."""
+    return re.sub(r"\b\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\b\.?)?", "<time>", normalize_text(text))
+
+
 # --------------------------------------------------------------------------
 # 2. reveal-trigger — port of reveal-trigger-check.sh + scroll-state-machine-
 # check.sh's "hidden becomes visible on scroll" shape.
@@ -216,11 +221,11 @@ def match_reveal_by_text(
 
     choices: dict[int, tuple[int, tuple[int, float, int, int]]] = {}
     for ref in ref_candidates:
-        text = normalize_text(ref.get("text"))
+        text = pair_text(ref.get("text"))
         pool = [
             impl
             for impl in impl_candidates
-            if text and normalize_text(impl.get("text")) == text and compatible(ref, impl)
+            if text and pair_text(impl.get("text")) == text and compatible(ref, impl)
         ]
         if not pool:
             continue
@@ -231,7 +236,7 @@ def match_reveal_by_text(
                      and _candidate_tag(ref) and _candidate_tag(ref) == _candidate_tag(impl)]
             if len(exact) == 1:
                 reciprocal = [candidate for candidate in ref_candidates
-                              if normalize_text(candidate.get("text")) == text
+                              if pair_text(candidate.get("text")) == text
                               and compatible(candidate, exact[0])
                               and _candidate_tag(candidate) == _candidate_tag(exact[0])
                               and geometry(candidate) == geometry(exact[0])]
@@ -334,11 +339,45 @@ def match_split_text_groups(
         wrappers = {path.rsplit(">", depth)[0] for path in (str(c["signature"]) for c in fragments)
                     for depth in range(1, path.count(">") - prefix.count(">") + 1)}
         fragments = [c for c in fragments if c["signature"] not in wrappers]
+        # A large parent also holds text that never hides. Look at the fragments' own words when the clone has them all.
+        words = {normalize_text(m.get("text")) for m in members}
+        named = [c for c in fragments if normalize_text(c.get("text")) in words]
+        if words <= {normalize_text(c.get("text")) for c in named}:
+            fragments = named
         if not fragments and not inventory_complete and len(impl_candidates) >= MAX_TEXT_CANDIDATES:
             unresolved.append(_group_unresolved(parent, members, "clone candidate list was cut off before the matched paragraph's fragments"))
             continue
         resolved.append({"parent": parent, "ref": members, "impl_parent": impl_parent, "impl": fragments or [impl_parent]})
     return resolved, unresolved
+
+
+def match_repeats(
+    ref_candidates: list[dict[str, Any]], impl_candidates: list[dict[str, Any]], matches: dict[int, int],
+) -> dict[int, int]:
+    """Pair the copies of one text, as in a marquee, when they are laid out alike on both pages.
+
+    Order alone is no proof. Both pages must have the same number of copies with the same tag and sizes, and
+    the same steps from each copy to the next. The whole row may have moved.
+    """
+    def copies(candidates: list[dict[str, Any]], taken: set[int]) -> dict[tuple[str, str], list[dict[str, Any]]]:
+        groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for candidate in sorted(candidates, key=lambda c: int(c["idx"])):
+            if int(candidate["idx"]) not in taken and all(type(candidate.get(k)) in (int, float) for k in ("x", "y", "w", "h")):
+                groups.setdefault((pair_text(candidate.get("text")), _candidate_tag(candidate)), []).append(candidate)
+        return groups
+
+    def layout(row: list[dict[str, Any]]) -> list[float]:
+        return [float(c[size]) for c in row for size in ("w", "h")] + [
+            float(b[axis]) - float(a[axis]) for a, b in zip(row, row[1:], strict=False) for axis in ("x", "y")]
+
+    theirs = copies(impl_candidates, set(matches.values()))
+    found: dict[int, int] = {}
+    for key, row in copies(ref_candidates, set(matches)).items():
+        twin = theirs.get(key, [])
+        if key[0] and key[1] and len(row) == len(twin) > 1 and all(
+                abs(a - b) <= 2 for a, b in zip(layout(row), layout(twin), strict=True)):
+            found.update({int(a["idx"]): int(b["idx"]) for a, b in zip(row, twin, strict=True)})
+    return found
 
 
 def match_split_words(

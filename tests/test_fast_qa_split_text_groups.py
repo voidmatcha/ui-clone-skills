@@ -250,3 +250,48 @@ def test_the_candidate_probe_reports_the_split_parent() -> None:
 
     assert "parentSignature" in js and "splitParentOf(el, text)" in js
     assert js.index("const splitParentOf") < js.index("const consider")  # defined before the closure that calls it
+
+
+def _row(count: int, step: int, top: int = 100, text: str = "works (01)", width: int = 200) -> list[dict[str, Any]]:
+    return [{"idx": i, "text": text, "tag": "div", "signature": f"html>div:nth-of-type({i + 1 + top})", "opacity": 1.0,
+             "transform": "none", "x": i * step, "y": top, "w": width, "h": 40, **SECTION} for i in range(count)]
+
+
+def test_marquee_copies_are_paired_in_order_when_laid_out_alike() -> None:
+    assert qa_reveal_match.match_repeats(_row(3, 220), _row(3, 220, top=130), {}) == {0: 0, 1: 1, 2: 2}
+
+
+@pytest.mark.parametrize("clone", [
+    _row(2, 220),  # a copy is missing
+    _row(3, 300),  # another gap
+    _row(3, 220, width=260),  # another size
+    _row(3, 220, text="works (02)"),
+])
+def test_marquee_copies_that_differ_stay_unpaired(clone: list[dict[str, Any]]) -> None:
+    assert qa_reveal_match.match_repeats(_row(3, 220), clone, {}) == {}
+
+
+def test_a_copy_that_already_has_a_partner_is_not_used_again() -> None:
+    assert qa_reveal_match.match_repeats(_row(3, 220), _row(3, 220), {0: 0}) == {1: 1, 2: 2}
+    assert qa_reveal_match.match_repeats(_row(3, 220), _row(3, 220), {9: 0}) == {}
+
+
+def test_a_live_clock_is_paired_with_the_clock_of_the_clone() -> None:
+    def clock(text: str) -> list[dict[str, Any]]:
+        return _row(1, 0, text=text)
+
+    assert qa_reveal_match.match_reveal_by_text(clock("10:53:44 PM GMT+9"), clock("9:05:01 am GMT+9")) == {0: 0}
+    assert qa_reveal_match.match_reveal_by_text(clock("10:53:44 PM GMT+9"), clock("10:53:44 PM CEST")) == {}
+    assert qa_reveal_match.match_reveal_by_text(clock("ratio 16:9"), clock("ratio 4:3")) == {}
+
+
+def test_a_large_parent_is_judged_by_the_words_that_hide_not_by_its_other_text() -> None:
+    ref = [{**m, "parentText": "number service branding"} for m in _ref_fragments(text="ab")]
+    parent, *words = _impl_paragraph(text="ab")
+    parent = {**parent, "text": "number service branding"}
+    always_shown = {**parent, "idx": 9, "text": "branding", "signature": f"{IMPL_PARENT}>h2:nth-of-type(1)"}
+    resolved, unresolved = qa_reveal_match.match_split_text_groups({REF_PARENT: ref}, [parent, *words, always_shown])
+    assert not unresolved and [c["idx"] for c in resolved[0]["impl"]] == [1, 2]
+    # A clone without those words is still judged by everything it has there.
+    resolved, _ = qa_reveal_match.match_split_text_groups({REF_PARENT: ref}, [parent, words[0], always_shown])
+    assert [c["idx"] for c in resolved[0]["impl"]] == [1, 9]

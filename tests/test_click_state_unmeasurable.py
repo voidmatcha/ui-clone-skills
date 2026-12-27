@@ -23,6 +23,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills" / "visual-debug" / "scripts" / "click-state-compare.sh"
 
@@ -45,7 +47,7 @@ def _write_stub_compare(
 
 
 def _run(
-    tmp_path: Path, *, compare_exit_code: int, target_ids: str = "", two_targets: bool = False,
+    tmp_path: Path, *, compare_exit_code: int, target_ids: str = "", two_targets: bool = False, more_targets: int = 0,
     consume_stdin: bool = False, verdict: str | None = None, say: str = "",
 ) -> tuple[int, str]:
     ref_dir = tmp_path / "ref"
@@ -58,6 +60,7 @@ def _run(
                 if two_targets
                 else []
             ),
+            *({"name": f"more-{n}", "triggerType": "click-toggle", "selector": f".more-{n}"} for n in range(more_targets)),
         ]
     }
     (ref_dir / "regions.json").write_text(json.dumps(regions), encoding="utf-8")
@@ -110,6 +113,44 @@ def test_recorder_without_a_frame_rate_option_records_one_target_only(tmp_path: 
     assert code == 2
     assert "2/2 UNMEASURABLE" in result
     assert result.count("not recorded: this agent-browser has no record --fps option") == 1
+
+
+BEHIND = "recorder stop failed: the recording encoder fell behind this page on this computer (see record-stop.json)"
+
+
+def test_recording_stops_after_two_targets_the_encoder_could_not_keep_up_with(tmp_path: Path) -> None:
+    code, result = _run(tmp_path, compare_exit_code=2, more_targets=3, say=f"UNMEASURABLE: {BEHIND}")
+    assert code == 2 and "4/4 UNMEASURABLE" in result
+    assert result.count("stub compare called") == 2
+    assert result.count("not recorded: the recording encoder fell behind on two targets in a row") == 2
+
+
+def test_other_recording_problems_do_not_stop_the_remaining_targets(tmp_path: Path) -> None:
+    _, result = _run(tmp_path, compare_exit_code=2, more_targets=3, say="UNMEASURABLE: recorder stop failed")
+    assert result.count("stub compare called") == 4
+
+
+@pytest.mark.parametrize(("logs", "stopped"), [
+    ("behind/behind behind/behind", True),
+    ("behind/behind behind/other", False),  # the retry got further
+    ("behind/behind behind/none", False),  # not retried, so measured
+    ("behind/behind other/other behind/behind", False),  # not in a row
+])
+def test_the_hover_recorder_stops_only_after_two_failed_retries_in_a_row(tmp_path: Path, logs: str, stopped: bool) -> None:
+    source = (SCRIPT.parent / "hover-state-compare.sh").read_text(encoding="utf-8")
+    start = source.index("    # The retry failed for the same reason")
+    block = source[start:source.index("    # Calibration needs the full sequences", start)]
+    say = {"behind": f"UNMEASURABLE: {BEHIND}", "other": "UNMEASURABLE: recorder stop failed"}
+    lines = ["set -euo pipefail", "ENCODER_BEHIND=0; RECORDER_LIMIT="]
+    for index, pair in enumerate(logs.split()):
+        first, again = pair.split("/")
+        for name, text in ((f"t{index}", first), (f"r{index}", again)):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "capture.log").write_text(say.get(text, "") + "\n", encoding="utf-8")
+        lines += [f"TARGET_DIR=t{index}; RETRY_DIR={'' if again == 'none' else f'r{index}'}", block]
+    done = subprocess.run(["bash", "-c", "\n".join([*lines, 'echo "limit=$RECORDER_LIMIT"'])], cwd=tmp_path, capture_output=True, text=True, timeout=20)
+    assert done.returncode == 0, done.stderr
+    assert ("fell behind on two targets" in done.stdout) is stopped
 
 
 def test_noise_bound_roi_is_unmeasurable_by_noise_never_pass_or_divergence(tmp_path: Path) -> None:

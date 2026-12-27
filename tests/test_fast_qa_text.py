@@ -586,3 +586,28 @@ def test_a_count_up_may_rest_on_a_number_only_where_the_other_page_does() -> Non
 def test_an_impossible_hour_is_no_clock() -> None:
     assert qa_text.CLOCK.search("23:59:59") and qa_text.CLOCK.search("3:04:05")
     assert not qa_text.CLOCK.search("34:00:00") and not qa_text.CLOCK.search("24:00:00")
+
+
+def _scrambled_in(*noise: str, stays: str = "CONTACT US", slot: str = "a") -> dict[str, Any]:
+    """A link whose letters are drawn at random while it appears and while it leaves."""
+    capture = _capture(["Work"])
+    heading = capture["records"][0]
+    shown = [noise[0], *[stays] * 4, *noise[1:]]
+    capture["samples"] = [[heading, _record(text, tag="A", slot=slot)] for text in shown] + [[heading]] * 4
+    capture["phaseSampleStartIndex"] = len(shown)
+    return capture
+
+
+def test_random_letters_while_a_text_appears_or_leaves_are_not_other_text() -> None:
+    ref = _scrambled_in("CONTACT QZ", "CONTACT UU", "CONTAC", "COLZ")
+    assert qa_text.compare_text(ref, _scrambled_in("CONTACT OT", "CONTACT UI", "COULX", slot="b"))["status"] == "pass"
+
+
+@pytest.mark.parametrize("clone", [
+    _scrambled_in("CONTACT OT", "CONTACT UI", "COULX", stays="CONTACT ME"),  # settles on another text
+    _scrambled_in("CONTACT OT", "Write us", "COULX"),  # not letters of this text
+    _scrambled_in("CONTACT OT", "CONTACT UI", "CONTACT US NOW"),  # longer than the text
+])
+def test_other_text_next_to_a_scramble_still_fails(clone: dict[str, Any]) -> None:
+    ref = _scrambled_in("CONTACT QZ", "CONTACT UU", "COLZ")
+    assert qa_text.compare_text(ref, clone)["status"] == "fail"
