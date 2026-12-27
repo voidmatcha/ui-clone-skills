@@ -232,6 +232,9 @@
 - Accept a text that `qa` caught twice in one sample while a slide handed
   over to the next.
 
+- Accept a count-up in `qa` that was read at other numbers on the two pages
+  when it starts and ends at the same numbers in about the same time.
+
 - Say "targeted iteration only" in the `qa` report only for a narrowed run.
 
 - Read a clock that has one element for each number as one clock in `qa`.

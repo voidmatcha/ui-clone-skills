@@ -732,6 +732,58 @@ def _live_clocks(capture: dict[str, Any]) -> dict[str, float]:
     return {around: ahead for around, ahead in clocks.items() if around not in broken}
 
 
+NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+# How many more samples a count may take on one page than on the other.
+COUNT_SLACK_SAMPLES = 2
+
+
+def _counters(capture: dict[str, Any]) -> dict[tuple[str, str, str], list[tuple[str, set[str]]]]:
+    """Slots that count from one number to another and stop there, by text around, start and end.
+
+    The numbers only rise or only fall, with a number between that never comes
+    back, and the last one stays. A slot that two elements share proves nothing.
+    """
+    shown: dict[str, list[str]] = {}
+    shared: set[str] = set()
+    for sample in capture["samples"]:
+        copies = Counter(record["slot"] for record in sample)
+        shared |= {slot for slot, count in copies.items() if count > 1}
+        for record in sample:
+            shown.setdefault(record["slot"], []).append(record["text"])
+    found: dict[tuple[str, str, str], list[tuple[str, set[str]]]] = {}
+    for slot, texts in shown.items():
+        around = {NUMBER.sub("<number>", text) for text in texts}
+        if slot in shared or len(around) != 1 or any(len(NUMBER.findall(text)) != 1 for text in texts):
+            continue
+        values = [float(NUMBER.findall(text)[0].replace(",", "")) for text in texts]
+        steps = [b - a for a, b in zip(values, values[1:]) if a != b]
+        if len(steps) >= 2 and (min(steps) > 0 or max(steps) < 0) and len(set(texts[-SETTLED_SAMPLES:])) == 1:
+            found.setdefault((around.pop(), texts[0], texts[-1]), []).append((slot, set(texts) - {texts[0], texts[-1]}))
+    return found
+
+
+def _same_counters(ref: dict[str, Any], impl: dict[str, Any]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """The passing numbers of each slot that counts between the same two numbers on both pages in about the same time."""
+    ref_found, impl_found = _counters(ref), _counters(impl)
+    passing: tuple[dict[str, set[str]], dict[str, set[str]]] = ({}, {})
+    for key in ref_found.keys() & impl_found.keys():
+        pair = ref_found[key], impl_found[key]
+        if len(pair[0]) == len(pair[1]) and all(abs(len(a) - len(b)) <= COUNT_SLACK_SAMPLES for (_, a), (_, b) in zip(*pair)):
+            for side, rows in zip(passing, pair):
+                side.update(rows)
+    return passing
+
+
+def _without_counting(capture: dict[str, Any], passing: dict[str, set[str]]) -> dict[str, Any]:
+    """Show every passing number as the number the slot ends on."""
+    last = {record["slot"]: record["text"] for sample in capture["samples"] for record in sample if record["slot"] in passing}
+    def calm(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{**record, "text": last[record["slot"]]} if record["text"] in passing.get(record["slot"], ()) else record for record in records]
+    records = calm(capture["records"])
+    return {**capture, "records": records, "blocks": [record["text"] for record in records],
+            "samples": [calm(sample) for sample in capture["samples"]]}
+
+
 def _without_clocks(capture: dict[str, Any], around: set[str]) -> dict[str, Any]:
     def same(text: str) -> str:
         bare = CLOCK.sub("<clock>", text)
@@ -822,6 +874,9 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
                    if around in impl_clocks and _apart(ahead, impl_clocks[around]) <= CLOCK_SLACK_S}
         if running:
             ref, impl = _without_clocks(ref, running), _without_clocks(impl, running)
+        ref_passing, impl_passing = _same_counters(ref, impl)
+        if ref_passing:
+            ref, impl = _without_counting(ref, ref_passing), _without_counting(impl, impl_passing)
     if not violations and (blinking := _blinking(ref) & _blinking(impl)):
         ref, impl = _without_blinking(ref, blinking), _without_blinking(impl, blinking)
     if not violations:

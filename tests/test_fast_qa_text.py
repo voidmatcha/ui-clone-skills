@@ -387,3 +387,24 @@ def test_a_text_seen_twice_while_slides_hand_over_is_not_a_second_copy(slots: li
         capture["blocks"] = [record["text"] for record in capture["records"]]
         return {**capture, "phaseSampleStartIndex": 4}
     assert qa_text.compare_text(page(["a", "a", "b"]), page(slots))["status"] == status
+
+
+COUNT = ["1 teams", "1 teams", "47 teams", "82 teams", "102 teams", "115 teams", "115 teams", "115 teams"]
+
+
+@pytest.mark.parametrize(("shown", "status"), [
+    (["1 teams", "1 teams", "49 teams", "83 teams", "103 teams", "115 teams", "115 teams", "115 teams"], "pass"),
+    (["1 teams", "1 teams", "49 teams", "83 teams", "103 teams", "116 teams", "116 teams", "116 teams"], "fail"),  # Another end.
+    (["2 teams", "2 teams", "49 teams", "83 teams", "103 teams", "115 teams", "115 teams", "115 teams"], "fail"),  # Another start.
+    (["1 teams", "1 teams", "83 teams", "49 teams", "103 teams", "115 teams", "115 teams", "115 teams"], "fail"),  # Not a count.
+    (["1 people", "1 people", "49 people", "83 people", "103 people", "115 people", "115 people", "115 people"], "fail"),
+    (["1 teams", "1 teams", "49 teams", "83 teams", "103 teams", "110 teams", "114 teams", "115 teams"], "fail"),  # It does not stay.
+    (["103 teams"] * 8, "fail"),
+])
+def test_a_count_up_may_pass_other_numbers_between_the_same_two(shown: list[str], status: str) -> None:
+    def page(texts: list[str]) -> dict[str, Any]:
+        capture = _capture(["Hero", texts[-1]])
+        capture["samples"] = [[_record("Hero", slot="h1"), _record(text, slot="b")] for text in texts]
+        capture["records"] = capture["samples"][-1]
+        return {**capture, "phaseSampleStartIndex": 5}
+    assert qa_text.compare_text(page(COUNT), page(shown))["status"] == status
