@@ -274,7 +274,7 @@ PROBE = r"""(() => {
     let visible = true;
     for (let parent = el.parentElement; parent; parent = parent.parentElement) {
       const style = getComputedStyle(parent);
-      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) <= 0) {
+      if (style.display === 'none' || Number(style.opacity) <= 0) {
         visible = false; break;
       }
     }

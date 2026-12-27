@@ -20,9 +20,11 @@ _LITERAL_INNER_HTML_RE = re.compile(
 
 
 def _unclassified_injection(text: str) -> bool:
-    """Ignore only small, static SVG literals assigned directly to innerHTML."""
+    """Ignore an empty string and small, static SVG literals assigned directly to innerHTML."""
     def replace(match: re.Match[str]) -> str:
         body = match.group("body").strip()
+        if not body:
+            return ""
         if (len(body) < CAPTURED_MARKUP_MIN_BYTES and "${" not in body
                 and re.fullmatch(r"<svg\b[^>]*>.*</svg\s*>", body, re.IGNORECASE | re.DOTALL)):
             return ""

@@ -40,7 +40,7 @@ async function snapshot(page, selector) {
       rect.right > 0 && rect.left < innerWidth && rect.top < innerHeight && rect.bottom > 0;
     for (let n = c; n; n = n.parentElement) {
       const s = getComputedStyle(n);
-      if (s.display === 'none' || s.visibility !== 'visible' || Number(s.opacity) === 0) visible = false;
+      if (s.display === 'none' || (n === c && s.visibility !== 'visible') || Number(s.opacity) === 0) visible = false;
     }
     return {
       wall: Date.now(), now: performance.now(), y: scrollY, visible,

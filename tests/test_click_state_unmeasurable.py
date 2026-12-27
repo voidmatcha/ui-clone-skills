@@ -28,7 +28,7 @@ SCRIPT = ROOT / "skills" / "visual-debug" / "scripts" / "click-state-compare.sh"
 
 
 def _write_stub_compare(
-    project_root: Path, exit_code: int, *, consume_stdin: bool = False, verdict: str | None = None,
+    project_root: Path, exit_code: int, *, consume_stdin: bool = False, verdict: str | None = None, say: str = "",
 ) -> None:
     verify_dir = project_root / "scripts" / "verify"
     verify_dir.mkdir(parents=True, exist_ok=True)
@@ -37,6 +37,7 @@ def _write_stub_compare(
         '#!/usr/bin/env bash\n'
         + ('IFS= read -r _ || true\n' if consume_stdin else '')
         + (f'printf "Verdict: {verdict}\\n" > "$4/result.txt"\n' if verdict else '')
+        + (f"echo '{say}'\n" if say else '')
         + f'echo "stub compare called: $*"\nexit {exit_code}\n',
         encoding="utf-8",
     )
@@ -45,7 +46,7 @@ def _write_stub_compare(
 
 def _run(
     tmp_path: Path, *, compare_exit_code: int, target_ids: str = "", two_targets: bool = False,
-    consume_stdin: bool = False, verdict: str | None = None,
+    consume_stdin: bool = False, verdict: str | None = None, say: str = "",
 ) -> tuple[int, str]:
     ref_dir = tmp_path / "ref"
     ref_dir.mkdir()
@@ -62,7 +63,7 @@ def _run(
     (ref_dir / "regions.json").write_text(json.dumps(regions), encoding="utf-8")
 
     project_root = tmp_path / "project"
-    _write_stub_compare(project_root, compare_exit_code, consume_stdin=consume_stdin, verdict=verdict)
+    _write_stub_compare(project_root, compare_exit_code, consume_stdin=consume_stdin, verdict=verdict, say=say)
     env = {
         "PLUGIN_ROOT": str(project_root),
         "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
@@ -101,6 +102,14 @@ def test_unmeasurable_run_is_reported_as_unmeasurable_not_divergence(
     assert "divergence" not in result
     assert "0/1 click target-run(s) diverged" in result
     assert "1/1 UNMEASURABLE" in result
+
+
+def test_recorder_without_a_frame_rate_option_records_one_target_only(tmp_path: Path) -> None:
+    code, result = _run(tmp_path, compare_exit_code=2, two_targets=True,
+                        say="UNMEASURABLE: this agent-browser has no record --fps option; use 0.45.0 or newer")
+    assert code == 2
+    assert "2/2 UNMEASURABLE" in result
+    assert result.count("not recorded: this agent-browser has no record --fps option") == 1
 
 
 def test_noise_bound_roi_is_unmeasurable_by_noise_never_pass_or_divergence(tmp_path: Path) -> None:

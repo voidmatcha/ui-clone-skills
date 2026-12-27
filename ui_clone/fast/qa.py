@@ -145,7 +145,7 @@ DEFAULT_BAND_WIDTHS: tuple[int, ...] = (1024, 1280, 1600)
 HEIGHT_TOLERANCE_FRAC = 0.05
 HEIGHT_TOLERANCE_MIN_PX = 24
 
-USAGE = """usage: python -m ui_clone.fast qa <ref-url> <impl-url> <component> <session> \\
+USAGE = """python -m ui_clone.fast qa <ref-url> <impl-url> <component> <session> \\
     [--ref-root tmp/ref] [--scope desktop|responsive|custom] [--widths 1440] \\
     [--slice-threshold 0.03] [--ssim-threshold 0.90]"""
 
@@ -252,7 +252,7 @@ def observed_section_extent(
         " if (!el) continue; const style = getComputedStyle(el), rect = el.getBoundingClientRect();"
         " let hidden = false; for (let node = el; node; node = node.parentElement) {"
         "  const state = getComputedStyle(node);"
-        "  if (state.display === 'none' || state.visibility === 'hidden' || Number(state.opacity) === 0"
+        "  if (state.display === 'none' || (node === el && state.visibility === 'hidden') || Number(state.opacity) === 0"
         "   || node.hidden) { hidden = true; break; }"
         " }"
         " if (hidden"

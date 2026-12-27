@@ -140,3 +140,11 @@ def test_doctor_names_each_missing_tool_with_its_install_command(tmp_path: Path)
     missing = json.loads(result.stdout)["missingTools"]
     assert [row["tool"] for row in missing] == ["agent-browser", "ffmpeg", "imagemagick", "dssim"]
     assert all(row["install"] for row in missing)
+    browser = tools / "agent-browser"
+    for help_text, named in (("record start <path>", ["agent-browser 0.45.0 or newer"]), ("record start <path> [--fps <n>]", [])):
+        browser.write_text(f"#!/bin/sh\necho '{help_text}'\n")
+        browser.chmod(0o755)
+        result = subprocess.run([node, str(router), "doctor"], env={"HOME": str(tmp_path), "PATH": str(tools)},
+                                capture_output=True, text=True, timeout=20)
+        rows = json.loads(result.stdout)["missingTools"]
+        assert [row["tool"] for row in rows if "agent-browser" in row["tool"]] == named

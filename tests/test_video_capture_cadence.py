@@ -134,6 +134,39 @@ def _record(
     return result, log.read_text().splitlines()
 
 
+@pytest.mark.parametrize(("args", "rate_ok", "code"), [("()", 1, 1), ("()", 0, 0), ("(--fps 60)", 1, 0)])
+def test_first_recording_reveals_a_recorder_without_frame_rate(args: str, rate_ok: int, code: int) -> None:
+    done = subprocess.run(["/bin/bash", "-c", f"set -u; FPS=60; RECORD_FPS_ARGS={args}\n"
+                           f"write_video_source_metadata() {{ return {rate_ok}; }}\n" + _function("require_recorder_fps")
+                           + "\nrequire_recorder_fps /x/raw.mp4"], capture_output=True, text=True, timeout=10, check=False)
+    assert done.returncode == code
+    assert ("has no record --fps option" in done.stderr) == bool(code)
+
+
+@pytest.mark.parametrize(("picture", "accepted"), [
+    # A page that rests, moves for half a second and rests again. Every moving frame arrived.
+    ("if(between(N,60,89),N-59,if(lt(N,60),0,30))*8", True),
+    # The same motion with every second frame missing.
+    ("if(between(N,60,89),2*floor((N-59)/2),if(lt(N,60),0,30))*8", False),
+])
+def test_frames_held_at_rest_are_not_missing(tmp_path: Path, picture: str, accepted: bool) -> None:
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg and ffprobe required")
+    video = tmp_path / "raw.mp4"
+    subprocess.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=black:s=32x32:r=60", "-vf", f"geq=lum='{picture}':cb=128:cr=128",
+                    "-t", "3", "-c:v", "libx264", "-qp", "0", str(video)], capture_output=True, check=True, timeout=30)
+    (tmp_path / "record-stop.json").write_text(json.dumps({
+        "success": True, "data": {"path": str(video), "fps": 60, "capturedFrames": 32, "frames": 180}}))
+    receipt = tmp_path / "metadata.json"
+    done = subprocess.run(["bash", "-c", _function("write_video_source_metadata") + '\nwrite_video_source_metadata "$1" "$2"',
+                           "metadata-test", str(video), str(receipt)], env={**os.environ, "FPS": "60"},
+                          capture_output=True, text=True, timeout=20, check=False)
+    assert (done.returncode == 0) is accepted, done.stderr
+    metadata = json.loads(receipt.read_text())
+    assert metadata["recorderFrameDelivery"]["heldFrames"] == 148
+    assert metadata["recorderFrameDelivery"]["motion"]["accepted"] is accepted
+
+
 def test_unverifiable_cadence_retains_observed_metadata(tmp_path: Path) -> None:
     probe = tmp_path / "ffprobe"
     observed = {
@@ -203,7 +236,7 @@ def test_real_native_cadence_is_not_hidden_by_extraction(
             "-f",
             "lavfi",
             "-i",
-            f"color=c=red:s=32x32:r={native}",
+            f"color=c=red:s=32x32:r={native}" if stop_kind != "held" else f"testsrc=s=32x32:r=30,fps={native}",
             "-t",
             "0.2",
             "-c:v",

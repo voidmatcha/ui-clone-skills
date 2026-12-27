@@ -330,7 +330,8 @@ def test_parts_of_a_custom_cursor_are_not_hover_targets(tmp_path: Path) -> None:
 <div style="position:fixed;inset:0;pointer-events:none;opacity:0"><p class="panel">Menu</p><a href="#">Work</a></div>
 <p class="flat" style="pointer-events:none">Text</p>
 <style>canvas{pointer-events:none;transition:opacity 1s} .card:hover canvas.lit{opacity:.5}</style>
-<div class="card"><canvas class="rays"></canvas><canvas class="lit"></canvas></div>"""
+<div class="card"><canvas class="rays"></canvas><canvas class="lit"></canvas></div>
+<div style="visibility:hidden"><a class="shown" href="#" style="visibility:visible">Mail</a> <a class="unseen" href="#">Phone</a></div>"""
     runtime = json.dumps((Path(__file__).resolve().parents[1] / "scripts/extract/motion-runtime.mjs").as_uri())
     script = f"import {{loadMotionRuntime}} from {runtime};" + """
 import {readFileSync} from 'node:fs';
@@ -340,6 +341,6 @@ const page = await browser.newPage(); await page.setContent(html);
 const found = []; for (const js of scripts) found.push((await page.evaluate(js)).status);
 process.stdout.write(JSON.stringify(found)); await browser.close();"""
     (tmp_path / "probe.mjs").write_text(script, encoding="utf-8")
-    plan = {"html": html, "scripts": [qa_hover._hover_prepare_js(name) for name in (".corner", ".panel", ".flat", ".rays", ".lit")]}
+    plan = {"html": html, "scripts": [qa_hover._hover_prepare_js(name) for name in (".corner", ".panel", ".flat", ".rays", ".lit", ".shown", ".unseen")]}
     done = subprocess.run(["node", str(tmp_path / "probe.mjs")], input=json.dumps(plan), capture_output=True, text=True, timeout=60, check=True)
-    assert json.loads(done.stdout) == ["not-applicable", "unmeasurable", "unmeasurable", "not-applicable", "unmeasurable"]
+    assert json.loads(done.stdout) == ["not-applicable", "unmeasurable", "unmeasurable", "not-applicable", "unmeasurable", "ready", "unmeasurable"]

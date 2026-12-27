@@ -351,6 +351,7 @@ fi
 
 FAIL_COUNT=0
 UNMEASURABLE_COUNT=0
+RECORDER_LIMIT=""  # set once the installed recorder cannot reach the frame rate
 RUN_COUNT=0
 
 # Build viewport list. Empty VIEWPORTS = single iteration (back-compat).
@@ -392,6 +393,11 @@ for VP in "${VP_LIST[@]}"; do
   while IFS=$'\t' read -r TARGET_ID NAME TTYPE SELECTOR <&3; do
     [ -z "$SELECTOR" ] && continue
     RUN_COUNT=$((RUN_COUNT + 1))
+    if [ -n "$RECORDER_LIMIT" ]; then
+      echo "⚠️ $TARGET_ID UNMEASURABLE [$VP_LABEL] — label: $NAME; not recorded: $RECORDER_LIMIT; never a pass" >> "$RESULT"
+      UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
+      continue
+    fi
     SAFE_NAME="${TARGET_ID//[^A-Za-z0-9_-]/_}"
     TARGET_DIR="$VP_OUT_DIR/$SAFE_NAME"
     mkdir -p "$TARGET_DIR"
@@ -419,6 +425,7 @@ for VP in "${VP_LIST[@]}"; do
     # The last "UNMEASURABLE: <cause>" line the compare printed (ANSI colour stripped).
     COMPARE_CAUSE="$(sed $'s/\x1b\\[[0-9;]*m//g' "$COMPARE_LOG" | sed -n 's/^[[:space:]]*UNMEASURABLE: //p' | tail -n 1)"
     rm -f "$COMPARE_LOG"
+    case "$COMPARE_CAUSE" in *"has no record --fps option"*) RECORDER_LIMIT="$COMPARE_CAUSE" ;; esac
     # video-transition-compare.sh's exit-code contract: 0=clean, 1=measured
     # SSIM divergence, 2=UNMEASURABLE (ROI/setup/recording failure — no
     # measurement was ever taken). Collapsing both non-zero cases into

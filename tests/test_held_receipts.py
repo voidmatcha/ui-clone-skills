@@ -1,6 +1,7 @@
 """Held scroll and pointer proofs preserve conservative diagnostic refusals."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -69,7 +70,10 @@ def test_hover_receipts_require_matched_owner_and_fractional_anchor(problem: str
         changed['owner']['tag'] = 'A'
     else:
         changed['trusted'] = False
-    assert held.explain(visits)['cause'] == 'not-held'
+    result = held.explain(visits)
+    assert result['cause'] == 'not-held'
+    if problem == 'owner':
+        assert 'different tag: ref-1 BUTTON, ref-2 BUTTON, impl-1 A, impl-2 BUTTON' in json.dumps(result)
 
 
 def test_unequal_container_schedules_keep_unpaired_evidence(tmp_path: Path) -> None:

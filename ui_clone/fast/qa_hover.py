@@ -184,7 +184,8 @@ def _hover_prepare_js(
         const r=el.getBoundingClientRect();
         if(r.width<2 || r.height<2) return null;
         for(let n=el;n;n=n.parentElement){const s=getComputedStyle(n);
-          if(s.display==='none'||s.visibility!=='visible'||Number(s.opacity)<.15) return false;}
+          // A child can be visible inside a parent with visibility:hidden.
+          if(s.display==='none'||(n===el&&s.visibility!=='visible')||Number(s.opacity)<.15) return false;}
         const candidates=reference?.anchor ? [reference.anchor] :
           [[.5,.5],[.2,.5],[.8,.5],[.5,.2],[.5,.8],[.2,.2],[.8,.2],[.2,.8],[.8,.8]];
         return candidates.find(([u,v])=>{
@@ -864,7 +865,7 @@ def _hover_disclosure(qa: Any, session: str, selector: str) -> dict[str, Any] | 
         const r=e.getBoundingClientRect();
         if(r.width<2||r.height<2)return true;
         for(let n=e;n;n=n.parentElement){const s=getComputedStyle(n);
-          if(s.display==='none'||s.visibility!=='visible'||Number(s.opacity)<.15)return true;}
+          if(s.display==='none'||(n===e&&s.visibility!=='visible')||Number(s.opacity)<.15)return true;}
         return false;
       };
       if(nodes.some(node=>!hidden(node)))return null;

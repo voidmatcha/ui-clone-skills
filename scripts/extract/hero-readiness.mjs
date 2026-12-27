@@ -72,7 +72,7 @@ export function installHeroReadiness({ token }) {
           r.top >= innerHeight || r.left >= innerWidth) return false;
       for (let ancestor = el; ancestor; ancestor = ancestor.parentElement) {
         const css = getComputedStyle(ancestor);
-        if (css.visibility !== 'visible' || css.display === 'none' || Number(css.opacity) === 0) return false;
+        if ((ancestor === el && css.visibility !== 'visible') || css.display === 'none' || Number(css.opacity) === 0) return false;
       }
       return true;
     }

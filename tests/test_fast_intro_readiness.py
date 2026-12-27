@@ -183,7 +183,10 @@ def test_gpu_liveness_cannot_certify_context_behind_loader(monkeypatch: pytest.M
     monkeypatch.setattr(qa_gpu, "_reload", lambda *_a: None)
     monkeypatch.setattr(qa_gpu, "wait_intro_settle", lambda *_a: False)
     monkeypatch.setattr(qa_gpu, "_eval_text", lambda *_a: pytest.fail("context probe before readiness"))
+    folders: list[Path] = []
+    monkeypatch.setattr(qa_gpu, "wait_intro_settle", lambda _s, folder, _ms: folders.append(folder) or False)
     assert qa.impl_gpu_surfaces("impl", "http://impl", tmp_path / "init.js", 4051) is None
+    assert folders[0].parent == tmp_path  # readiness looks for the recon loader history in the parents
     assert commands[-1][-1] == "close"
 
 

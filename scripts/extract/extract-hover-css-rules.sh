@@ -183,6 +183,41 @@ def _split_selector_group(selector_group: str) -> list[str]:
     return [part for part in parts if part]
 
 
+def _part_activation(selector: str) -> str:
+    """The element to point at for one selector, or "" when its hover state is a negation."""
+    hover = re.search(r"(?<!\\):hover(?![\w-])", selector)
+    if hover is None:
+        return ""
+    head = selector[: hover.start()]
+    while True:
+        opened: list[int] = []
+        for index, char in enumerate(head):
+            if char == "(":
+                opened.append(index)
+            elif char == ")" and opened:
+                opened.pop()
+        if not opened:
+            return head.strip()
+        name = re.search(r":(is|where|has)$", head[: opened[-1]])
+        if name is None:
+            return ""
+        outer, tail = head[: name.start()], head[opened[-1] + 1 :]
+        depth = start = 0
+        for index, char in enumerate(tail):
+            depth += {"(": 1, ")": -1}.get(char, 0)
+            if char == "," and depth == 0:
+                start = index + 1
+        inner = tail[start:].strip()
+        if name[1] == "has":
+            head = f"{outer} {inner}"
+        else:
+            head = f"{outer}:is({inner})" if inner else outer
+
+
+def _hover_activation(selector_group: str) -> str:
+    return next(filter(None, map(_part_activation, _split_selector_group(selector_group))), "")
+
+
 def _iter_blocks(css_text: str) -> list[tuple[str, str]]:
     css_text = COMMENT_RE.sub("", css_text)
     blocks: list[tuple[str, str]] = []
@@ -292,6 +327,8 @@ def main() -> int:
     live, live_diagnostics = _live_rules()
     fallback, css_sources = _scan_downloaded_css()
     rules = _dedupe([*live, *fallback])
+    for rule in rules:
+        rule.setdefault("activation", _hover_activation(str(rule["selector"])))
     rules.sort(key=lambda rule: 0 if rule.get("activationVisible") is True else 1)
     has_evidence = bool(
         live_diagnostics.get("eval", {}).get("status") == "pass" or css_sources

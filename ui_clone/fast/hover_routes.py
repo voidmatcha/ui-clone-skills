@@ -105,7 +105,7 @@ def _observe(qa: Any, session: str, url: str, step: dict[str, str]) -> dict[str,
         if(r.width<2||r.height<2)return false;
         for(let e=target;e;e=e.parentElement){
           const s=getComputedStyle(e);
-          if(s.display==='none'||s.visibility!=='visible'||Number(s.opacity)<.15)return false;
+          if(s.display==='none'||(e===target&&s.visibility!=='visible')||Number(s.opacity)<.15)return false;
         }
         return true;
       };
@@ -146,7 +146,7 @@ def _disclosure_scroll_probe(
         if(!e)return false;
         const r=e.getBoundingClientRect();if(r.width<2||r.height<2)return false;
         for(let n=e;n;n=n.parentElement){const s=getComputedStyle(n);
-          if(s.display==='none'||s.visibility!=='visible'||Number(s.opacity)<.15)return false;}
+          if(s.display==='none'||(n===e&&s.visibility!=='visible')||Number(s.opacity)<.15)return false;}
         return true;
       };
       const valid=()=>location.href===url && single(step.selector)===control && single(step.panel)===panel &&

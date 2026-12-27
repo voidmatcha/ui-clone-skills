@@ -313,6 +313,25 @@
 
 - Find the Python environment of shell checks when `HOME` is not set.
 
+- Treat an element with `visibility: visible` as visible inside a parent with
+  `visibility: hidden`. Its hover was `unmeasurable` before.
+
+- Say when `agent-browser` is too old to record at 60 fps (before 0.45.0), in
+  the session setup, `doctor` and after the first recording. The click and hover recorders
+  used to record every target before each one ended as unmeasurable.
+- Accept a recording whose repeated frames all fall while the page rests.
+  `agent-browser` 0.45 sends a frame only when the page paints, so every
+  recording with a still moment was unmeasurable. Frames missing during motion
+  are still refused.
+- `find-motion` and `check-motion` use the browser library that the installer
+  keeps in the shared cache, so an installed plugin needs nothing extra.
+- Point at the right element for a `:hover` inside `:is()`, `:where()` or
+  `:has()`, and for a rule such as `a:active, a:hover`.
+- Find the loader history when Fast QA checks a live canvas. A loader that stays
+  in the page made the check fail, even for the original site.
+- `held` names the hover owner field that differs. Clearing an element with an
+  empty `innerHTML` no longer makes the DOM strategy unknown.
+
 - Say "targeted iteration only" in the `qa` report only for a narrowed run.
 
 - Read a clock that has one element for each number as one clock in `qa`.

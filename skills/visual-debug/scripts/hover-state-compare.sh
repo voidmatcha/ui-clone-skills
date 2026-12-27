@@ -1683,9 +1683,9 @@ for item in rules:
 for item in rules:
     if not isinstance(item, dict):
         continue
-    raw = str(item.get("selector") or "").split(",", 1)[0].strip()
     marker = f"{activation}:hover"
-    if marker in raw:
+    raw = next((part.strip() for part in str(item.get("selector") or "").split(",") if marker in part), "")
+    if raw:
         affected = derived_affected(raw, marker, activation)
         if affected and affected != activation:
             print(affected)
@@ -2132,6 +2132,7 @@ fi
 
 FAIL_COUNT=0
 UNMEASURABLE_COUNT=0
+RECORDER_LIMIT=""  # set once the installed recorder cannot reach the frame rate
 DISCRETE_COUNT=0
 RUN_COUNT=0
 # Review-2 finding 2: per-entry coverage accounting. Every measured
@@ -2382,6 +2383,11 @@ PY
   # otherwise consume the next target line and cut its name.
   while IFS=$'\t' read -r NAME TTYPE SELECTOR <&3; do
     [ -z "$SELECTOR" ] && continue
+    if [ -n "$RECORDER_LIMIT" ]; then
+      RUN_COUNT=$((RUN_COUNT + 1)); UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
+      echo "⚠️ $NAME unmeasurable [$VP_LABEL] — not recorded: $RECORDER_LIMIT; never a pass" >> "$RESULT"
+      continue
+    fi
     AFFECTED_SELECTOR="$(affected_selector_for_hover "$SELECTOR" 2>/dev/null || true)"
     RUN_COUNT=$((RUN_COUNT + 1))
     printf '%s\n' "$SELECTOR" >> "$MEASURED_SEL_FILE"
@@ -2429,7 +2435,11 @@ PY
         FAIL_COUNT=$((FAIL_COUNT + 1))
         ;;
       2)
-        if grep -q '^Verdict: NOISE-BOUND' "$TARGET_DIR/result.txt" 2>/dev/null \
+        RECORDER_LIMIT="$(sed -n 's/^UNMEASURABLE: \(.*has no record --fps option.*\)$/\1/p' "$TARGET_DIR/capture.log" | tail -n 1)"
+        if [ -n "$RECORDER_LIMIT" ]; then
+          echo "⚠️ $NAME unmeasurable [$VP_LABEL] — $RECORDER_LIMIT; no retry, never a pass" >> "$RESULT"
+          UNMEASURABLE_COUNT=$((UNMEASURABLE_COUNT + 1))
+        elif grep -q '^Verdict: NOISE-BOUND' "$TARGET_DIR/result.txt" 2>/dev/null \
             && grep -q '^Self-calibration usable: no' "$TARGET_DIR/result.txt" 2>/dev/null; then
           # A fresh session cannot make the reference reproduce itself; the
           # second full capture only repeats the same noise-bound verdict.

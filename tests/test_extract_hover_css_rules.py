@@ -5,7 +5,9 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -61,6 +63,30 @@ def test_extract_hover_css_rules_timeout_falls_back_to_downloaded_css(tmp_path: 
     selectors = {rule["selector"] for rule in payload["rules"]}
     assert selectors == {".card:hover .title", ".cta:hover"}
     assert all(rule["source"] == "downloaded-css-fallback" for rule in payload["rules"])
+
+
+def test_activation_is_the_element_under_the_pointer(tmp_path: Path) -> None:
+    expected = {
+        ".card:hover .title": ".card",
+        r".hover\:lit:hover": r".hover\:lit",
+        "a:active, a:hover": "a",
+        ".button:is(:hover, :focus-visible)": ".button",
+        ".button:is(.on, .off:hover) span": ".button:is(.off)",
+        ".menu:has(.item:hover) .item": ".menu .item",
+        '.footer:has([data-x="b"] .button:is(:hover, :focus)) p': '.footer [data-x="b"] .button',
+        ".item:not(:hover)": "",
+        ".item:not(:hover), .item:hover": ".item",
+    }
+    css = tmp_path / "ref" / "css"
+    css.mkdir(parents=True)
+    source = SCRIPT.read_text(encoding="utf-8").split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
+    module: dict[str, Any] = {"__name__": "extractor"}
+    old, sys.argv = sys.argv, ["x", "s", str(tmp_path / "ref"), "", "1"]
+    try:
+        exec(compile(source, str(SCRIPT), "exec"), module)  # noqa: S102 - the script keeps its Python inline
+    finally:
+        sys.argv = old
+    assert {selector: module["_hover_activation"](selector) for selector in expected} == expected
 
 
 def test_extract_hover_css_rules_accepts_live_cssom_envelope(tmp_path: Path) -> None:

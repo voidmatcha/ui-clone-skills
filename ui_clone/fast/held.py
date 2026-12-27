@@ -170,9 +170,13 @@ def explain(shots: dict[str, dict[str, Any]], same_random: bool = False, asked: 
             problems.append("the hover owner did not receive the trusted pointer on every visit")
         else:
             owners = [r.get("owner") or {} for r in measured_hover]
-            if (any(r.get("anchor") != measured_hover[0].get("anchor") for r in measured_hover)
-                    or len({(o.get("tag"), o.get("role")) for o in owners}) != 1):
-                problems.append("the hover visits used different fractional anchors or owners")
+            if any(r.get("anchor") != measured_hover[0].get("anchor") for r in measured_hover):
+                problems.append("the hover visits used different fractional anchors")
+            for field in ("tag", "role"):
+                values = [o.get(field) for o in owners]
+                if any(value != values[0] for value in values):
+                    problems.append(f"the hover owners have a different {field}: "
+                                    + ", ".join(f"{name} {value or 'none'}" for name, value in zip(VISITS, values)))
             labels = [o.get("text") for o in owners]
             if labels[0] != labels[1] or labels[2] != labels[3]:
                 problems.append("the hover owner text varied between repeat visits")

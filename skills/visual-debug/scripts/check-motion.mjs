@@ -189,8 +189,10 @@ async function main(argv) {
   for (const url of [v.url, v.copy]) if (url !== undefined && !/^(https?|file|data):/.test(url)) throw Error(`Give a full http, https or file URL instead of ${url}`);
   const out = resolve(v.out);
   if (existsSync(out)) throw Error(`${v.out} exists and may hold earlier evidence. Choose a new --out.`);
+  // The checkout, this project, or the copy that the plugin installer keeps in the shared cache.
+  const shared = await import('../../../scripts/extract/motion-runtime.mjs').then(m => m.runtimePlan().cache).catch(() => null);
   let playwright;
-  for (const base of [import.meta.url, pathToFileURL(join(process.cwd(), 'package.json'))]) {
+  for (const base of [import.meta.url, pathToFileURL(join(process.cwd(), 'package.json')), ...(shared ? [pathToFileURL(join(shared, 'package.json'))] : [])]) {
     try { playwright ??= createRequire(base)('playwright-core'); } catch { /* try the next place */ }
   }
   if (!playwright) throw Error('Install playwright-core in this project, or run from the ui-clone-skills checkout.');

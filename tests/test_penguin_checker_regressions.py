@@ -72,5 +72,7 @@ def test_dom_strategy_allows_static_svg_inner_html_but_not_page_markup(tmp_path:
     assert qa.detect_dom_strategy(tmp_path) == {"strategy": "components"}
     code.write_text('icon.innerHTML = "<svg viewBox=\\"0 0 2 2\\"><path/></svg>";\n')
     assert qa.detect_dom_strategy(tmp_path) == {"strategy": "components"}
+    code.write_text("app.innerHTML = '';\n")
+    assert qa.detect_dom_strategy(tmp_path) == {"strategy": "components"}
     code.write_text(code.read_text() + "app.innerHTML = pageMarkup;\n")
     assert qa.detect_dom_strategy(tmp_path) == {"strategy": "unknown", "injectedBy": ["src/icon.ts"]}

@@ -2892,10 +2892,11 @@ write_video_source_metadata() {
   python3 - "$video" "$out" "$FPS" "${UI_CLONE_VMC_SKIP_RECORD:-0}" <<'PY'
 import json
 import math
+import os
 import subprocess
 import sys
 from fractions import Fraction
-from hashlib import sha256
+from hashlib import md5, sha256
 from pathlib import Path
 
 video = Path(sys.argv[1])
@@ -2907,11 +2908,22 @@ if extracted_fps <= 0:
 digest = sha256(video.read_bytes()).hexdigest()
 record_stop = None
 stop_path = video.parent / "record-stop.json"
+
+def recorded_path():
+    """The recording that this video is, or was cut from."""
+    if video.name != "working.mkv":
+        return video.resolve()
+    clip = json.loads((video.parent / "working-video.json").read_text())
+    raw = Path(clip["rawWebm"])
+    same = (clip["workingMd5"] == md5(video.read_bytes()).hexdigest()
+            and clip["rawMd5"] == md5(raw.read_bytes()).hexdigest())
+    return raw.resolve() if same else None
+
 if live_capture and stop_path.is_file():
     try:
         stop = json.loads(stop_path.read_text())
         data = stop.get("data", {})
-        bound = Path(data.get("path", "")).resolve() == video.resolve()
+        bound = Path(data.get("path", "")).resolve() == recorded_path()
         captured, written = data.get("capturedFrames"), data.get("frames")
         valid = (stop.get("success") is True and bound
                  and type(captured) is int and type(written) is int
@@ -2925,7 +2937,7 @@ if live_capture and stop_path.is_file():
             "heldFrames": max(0, written - captured) if valid else None,
             "nativeTimestampCadenceProven": False,
         }
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
         record_stop = {"valid": False, "nativeTimestampCadenceProven": False}
 probe = subprocess.run(
     [
@@ -2994,6 +3006,23 @@ receipt = {
     "validationStatus": "pending",
     "validationReason": None,
 }
+def held_while_moving():
+    """Split the held frames of a recording into rest and gaps inside motion.
+
+    The recorder sends a frame when the page paints, and repeats the last one until then. A repeat that lasts
+    over a quarter of a second is a page at rest; a shorter one between two changes is a frame that is missing.
+    """
+    decoded = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-map", "0:v:0", "-f", "framemd5", "-"],
+                             capture_output=True, text=True, check=False)
+    pictures = [line.rsplit(",", 1)[1].strip() for line in decoded.stdout.splitlines() if line and line[0] != "#"]
+    if decoded.returncode != 0 or len(pictures) != len(timestamps):
+        return None
+    changes = [index for index in range(1, len(pictures)) if pictures[index] != pictures[index - 1]]
+    gaps = [right - left for left, right in zip(changes, changes[1:]) if (right - left) * 4 <= extracted_fps]
+    missing = sum(gap - 1 for gap in gaps)
+    return {"changedFrames": len(changes), "missingInMotion": missing,
+            "accepted": missing * 10 <= missing + len(gaps)}
+
 def save_receipt():
     out.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
 
@@ -3041,9 +3070,12 @@ if live_capture and r_rate != Fraction(extracted_fps, 1):
     reject("live source cadence does not match requested capture FPS")
 if live_capture and record_stop and not record_stop.get("valid"):
     reject("recorder frame delivery receipt is invalid or belongs to another recording")
-if live_capture and record_stop and record_stop.get("valid") and record_stop["heldFrames"] > 0:
-    receipt["nativeCaptureCadenceMatches"] = False
-    reject("recorder held browser frames to fill encoded capture cadence")
+if (live_capture and record_stop and record_stop.get("valid") and record_stop["heldFrames"] > 0
+        and os.environ.get("MOTION_JUDGED_ON_CLIP") != "1"):
+    record_stop["motion"] = held_while_moving()
+    if not (record_stop["motion"] or {}).get("accepted"):
+        receipt["nativeCaptureCadenceMatches"] = False
+        reject("recorder held browser frames to fill encoded capture cadence")
 save_receipt()
 PY
 }
@@ -3087,6 +3119,14 @@ if reasons:
     print("UNMEASURABLE: " + "; ".join(reasons), file=sys.stderr)
     raise SystemExit(2)
 PY
+}
+
+# Stop after the first recording when the installed recorder cannot reach the requested rate.
+require_recorder_fps() {  # <raw video>
+  [ "${#RECORD_FPS_ARGS[@]}" -eq 0 ] || return 0
+  MOTION_JUDGED_ON_CLIP=1 write_video_source_metadata "$1" "${1%/*}/source-metadata.json" && return 0
+  echo "UNMEASURABLE: the recording does not have the requested ${FPS} fps, and this agent-browser has no record --fps option; use 0.45.0 or newer" >&2
+  return 1
 }
 
 configure_record_fps() {
@@ -3278,6 +3318,7 @@ _splash_record() {
     if awk -v d="$dur" -v m="$RECORD_DURATION" 'BEGIN{exit !(d+0 >= m * 0.6)}'; then
       if ! write_video_source_metadata "$out_video" "${out_video%/*}/source-metadata.json"; then
         echo "UNMEASURABLE: $side live splash capture cadence does not support requested FPS" >&2
+        [ "${#RECORD_FPS_ARGS[@]}" -gt 0 ] || echo "This agent-browser has no record --fps option; use 0.45.0 or newer." >&2
         return 2
       fi
       return 0
@@ -3377,6 +3418,7 @@ else
 fi
 
 agent-browser --session "${SESSION}-orig" close 2>/dev/null
+[[ "$ACTION" == "splash" ]] || require_recorder_fps "$OUT_DIR/ref-video/raw.mp4" || exit 2
 
 echo "  ✓ Original recorded"
 
@@ -3490,7 +3532,8 @@ if [[ "$SELF_CAL_ELIGIBLE" -eq 1 ]]; then
     SELF_CAL_ELIGIBLE=0
   else
     stop_record_with_receipt "${SESSION}-refcal" "$OUT_DIR/refcal-video/raw.mp4" || exit 2
-    if ! write_video_source_metadata "$OUT_DIR/refcal-video/raw.mp4" \
+    # The clip around the action is judged for missing frames once it has been cut.
+    if ! MOTION_JUDGED_ON_CLIP="${TARGET_ROI_SELECTOR:+1}" write_video_source_metadata "$OUT_DIR/refcal-video/raw.mp4" \
         "$OUT_DIR/refcal-video/source-metadata.json"; then
       echo "UNMEASURABLE: reference calibration live capture cadence does not support requested FPS" >&2
       exit 2
@@ -3562,7 +3605,8 @@ _selector_working_video() {
 
   raw=$(_raw_video_path "$side") || return 2
   if [[ "${UI_CLONE_VMC_SKIP_RECORD:-0}" != "1" ]] \
-      && ! write_video_source_metadata "$raw" "$OUT_DIR/${side}-video/source-metadata.json"; then
+      && ! MOTION_JUDGED_ON_CLIP="${TARGET_ROI_SELECTOR:+1}" write_video_source_metadata \
+        "$raw" "$OUT_DIR/${side}-video/source-metadata.json"; then
     echo "UNMEASURABLE: $side live capture cadence does not support requested FPS" >&2
     return 2
   fi
@@ -4186,6 +4230,8 @@ if [[ "$SELF_CAL_ELIGIBLE" -eq 1 ]] \
   # frames) — run it in a subshell here so that exit only ends the subshell,
   # not this whole comparison.
   if REFCAL_VIDEO_SOURCE=$(_selector_working_video refcal 2>/dev/null) \
+      && { [ -z "$TARGET_ROI_SELECTOR" ] || write_video_source_metadata "$REFCAL_VIDEO_SOURCE" \
+        "$OUT_DIR/refcal-video/source-metadata.json" >/dev/null 2>&1; } \
       && ( _extract_frames "$REFCAL_VIDEO_SOURCE" "$OUT_DIR/refcal-frames" refcal ) \
         >/dev/null 2>&1; then
     REFCAL_AVAILABLE=1
@@ -4198,7 +4244,7 @@ fi
 if [ -n "$TARGET_ROI_SELECTOR" ]; then
   if ! write_video_source_metadata "$REF_VIDEO_SOURCE" "$OUT_DIR/ref-video/source-metadata.json" \
     || ! write_video_source_metadata "$IMPL_VIDEO_SOURCE" "$OUT_DIR/impl-video/source-metadata.json"; then
-    echo -e "${RED}UNMEASURABLE: raw WebM source metadata is missing, VFR, or incompatible with extracted FPS${NC}"
+    echo -e "${RED}UNMEASURABLE: the clip around the action has no usable source cadence, or frames are missing while it moves${NC}"
     exit 2
   fi
   if ! python3 - "$OUT_DIR/ref-video/source-metadata.json" "$OUT_DIR/impl-video/source-metadata.json" <<'PY'

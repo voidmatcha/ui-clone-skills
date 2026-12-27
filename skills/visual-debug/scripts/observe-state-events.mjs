@@ -39,7 +39,7 @@ export async function observeStateEvents(page, options, action) {
       let limits = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
       for (let ancestor = node; ancestor; ancestor = ancestor.parentElement) {
         const style = getComputedStyle(ancestor);
-        if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0 ||
+        if (style.display === 'none' || (ancestor === node && style.visibility !== 'visible') || Number(style.opacity) === 0 ||
             ancestor.hidden || ancestor.getAttribute('aria-hidden') === 'true') reasons.add('hidden-layer');
         if (style.clipPath !== 'none' || style.maskImage !== 'none' || style.clip !== 'auto') reasons.add('unverified-clip');
         if (ancestor !== node) {

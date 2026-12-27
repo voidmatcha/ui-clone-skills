@@ -44,8 +44,12 @@ function missingTools() {
   const found = command => (process.env.PATH ?? '').split(delimiter).some(directory => {
     try { accessSync(join(directory || '.', command), constants.X_OK); return true; } catch { return false; }
   });
-  return Object.entries(tools).filter(([, [commands]]) => !commands.some(found))
+  const missing = Object.entries(tools).filter(([, [commands]]) => !commands.some(found))
     .map(([tool, [, install]]) => ({ tool, install }));
+  // Before 0.45.0 it records at a fixed low rate, so no motion recording can be measured.
+  if (found('agent-browser') && !/--fps/.test(spawnSync('agent-browser', ['record', '--help'], { encoding: 'utf8', timeout: 10_000 }).stdout ?? ''))
+    missing.push({ tool: 'agent-browser 0.45.0 or newer', install: tools['agent-browser'][1] });
+  return missing;
 }
 
 function locate(name, full) {

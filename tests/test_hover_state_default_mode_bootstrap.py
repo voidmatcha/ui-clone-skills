@@ -47,6 +47,8 @@ def test_css_hover_activation_preserves_escaped_variant_colons(tmp_path: Path) -
         {"selector": r".hover\:border-white\/60:hover"},
         {"selector": r".group:hover .group-hover\:opacity-100"},
         {"selector": ".custom-arrow:hover"},
+        {"selector": ".button:is(:hover, :focus)", "activation": ".button"},
+        {"selector": ".item:not(:hover)", "activation": ""},
     ]}), encoding="utf-8")
 
     proc = subprocess.run(
@@ -56,7 +58,7 @@ def test_css_hover_activation_preserves_escaped_variant_colons(tmp_path: Path) -
     )
     assert proc.returncode == 0, proc.stderr
     assert [line.split("\t")[-1] for line in targets.read_text().splitlines()] == [
-        r".hover\:border-white\/60", ".group", ".custom-arrow",
+        r".hover\:border-white\/60", ".group", ".custom-arrow", ".button",
     ]
 
 

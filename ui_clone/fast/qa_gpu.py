@@ -507,7 +507,8 @@ def impl_gpu_surfaces(
         )
         _set_viewport(session, viewport_width, DEFAULT_VIEWPORT_HEIGHT)
         _reload(session)
-        with tempfile.TemporaryDirectory(prefix="ui-clone-gpu-ready-") as settle_dir:
+        # Inside the recon folder, so that readiness finds the loader history there.
+        with tempfile.TemporaryDirectory(prefix="ui-clone-gpu-ready-", dir=init_wrapper.parent) as settle_dir:
             if wait_intro_settle(session, Path(settle_dir), settle_ms) is False:
                 return None
         _scroll_to(session, scroll_y)
