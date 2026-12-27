@@ -1,3 +1,36 @@
+/** Count video inputs since the last sample. An upload does not prove which pixels were drawn. */
+export function observeCanvasVideos() {
+  const inputs = new Map();
+  const watch = (type, method, sourceIndex) => {
+    const proto = type?.prototype;
+    const original = proto?.[method];
+    if (!original) return;
+    proto[method] = function (...args) {
+      const result = Reflect.apply(original, this, args);
+      const source = args.at(sourceIndex);
+      if (source instanceof HTMLVideoElement && source.readyState >= 2) {
+        if (!inputs.has(this.canvas)) inputs.set(this.canvas, new Set());
+        inputs.get(this.canvas).add(source);
+      }
+      return result;
+    };
+  };
+  watch(window.CanvasRenderingContext2D, 'drawImage', 0);
+  for (const type of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) {
+    watch(type, 'texImage2D', -1);
+    watch(type, 'texSubImage2D', -1);
+  }
+  window.__unheldCanvasVideos = (films, inView) => {
+    const unseen = new Set();
+    for (const [canvas, sources] of inputs) {
+      if (!canvas.isConnected || !inView(canvas)) continue;
+      for (const source of sources) if (!films.includes(source)) unseen.add(source);
+    }
+    inputs.clear();
+    return unseen.size;
+  };
+}
+
 /** Native scroll bounds and composed hover ownership, evaluated inside a page. */
 export function nativeScrollLimit() {
   const el = document.scrollingElement;

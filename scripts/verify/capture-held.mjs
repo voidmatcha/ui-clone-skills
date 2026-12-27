@@ -8,7 +8,7 @@
  */
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { nativeScrollLimit, containerProbe, hoverProbe } from './held-state.mjs';
+import { nativeScrollLimit, containerProbe, hoverProbe, observeCanvasVideos } from './held-state.mjs';
 import { installPageClock } from '../../skills/visual-debug/scripts/page-clock.mjs';
 import { loadMotionRuntime } from '../extract/motion-runtime.mjs';
 
@@ -97,6 +97,7 @@ const holdMedia = async () => {
   listeners.forEach((listen, i) => films[i].removeEventListener('seeked', listen));
   const late = (await pending()).map((e) => (e.currentSrc || e.getAttribute('src') || '').split('?')[0].slice(-80));
   return { imagesReady: !late.length, imagesPending: late.slice(0, 5),
+    unheldCanvasVideos: window.__unheldCanvasVideos?.(films, inView) ?? 0,
     films: films.map((film, i) => ({ presented: frames[i], wanted: wanted[i], at: film.currentTime, loaded: film.readyState > 0, seekEpoch: epochs[i], held: there(film, i) && (!film.requestVideoFrameCallback || frames[i] !== null), playable: !film.error && film.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE, canSeek: film.seekable.length > 0 && film.seekable.end(film.seekable.length - 1) > 0 })) };
 };
 
@@ -149,6 +150,7 @@ try {
         const nextSame = () => { window.__randomCalls++; return same(); };
         Math.random = sameRandom ? nextSame : next;
       }, [start, plan.sameRandom === true]);
+      await page.addInitScript(observeCanvasVideos);
       await page.addInitScript(installPageClock);
       const response = await page.goto(url, { waitUntil: 'load', timeout: 60000 });
       if (response && response.status() >= 400) throw Error(`${url} answered with HTTP ${response.status()}.`);
