@@ -213,6 +213,16 @@
   limits but a part visibly differs. Two missing heading lines used to be
   called `clone-small`, as was a difference of a few edge pixels.
 
+- Tell a loader from other elements with the same class in `qa`. Recon notes
+  what still answers to the loader's selector once it has left. On
+  deltacafes.com the loader is a `.bg`, and so is every button background,
+  so neither page ever counted as ready.
+
+- Say in `held` when the same part of the window differs in three rows or
+  more, as a consent bar does, and when a film was never loaded.
+
+- Recognize a decline button in more European languages in the entry survey.
+
 - Name a decline option that is a link in the entry survey message, and say
   in the stop message to wait for a `qa` run that is in progress.
 

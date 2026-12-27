@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +73,58 @@ def _stayed_twins(row: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[
             if other.get("exitMs") is None and (twin := _names(other)) is not None and _covers(names, twin)]
 
 
+REMAINING = r"""(() => { const rows = __ROWS__; return rows.map(({selector, area, classes}) => {
+  let nodes = []; try { nodes = [...document.querySelectorAll(selector)]; } catch (_) { return []; }
+  const found = new Map();
+  for (const el of nodes.slice(0, 200)) {
+    const s = getComputedStyle(el), r = el.getBoundingClientRect();
+    if (!['fixed', 'absolute'].includes(s.position)) continue;
+    const names = [...el.classList].sort(), like = names.length === classes.length;
+    // The background of a section further down is as large, but it covers nothing here.
+    const seen = Math.max(0, Math.min(innerWidth, r.right) - Math.max(0, r.left)) * Math.max(0, Math.min(innerHeight, r.bottom) - Math.max(0, r.top));
+    if (like && seen >= area / 2) return [];
+    if (!found.has(names.join(' ')) && found.size < 24) found.set(names.join(' '),
+      {tag: el.tagName.toLowerCase(), id: el.id || '', classes: names, like});
+  }
+  return [...found.values()]; }); })()"""
+
+
+def record_remaining(evaluate: Callable[[str], Any], rows: list[dict[str, Any]]) -> None:
+    """After the intro, note on each layer that left which elements still answer to its selector.
+
+    A cover can carry a class as plain as `bg`, which button backgrounds share. A row
+    gets nothing when a layer of its own kind and size is still there.
+    """
+    asked = [row for row in rows if type(row.get("exitMs")) in (int, float) and _names(row) is not None
+             and isinstance(row.get("selector"), str) and _share(row) is not None]
+    if not asked:
+        return
+    found = evaluate(REMAINING.replace("__ROWS__", json.dumps([
+        {"selector": row["selector"], "area": row["bbox"]["width"] * row["bbox"]["height"], "classes": row["identity"]["classes"]} for row in asked])))
+    if not isinstance(found, list) or len(found) != len(asked):
+        return
+    for row, layers in zip(asked, found):
+        if isinstance(layers, list) and layers and all(isinstance(layer, dict) and isinstance(layer.get("classes"), list) for layer in layers):
+            row["remaining"] = layers
+
+
+def _share(row: dict[str, Any]) -> float | None:
+    """The part of the recon window that this layer covered."""
+    box = row.get("bbox")
+    if not isinstance(box, dict) or any(type(box.get(key)) not in (int, float) or box[key] <= 0 for key in ("width", "height")):
+        return None
+    return float(box["width"] * box["height"]) / (1440 * 900)
+
+
+def _remaining(row: dict[str, Any]) -> dict[str, Any]:
+    """Which live matches of this row are known not to be the layer that left."""
+    layers = [layer for layer in row.get("remaining") or [] if isinstance(layer, dict)]
+    share = _share(row)
+    return {"others": [layer for layer in layers if not layer.get("like")],
+            # Same names, so only the size tells them apart. A cover is judged as a part of the window it is in.
+            "smallerThan": share / 2 if share is not None and any(layer.get("like") for layer in layers) else 0}
+
+
 def _stacked_layers(rows: list[dict[str, Any]]) -> set[int]:
     """Rows of a slide stack: equal layers hidden in one step while a like layer stayed.
 
@@ -124,6 +177,7 @@ def probe(tmp_dir: Path) -> str:
             stacked = _stacked_layers(rows)
             kept = _kept_layers(data, rows)
             selectors = [{"selector": row["selector"], "identity": row.get("identity"), "stayed": _stayed_twins(row, rows),
+                          "remaining": _remaining(row),
                           "reconHistory": _history(data, row)}
                          for index, row in enumerate(rows) if index not in stacked
                          and isinstance(row.get("selector"), str)
@@ -165,6 +219,13 @@ PROBE = r"""(() => {
         // can be occupied by ordinary content after reload or hydration.
         if (!['fixed', 'absolute'].includes(getComputedStyle(el).position)) continue;
         if (row.stayed.some(identity => identityMatches(el, identity) === true)) continue;
+        const names = Array.from(el.classList), box = el.getBoundingClientRect();
+        const seen = Math.max(0, Math.min(innerWidth, box.right) - Math.max(0, box.left)) *
+          Math.max(0, Math.min(innerHeight, box.bottom) - Math.max(0, box.top));
+        if (row.remaining.others.some(other => other.tag === el.tagName.toLowerCase() && other.id === (el.id || '') &&
+            other.classes.length === names.length && other.classes.every(name => names.includes(name)))) continue;
+        if (row.identity && names.length === (row.identity.classes || []).length &&
+            seen < innerWidth * innerHeight * row.remaining.smallerThan) continue;
         const matchesIdentity = identityMatches(el, row.identity);
         if (matchesIdentity === true) {
           observed.add(el);

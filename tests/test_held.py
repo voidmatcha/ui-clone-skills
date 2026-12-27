@@ -158,6 +158,7 @@ def test_changed_pixels_are_counted_on_the_same_scale_as_in_qa(tmp_path: Path) -
 @pytest.mark.parametrize("lefts", [SAME, MOVED])
 @pytest.mark.parametrize(("changed", "text"), [
     ({"films": [{"held": False, "canSeek": False}]}, "byte ranges"),
+    ({"films": [{"held": False, "canSeek": False, "loaded": False}]}, "loaded nothing"),
     ({"films": [{"held": False, "canSeek": True}]}, "could not be moved"),
     ({"films": [{"held": False, "canSeek": False, "playable": False}]}, "cannot play"),
     ({"imagesReady": False}, "image"), ({"fontsReady": False}, "fonts"),
@@ -437,3 +438,12 @@ addEventListener('wheel',e=>{{y=Math.min(900,y+e.deltaY);s.style.transform=`tran
     held.main([*urls, "--offsets", "900", "--wheel", "0,900", "--intro-ms", "100", "--settle-ms", "100", "--out", str(tmp_path / "out")])
     rows = json.loads((tmp_path / "out" / "held.json").read_text(encoding="utf-8"))["slices"]
     assert {row["moment"]: row["cause"] for row in rows} == {"900": "not-held", "wheel 0 px": "conditions", "wheel 900 px": "clone"}
+
+
+@pytest.mark.parametrize(("boxes", "said"), [([[0, 542, 1440, 874]] * 3 + [[0, 0, 9, 9]], True), ([[0, 542, 1440, 874]] * 2, False), ([None] * 4, False)])
+def test_one_fixed_element_that_differs_everywhere_is_named(boxes: list[Any], said: bool) -> None:
+    same = {"ssim": 1.0}
+    rows = [{"moment": str(at), "cause": "clone", "explanation": "", "problems": [], "samePage": {"reference": same, "implementation": same},
+             "heldPair": {"box": box, "ssim": 0.5, "changedPixels": 9}} for at, box in enumerate(boxes)]
+    text = held.markdown({"sameRandom": False, "slices": rows})
+    assert ("differs in 3 rows" in text and "--click" in text) is said

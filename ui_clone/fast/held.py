@@ -13,6 +13,7 @@ import json
 import math
 import subprocess
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,6 +32,7 @@ HELD_DIFF = 0.005
 HELD_SSIM = 0.99
 # A button is a small part of the window, so a hover is also judged on the target alone.
 HOVER_MARGIN = 24
+SAME_PLACE_ROWS = 3
 VISITS = ("ref-1", "ref-2", "impl-1", "impl-2")
 EXPLANATION = {
     "conditions": "the pages match within the QA limits once the clock and films are held",
@@ -101,7 +103,8 @@ def explain(shots: dict[str, dict[str, Any]], same_random: bool = False, asked: 
             if not film["held"]:
                 problems.append(f"a film on the {side} could not be moved to a set time"
                                 + (": this browser cannot play it; set UI_CLONE_CHROMIUM_PATH to one that can" if film.get("playable") is False
-                                   else "" if film["canSeek"] else ": its server may not support byte ranges"))
+                                   else "" if film["canSeek"] else ": it has loaded nothing, as with preload=\"none\"" if film.get("loaded") is False
+                                   else ": its server may not support byte ranges"))
         if shots[name].get("fontsReady") is not True:
             problems.append(f"the fonts on the {side} did not finish loading")
         kind = shots[name].get("targetKind", "hover")
@@ -186,6 +189,11 @@ def markdown(report: dict[str, Any]) -> str:
         lines.append(f"| {row['moment']} | {row['cause']}: {row['explanation']} | {pair['ssim']}, {pair['changedPixels']}{place} "
                      f"| reference {own['reference']['ssim']}, implementation {own['implementation']['ssim']} |")
         lines.extend(f"| | {problem} | | |" for problem in row["problems"])
+    boxes = Counter(tuple(row["heldPair"]["box"]) for row in report["slices"] if row["cause"].startswith("clone") and row["heldPair"]["box"])
+    box, places = boxes.most_common(1)[0] if boxes else ((), 0)
+    if places >= SAME_PLACE_ROWS:
+        lines += ["", f"The same part of the window, {list(box)}, differs in {places} rows. That is usually one fixed element, such as a consent bar. "
+                      "Compare it once, then dismiss it on both pages with `--click` to see what else differs."]
     return "\n".join(lines) + "\n"
 
 

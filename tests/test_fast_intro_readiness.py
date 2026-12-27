@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -394,3 +395,40 @@ for (const {html, wait, probe} of JSON.parse(readFileSync(0, 'utf8'))) {
 process.stdout.write(JSON.stringify(found)); await browser.close();""", encoding="utf-8")
     done = subprocess.run(["node", str(tmp_path / "probe.mjs")], input=json.dumps(plan), capture_output=True, text=True, timeout=60, check=True)
     assert json.loads(done.stdout) == [ready for *_, ready in cases]
+
+
+@pytest.mark.skipif(not os.environ.get("UI_CLONE_CHROMIUM_PATH") or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_elements_that_share_the_class_of_a_gone_loader_do_not_hold_the_page_back(tmp_path: Path) -> None:
+    parts = """<style>.bg{position:absolute;inset:0;background:navy}nav{position:absolute;width:64px;height:46px}main{position:relative;height:900px}</style>
+<main><span class="bg hero"></span>Story</main><nav><span class="bg"></span></nav><main><span class="bg"></span></main>"""
+    loader = '<span class="bg" style="position:fixed"></span>'
+    gone = {**_layer(["bg"], 6601.8), "selector": "span.bg", "bbox": {"x": 0, "y": 0, "width": 1440, "height": 900}}
+    gone["identity"] = {**gone["identity"], "tag": "span", "childTags": []}
+    runtime = json.dumps((Path(__file__).resolve().parents[1] / "scripts/extract/motion-runtime.mjs").as_uri())
+    (tmp_path / "probe.mjs").write_text(f"import {{loadMotionRuntime}} from {runtime};" + """
+import {readFileSync} from 'node:fs';
+const browser = await loadMotionRuntime().chromium.launch({executablePath: process.env.UI_CLONE_CHROMIUM_PATH});
+const found = [];
+for (const {html, width, probe} of JSON.parse(readFileSync(0, 'utf8'))) {
+  const page = await browser.newPage({viewport: {width, height: 900}}); await page.setContent(html);
+  found.push(await page.evaluate(probe)); await page.close();
+}
+process.stdout.write(JSON.stringify(found)); await browser.close();""", encoding="utf-8")
+
+    def see(plan: list[dict[str, Any]]) -> list[Any]:
+        done = subprocess.run(["node", str(tmp_path / "probe.mjs")], input=json.dumps(plan), capture_output=True, text=True, timeout=60, check=True)
+        found: list[Any] = json.loads(done.stdout)
+        return found
+
+    def probe(row: dict[str, Any]) -> str:
+        (tmp_path / "load-lifecycle-summary.json").write_text(json.dumps({"overlays": [row]}), encoding="utf-8")
+        return intro_readiness.probe(tmp_path)
+
+    noted, covered = deepcopy(gone), deepcopy(gone)
+    intro_readiness.record_remaining(lambda script: see([{"html": parts, "width": 1440, "probe": script}])[0], [noted])
+    intro_readiness.record_remaining(lambda script: see([{"html": parts + loader, "width": 1440, "probe": script}])[0], [covered])
+    assert [(layer["classes"], layer["like"]) for layer in noted["remaining"]] == [(["bg", "hero"], False), (["bg"], True)]
+    assert "remaining" not in covered  # The loader is still there, so nothing is known about its namesakes.
+    plan = [{"html": html, "width": width, "probe": probe(row)} for html, width, row in (
+        (parts, 1440, gone), (parts, 1440, noted), (parts + loader, 1440, noted), (parts + loader, 390, noted), (parts, 390, noted))]
+    assert [result["ready"] for result in see(plan)] == [False, True, False, False, True]

@@ -232,6 +232,16 @@ const fs=require('fs'), {chromium}=require(process.argv[1]);
     )]
 
 
+@pytest.mark.parametrize(("label", "found"), [
+    ("Rejeitar todos", True), ("Alle ablehnen", True), ("Tout refuser", True), ("Rechazar todo", True), ("Rifiuta tutti", True),
+    ("Permitir todos", False), ("Alle akzeptieren", False), ("Rejeitar e sair", False),
+])
+def test_a_decline_button_is_recognized_in_other_languages(label: str, found: bool) -> None:
+    first = observation(15000, phase="late")
+    first["findings"] = [{"kind": "consent", "label": label, "hit": True, "button": True, "selector": "#no"}]
+    assert bool(entry_survey.plan([first])["reviewCandidates"]) is found
+
+
 def test_first_visit_options_exclude_opt_in_and_preserve_ambiguity() -> None:
     def choice(kind: str, label: str, **kwargs: Any) -> dict[str, Any]:
         return {"kind": kind, "label": label, "hit": True, "button": True, **kwargs}

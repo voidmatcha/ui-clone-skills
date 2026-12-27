@@ -24,6 +24,7 @@ import re
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from ui_clone import build_stamp
 from ui_clone.fast import (
     capture_block,
     entry_survey,
+    intro_readiness,
     motion_inventory,
     navigation_recovery,
     scroll_driver,
@@ -1001,6 +1003,8 @@ def _run_recon_with_browser(
         load_lifecycle = browser.eval_json("(() => globalThis.__uiCloneLoadLifecycle.stop())()")
         lifecycle_path = out_dir / "load-lifecycle.json"
         summary = summarize_load_lifecycle(load_lifecycle, lifecycle_path)
+        with suppress(Exception):  # Without this note a like-named element is only waited for longer.
+            intro_readiness.record_remaining(browser.eval_json, summary["overlays"])
         lifecycle_path.write_text(json.dumps(load_lifecycle, indent=2), encoding="utf-8")
         manifest["artifacts"]["loadLifecycle"] = str(lifecycle_path)
         summary_path = out_dir / "load-lifecycle-summary.json"

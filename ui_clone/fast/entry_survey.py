@@ -98,7 +98,10 @@ def first_visit(browser: Any, width: int) -> list[dict[str, Any]]:
     return rows
 
 
-DECLINE = re.compile(r"(?:decline|deny|reject|refuse)(?: all)?(?: cookies)?")
+DECLINE = re.compile(
+    r"(?:decline|deny|reject|refuse)(?: all)?(?: cookies)?"
+    r"|(?:alle(?: cookies)? )?ablehnen|(?:tout )?refuser(?: tout)?|(?:rechazar|denegar)(?: tod[oa]s?)?|rejeitar(?: tudo| tod[oa]s)?|recusar(?: tudo| tod[oa]s)?"
+    r"|(?:rifiuta|nega)(?: tutt[oi])?|(?:alles )?weigeren|avvisa(?: alla)?|afvis(?: alle)?|avvis(?: alle)?|odrzuć(?: wszystkie)?")
 
 
 def _label(row: dict[str, Any]) -> str:

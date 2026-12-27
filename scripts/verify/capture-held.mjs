@@ -49,7 +49,7 @@ const holdMedia = async () => {
   for (let i = 0; i < 50 && !films.every(there); i++) await pauseReal(100);
   await pauseReal(300);
   return { imagesReady: [...document.images].every((e) => !inView(e) || e.complete),
-    films: films.map((film, i) => ({ wanted: wanted[i], at: film.currentTime, held: there(film, i), playable: !film.error && film.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE, canSeek: film.seekable.length > 0 && film.seekable.end(film.seekable.length - 1) > 0 })) };
+    films: films.map((film, i) => ({ wanted: wanted[i], at: film.currentTime, held: there(film, i), loaded: film.readyState > 0, playable: !film.error && film.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE, canSeek: film.seekable.length > 0 && film.seekable.end(film.seekable.length - 1) > 0 })) };
 };
 
 /** Runs in the page: play what the page wanted to play while its films were stopped. */
