@@ -15,6 +15,7 @@ from ui_clone.fast import qa
 @pytest.fixture
 def capture_stubs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[Path]:
     monkeypatch.setattr(qa, "wait_intro_settle", lambda *_a: True)
+    monkeypatch.setattr(qa, "_surface_shown", lambda *_a: True)
     monkeypatch.setattr(qa, "gpu_sample_context", lambda _s: {
         "status": "observed", "hidden": False, "visibilityState": "visible",
     })
@@ -265,6 +266,40 @@ def test_gpu_sample_carries_only_current_validated_reference_aliases(
     result = qa.check_gpu_surface("ref", "impl", ref, tmp_path, ref_url="https://ref", impl_url="http://impl")
     assert result["validatedReferenceAliases"] == ["persistent"]
     assert "validatedAliases" not in result["liveReferenceRect"]
+
+
+@pytest.mark.parametrize("shown,expected", [({2700.0, 3600.0, 4500.0}, 4500.0), ({3600.0}, 0.0), (set(), 0.0)])
+def test_a_surface_that_mounts_on_scroll_is_measured_where_it_shows(
+    shown: set[float], expected: float, capture_stubs: list[Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    at = {"ref": 0.0, "impl": 0.0}
+    monkeypatch.setattr(qa, "_scroll_to", lambda session, y: at.update({session: float(y)}))
+    monkeypatch.setattr(qa, "scroll_reachability", lambda *_a: {})
+    monkeypatch.setattr(qa, "_surface_shown", lambda session, _names: True if at[session] in shown else None)
+
+    def shoot(session: str, path: Path) -> bool:  # A section covers the layer at 3600.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        level = {2700.0: 5, 4500.0: 40}.get(at[session], 0) if path.stem != "hidden" else 0
+        Image.new("RGB", (8, 8), (level, level, level)).save(path)
+        return True
+
+    monkeypatch.setattr(qa, "_screenshot", shoot)
+    monkeypatch.setattr(qa, "_eval_text", lambda *_a: "true")
+
+    def measure(_session: str, selector: str, aliases: list[str]) -> dict[str, Any]:
+        if at["ref"] not in shown:
+            raise ValueError("reference surface selector is missing, ambiguous, or unmeasurable")
+        assert selector == "canvas.ink"
+        return {"x": 0, "y": 0, "width": 1440, "height": 900, "validatedAliases": aliases}
+
+    monkeypatch.setattr(qa, "surface_viewport_rect", measure)
+    row = {"selector": "body > canvas:nth-of-type(2)", "bbox": {"x": 0, "y": 0, "width": 1440, "height": 900}, "fixed": True,
+           "range": {"top": 0, "bottom": 9000}, "semanticAliases": ["canvas.ink"]}
+    result = qa.check_gpu_surface("ref", "impl", row, tmp_path, ref_url="https://ref", impl_url="http://impl")
+    assert (result["verdict"], result["captureScrollY"]) == ("pass" if expected else "incomplete", expected)
+    assert result["selector"] == row["selector"]
+    if expected:
+        assert at == {"ref": expected, "impl": expected}
 
 
 def aliased_candidate(selector: str, *aliases: str, y: float = 0) -> dict[str, Any]:

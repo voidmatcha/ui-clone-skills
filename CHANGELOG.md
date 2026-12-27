@@ -169,6 +169,16 @@
 
 - Offer a selector from `aria-label` for controls in the entry survey.
 
+- Photograph a moving canvas on both pages at the same time. The clone came
+  about 3 s later, after its entrance had ended, and failed on
+  grail-app.com for that alone.
+
+- Measure a fixed canvas that mounts on scroll where it draws most, not
+  where a section covers it.
+
+- Skip the hover check for a decorative canvas that the pointer passes
+  through, unless a `:hover` rule around it styles it.
+
 ## [0.9.2] - 2026-12-25
 
 - Rewrite the README in four languages around what a new visitor needs first,

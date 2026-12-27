@@ -1169,6 +1169,61 @@ def scroll_reachability(session: str, requested_offset: float) -> dict[str, Any]
     return result
 
 
+def _surface_shown(session: str, selectors: list[str]) -> bool | None:
+    """True when a selector finds one visible node, False when it is hidden, None when no selector finds one."""
+    script = (
+        "(() => { for (const selector of " + json.dumps(selectors) + ") {"
+        " const nodes = document.querySelectorAll(selector); if (nodes.length !== 1) continue;"
+        " const r = nodes[0].getBoundingClientRect(); let shown = getComputedStyle(nodes[0]).visibility === 'visible' &&"
+        " r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;"
+        " for (let n = nodes[0]; n; n = n.parentElement) shown = shown && Number(getComputedStyle(n).opacity) > 0.01;"
+        " return {shown}; } return {}; })()"
+    )
+    data = _unwrap_eval_json(_eval_text(session, script))
+    return data.get("shown") is True if isinstance(data, dict) and "shown" in data else None
+
+
+LATE_SURFACE_MIN_DRAWN = 0.5
+
+
+def _surface_drawn(session: str, selector: str, folder: Path) -> float:
+    """Mean change of the picture, in levels of 255, when this node alone is hidden. Other motion is taken off.
+
+    A layer can be mounted and opaque under a section that covers it. Two pictures of the cover prove nothing.
+    """
+    hide = ("(() => { const node = document.querySelector(" + json.dumps(selector) + "); if (!node) return false;"
+            " %s return true; })()")
+    shots = [folder / name for name in ("shown.png", "again.png", "hidden.png")]
+    taken = _screenshot(session, shots[0]) and _screenshot(session, shots[1])
+    _eval_text(session, hide % "node.dataset.uiCloneVisibility = node.style.visibility; node.style.visibility = 'hidden';")
+    try:
+        taken = _screenshot(session, shots[2]) and taken
+    finally:
+        _eval_text(session, hide % "node.style.visibility = node.dataset.uiCloneVisibility || ''; delete node.dataset.uiCloneVisibility;")
+    if not taken:
+        return 0.0
+    shown, again, hidden = (np.asarray(Image.open(path).convert("RGB"), dtype=np.int16) for path in shots)
+    if not shown.shape == again.shape == hidden.shape:
+        return 0.0
+    return float(np.abs(hidden - again).mean() - np.abs(again - shown).mean())
+
+
+def _late_surface_offset(session: str, selectors: list[str], bottom: float, folder: Path) -> tuple[float, str] | None:
+    """Scroll down to where a fixed surface that mounts late draws most, and return that offset and its selector."""
+    best: tuple[float, float, str] | None = None
+    offset = float(DEFAULT_VIEWPORT_HEIGHT)
+    while offset <= bottom - DEFAULT_VIEWPORT_HEIGHT:
+        _scroll_to(session, offset)
+        time.sleep(0.3)
+        name = next((name for name in selectors if _surface_shown(session, [name])), None)
+        if name is not None:
+            drawn = _surface_drawn(session, name, folder / f"{offset:06.0f}")
+            if drawn >= LATE_SURFACE_MIN_DRAWN and (best is None or drawn > best[0]):
+                best = (drawn, offset, name)
+        offset += DEFAULT_VIEWPORT_HEIGHT
+    return best[1:] if best else None
+
+
 def check_gpu_surface(
     ref_session: str,
     impl_session: str,
@@ -1224,15 +1279,29 @@ def check_gpu_surface(
         if result["referenceVariant"].get("unmeasurable"):
             result.update(verdict="incomplete", reason="UNMEASURABLE: variant reload intro not ready")
             return result
-    _scroll_to(ref_session, scroll_y)
-    _scroll_to(impl_session, scroll_y)
+    aliases = surface.get("semanticAliases")
+    names = [alias for alias in aliases if isinstance(alias, str)] if isinstance(aliases, list) else []
+    bottom = span.get("bottom")
+    if surface.get("fixed") and names and isinstance(bottom, int | float) and math.isfinite(bottom):
+        # Recon scrolls the whole page first, so it can record a layer that a new visit has not mounted yet.
+        _scroll_to(ref_session, scroll_y)
+        time.sleep(0.3)
+        if _surface_shown(ref_session, names) is None:
+            late = _late_surface_offset(ref_session, names, float(bottom), out_root / "gpu" / slug / "late")
+            if late is not None:
+                scroll_y, selector = late
+                result.update(captureScrollY=scroll_y, mountsOnScroll=True)
+                for offset in range(DEFAULT_VIEWPORT_HEIGHT, int(scroll_y), DEFAULT_VIEWPORT_HEIGHT):
+                    _scroll_to(impl_session, offset)
+                    time.sleep(0.3)
+    # Both pages arrive and are photographed together: an entrance that has ended on one side is not a difference.
+    _both(partial(_scroll_to, ref_session, scroll_y), partial(_scroll_to, impl_session, scroll_y))
     time.sleep(0.3)
     result["scrollReachability"] = scroll_reachability(ref_session, scroll_y)
 
     try:
-        aliases = surface.get("semanticAliases")
         if isinstance(aliases, list):
-            live_rect = surface_viewport_rect(ref_session, selector, [alias for alias in aliases if isinstance(alias, str)])
+            live_rect = surface_viewport_rect(ref_session, selector, names)
             if not isinstance(live_rect.get("validatedAliases"), list):
                 raise ValueError("reference semantic alias validation is unavailable")
             result["validatedReferenceAliases"] = live_rect.pop("validatedAliases")
@@ -1254,8 +1323,10 @@ def check_gpu_surface(
         result.update(verdict="incomplete", reason=f"surface crop is unmeasurable: {exc}")
         return result
 
-    ref_frames, ref_context = capture_gpu_sample(ref_session, out_root / "gpu" / slug / "ref")
-    impl_frames, impl_context = capture_gpu_sample(impl_session, out_root / "gpu" / slug / "impl")
+    (ref_frames, ref_context), (impl_frames, impl_context) = _both(
+        partial(capture_gpu_sample, ref_session, out_root / "gpu" / slug / "ref"),
+        partial(capture_gpu_sample, impl_session, out_root / "gpu" / slug / "impl"),
+    )
     result["samplingContext"] = {"ref": ref_context, "impl": impl_context}
     context_problems = [f"{side} sampling visibility {context['visibility']}"
                         for side, context in result["samplingContext"].items()

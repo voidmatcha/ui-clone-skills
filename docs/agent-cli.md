@@ -509,7 +509,9 @@ between these times are not compared.
 A preview server without byte ranges, such as `python -m http.server`, cannot move a film.
 A page that draws random numbers differs from itself. Do not mask such an area: the mask also
 hides wrong text under it. Run again with `--same-random`, which gives each line of code on both
-pages the same numbers, and compare the look of the random drawing itself by eye. `--click` presses one selector on both
+pages the same numbers, and compare the look of the random drawing itself by eye. The numbers belong to the place in the code that asks: a clone
+that draws three values in one helper gets others than a page that asks in three places. Native smooth
+scrolling runs outside the held clock, so its path cannot be compared. `--click` presses one selector on both
 pages first, such as a consent button. The exit code is 0 for `conditions`, 3 for `clone` and `clone-small`,
 2 for `not-held`, and 1 when the pages could not be read. The command explains a slice. It
 changes no QA score, verdict or completion.
