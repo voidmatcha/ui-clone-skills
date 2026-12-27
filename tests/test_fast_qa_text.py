@@ -505,6 +505,8 @@ COUNT = ["1 teams", "1 teams", "47 teams", "82 teams", "102 teams", "115 teams",
     (["1 people", "1 people", "49 people", "83 people", "103 people", "115 people", "115 people", "115 people"], "fail"),
     (["1 teams", "1 teams", "49 teams", "83 teams", "103 teams", "110 teams", "114 teams", "115 teams"], "fail"),  # It does not stay.
     (["103 teams"] * 8, "fail"),
+    (["1 teams"] * 5 + ["49 teams", "83 teams", "115 teams"], "fail"),  # It starts late and jumps.
+    (["1 teams", "49 teams", "49 teams", "49 teams", "103 teams", "115 teams", "115 teams", "115 teams"], "fail"),  # It rests between.
 ])
 def test_a_count_up_may_pass_other_numbers_between_the_same_two(shown: list[str], status: str) -> None:
     def page(texts: list[str]) -> dict[str, Any]:
@@ -513,3 +515,57 @@ def test_a_count_up_may_pass_other_numbers_between_the_same_two(shown: list[str]
         capture["records"] = capture["samples"][-1]
         return {**capture, "phaseSampleStartIndex": 5}
     assert qa_text.compare_text(page(COUNT), page(shown))["status"] == status
+
+
+@pytest.mark.parametrize(("clone", "status"), [
+    ([1, 1, 49, 83, 103, *[115] * 15], "pass"),
+    ([1, 1, *[20, 20, 40, 40, 60, 60, 80, 80, 100, 100], *[115] * 8], "fail"),  # As many numbers, but it takes much longer.
+    ([1] * 14 + [49, 83, 103, 115, 115, 115], "fail"),  # It starts much later.
+    ([1, 1, 60, 60, 60, *[115] * 15], "fail"),  # It jumps where the reference counts.
+])
+def test_a_count_up_takes_the_same_time_on_both_pages(clone: list[int], status: str) -> None:
+    def page(numbers: list[int]) -> dict[str, Any]:
+        capture = _capture(["Hero", f"{numbers[-1]} teams"])
+        capture["samples"] = [[_record("Hero", slot="h1"), _record(f"{number} teams", slot="b")] for number in numbers]
+        capture["records"] = capture["samples"][-1]
+        return {**capture, "phaseSampleStartIndex": 17}
+    assert qa_text.compare_text(page([1, 1, 20, 47, 82, 102, *[115] * 14]), page(clone))["status"] == status
+
+
+def test_a_count_up_that_is_slow_between_equal_samples_fails() -> None:
+    def page(interval_ms: int) -> dict[str, Any]:
+        capture = _capture(["Hero", COUNT[-1]])
+        capture["samples"] = [[_record("Hero", slot="h1"), _record(text, slot="b")] for text in (COUNT if interval_ms == 100 else [
+            "1 teams", "1 teams", "49 teams", "83 teams", "103 teams", "115 teams", "115 teams", "115 teams"])]
+        capture["records"] = capture["samples"][-1]
+        return {**capture, "phaseSampleStartIndex": 5, "sampleTimesMs": [at * interval_ms for at in range(8)]}
+    assert qa_text.compare_text(page(100), page(120))["status"] == "pass"
+    assert qa_text.compare_text(page(100), page(500))["status"] == "fail"
+
+
+def _count_page(numbers: list[int], times_ms: list[int]) -> dict[str, Any]:
+    capture = _capture(["Hero", f"{numbers[-1]} teams"])
+    capture["samples"] = [[_record("Hero", slot="h1"), _record(f"{number} teams", slot="b")] for number in numbers]
+    capture["records"] = capture["samples"][-1]
+    return {**capture, "phaseSampleStartIndex": len(numbers) - 3, "sampleTimesMs": times_ms}
+
+
+def test_a_count_up_is_timed_by_the_clock_and_not_by_the_number_of_samples() -> None:
+    # The same count, read more often before it starts on one page.
+    ref = _count_page([0, 0, 0, 25, 50, 75, 100, 100, 100], [0, 800, 1400, 1600, 1800, 2000, 2200, 2400, 2600])
+    impl = _count_page([0, 0, 0, 0, 0, 0, 0, 24, 49, 74, 100, 100, 100], [0, 200, 400, 600, 800, 1000, 1400, 1600, 1800, 2000, 2200, 2400, 2600])
+    assert qa_text.compare_text(ref, impl)["status"] == "pass"
+    late = _count_page([0, 0, 0, 24, 49, 74, 100, 100, 100], [0, 3000, 5000, 5200, 5400, 5600, 5800, 6000, 6200])
+    assert qa_text.compare_text(ref, late)["status"] == "fail"
+
+
+def test_a_count_up_may_rest_on_a_number_only_where_the_other_page_does() -> None:
+    times = [at * 200 for at in range(12)]
+    ref = _count_page([0, 40, 70, 90, 98, 99, 99, 99, 100, 100, 100, 100], times)
+    assert qa_text.compare_text(ref, _count_page([0, 38, 69, 89, 97, 99, 99, 99, 99, 100, 100, 100], times))["status"] == "pass"
+    assert qa_text.compare_text(ref, _count_page([0, 38, 38, 38, 38, 97, 98, 99, 100, 100, 100, 100], times))["status"] == "fail"
+
+
+def test_an_impossible_hour_is_no_clock() -> None:
+    assert qa_text.CLOCK.search("23:59:59") and qa_text.CLOCK.search("3:04:05")
+    assert not qa_text.CLOCK.search("34:00:00") and not qa_text.CLOCK.search("24:00:00")

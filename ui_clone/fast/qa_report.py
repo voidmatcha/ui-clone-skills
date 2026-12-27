@@ -505,13 +505,15 @@ def build_markdown(report: dict[str, Any]) -> str:
                     "raw pixel metrics remain failures, and a synchronized static-media comparison "
                     "is separate from playback/visibility verification"
                 )
-            if row.get("gradedBy") == "held-clock":
-                live = row.get("liveVisit") or {}
-                numbers = " with the same random numbers" if row["heldRecheck"].get("sameRandom") else ""
-                lines.append(f"  - slice offset={row.get('offset')}: pass on a held clock{numbers} (ssim {row.get('ssim'):.3f}). The live visits showed "
-                             f"different states of an image or a film (ssim {live.get('ssim'):.3f}), so the timing itself is not verified")
-            elif row.get("heldRecheck"):
-                lines.append(f"  - slice offset={row.get('offset')}: on a held clock too, {row['heldRecheck'].get('cause')}: {row['heldRecheck'].get('explanation')}")
+            held = row.get("heldRecheck")
+            if held and held.get("matches"):
+                numbers = " and the same random numbers" if held.get("sameRandom") else ""
+                lines.append(f"  - slice offset={row.get('offset')}: diagnosis only, the pages match at one moment of a held clock{numbers}. "
+                             "The verdict stays. Compare the order, speed and start of what changes by itself, as with `UI_CLONE_AUTOPLAY_PLAN`")
+            elif held:
+                problems = "; ".join(held.get("problems") or [])
+                lines.append(f"  - slice offset={row.get('offset')}: diagnosis only, on a held clock {held.get('cause')}: {held.get('explanation')}"
+                             + (f" ({problems})" if problems else ""))
             image_phase = row.get("imagePhase") or {}
             rendered_image_phase = (row.get("rendered") or {}).get("imagePhase") or {}
             if not row.get("pass") and slice_measurement_status(row) != "unmeasurable":

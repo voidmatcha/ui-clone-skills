@@ -15,7 +15,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from ui_clone.fast.text_phase import clock_reading_only, diagnose_phase
 
@@ -704,7 +704,7 @@ def _without_blinking(capture: dict[str, Any], pairs: set[tuple[str, str]]) -> d
             "samples": [[same(record) for record in sample] for sample in capture["samples"]]}
 
 
-CLOCK = re.compile(r"(?<![\d:])(\d{1,2}):([0-5]\d):([0-5]\d)(?![\d:])")
+CLOCK = re.compile(r"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d):([0-5]\d)(?![\d:])")
 # A page may draw a second late, and each page rounds its own.
 CLOCK_SLACK_S = 2.0
 
@@ -764,44 +764,73 @@ def _live_clocks(capture: dict[str, Any]) -> dict[str, float]:
 
 
 NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
-# How many more samples a count may take on one page than on the other.
+# How many samples or seconds the start and the length of a count may differ between the pages.
+# A page read less often than every half second gets one of its own sample gaps instead.
 COUNT_SLACK_SAMPLES = 2
+COUNT_SLACK_S = 0.5
 
 
-def _counters(capture: dict[str, Any]) -> dict[tuple[str, str, str], list[tuple[str, set[str]]]]:
+class _Count(NamedTuple):
+    slot: str
+    shown: Counter[str]  # The passing numbers and for how many samples each was read.
+    start: float
+    length: float
+    slack: float
+    timed: bool
+
+    def like(self, other: _Count) -> bool:
+        """The same start and length, about as many numbers, and the same rests."""
+        slack = max(self.slack, other.slack)
+        rests = {text for text in self.shown | other.shown if max(self.shown[text], other.shown[text]) >= SETTLED_SAMPLES}
+        return (self.timed == other.timed and abs(self.start - other.start) <= slack and abs(self.length - other.length) <= slack
+                and abs(len(self.shown) - len(other.shown)) <= COUNT_SLACK_SAMPLES
+                and all(abs(self.shown[text] - other.shown[text]) <= COUNT_SLACK_SAMPLES for text in rests))
+
+
+def _counters(capture: dict[str, Any]) -> dict[tuple[str, str, str], list[_Count]]:
     """Slots that count from one number to another and stop there, by text around, start and end.
 
-    The numbers only rise or only fall, with a number between that never comes
-    back, and the last one stays. A slot that two elements share proves nothing.
+    The numbers only rise or only fall, and the last one stays. A slot that two
+    elements share proves nothing.
     """
-    shown: dict[str, list[str]] = {}
+    shown: dict[str, list[tuple[int, str]]] = {}
     shared: set[str] = set()
-    for sample in capture["samples"]:
+    for index, sample in enumerate(capture["samples"]):
         copies = Counter(record["slot"] for record in _slotted(sample))
         shared |= {slot for slot, count in copies.items() if count > 1}
         for record in _slotted(sample):
-            shown.setdefault(record["slot"], []).append(record["text"])
-    found: dict[tuple[str, str, str], list[tuple[str, set[str]]]] = {}
-    for slot, texts in shown.items():
+            shown.setdefault(record["slot"], []).append((index, record["text"]))
+    times = capture.get("sampleTimesMs") or []
+    found: dict[tuple[str, str, str], list[_Count]] = {}
+    for slot, seen in shown.items():
+        texts = [text for _, text in seen]
         around = {NUMBER.sub("<number>", text) for text in texts}
         if slot in shared or len(around) != 1 or any(len(NUMBER.findall(text)) != 1 for text in texts):
             continue
         values = [float(NUMBER.findall(text)[0].replace(",", "")) for text in texts]
         steps = [b - a for a, b in zip(values, values[1:]) if a != b]
-        if len(steps) >= 2 and (min(steps) > 0 or max(steps) < 0) and len(set(texts[-SETTLED_SAMPLES:])) == 1:
-            found.setdefault((around.pop(), texts[0], texts[-1]), []).append((slot, set(texts) - {texts[0], texts[-1]}))
+        passing = Counter(text for text in texts if text not in {texts[0], texts[-1]})
+        if len(steps) < 2 or not (min(steps) > 0 or max(steps) < 0) or len(set(texts[-SETTLED_SAMPLES:])) != 1:
+            continue
+        changes = [at for at, (a, b) in enumerate(zip(values, values[1:]), 1) if a != b]
+        timed = bool(times) and len(times) == len(capture["samples"])
+        at_s = [times[index] / 1000 if timed else float(index) for index, _ in seen]
+        slack = max(COUNT_SLACK_S, *(b - a for a, b in zip(at_s, at_s[1:changes[-1] + 1]))) if timed else COUNT_SLACK_SAMPLES
+        start, end = at_s[changes[0]], at_s[changes[-1]]
+        found.setdefault((around.pop(), texts[0], texts[-1]), []).append(
+            _Count(slot, passing, start - at_s[0], end - start, slack, timed))
     return found
 
 
 def _same_counters(ref: dict[str, Any], impl: dict[str, Any]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-    """The passing numbers of each slot that counts between the same two numbers on both pages in about the same time."""
+    """The passing numbers of each slot that counts between the same two numbers on both pages at the same time and pace."""
     ref_found, impl_found = _counters(ref), _counters(impl)
     passing: tuple[dict[str, set[str]], dict[str, set[str]]] = ({}, {})
     for key in ref_found.keys() & impl_found.keys():
         pair = ref_found[key], impl_found[key]
-        if len(pair[0]) == len(pair[1]) and all(abs(len(a) - len(b)) <= COUNT_SLACK_SAMPLES for (_, a), (_, b) in zip(*pair)):
+        if len(pair[0]) == len(pair[1]) and all(a.like(b) for a, b in zip(*pair)):
             for side, rows in zip(passing, pair):
-                side.update(rows)
+                side.update({row.slot: set(row.shown) for row in rows})
     return passing
 
 

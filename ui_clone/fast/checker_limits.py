@@ -177,7 +177,7 @@ def _passing_layer_agrees(layer: dict[str, Any]) -> bool:
 
 def passing_slice_agrees(row: dict[str, Any], *, require_metrics: bool) -> bool:
     """Reject contradictory stored evidence even on legacy reports with optional metrics."""
-    if not _passing_layer_agrees(row):
+    if not _passing_layer_agrees(row) or row.get("gradedBy") == "held-clock":  # One held moment is no pass, whatever an old report says.
         return False
     if require_metrics and not {"ssim", "diffFraction", "effectiveSliceThreshold", "effectiveSsimThreshold"} <= row.keys():
         return False
