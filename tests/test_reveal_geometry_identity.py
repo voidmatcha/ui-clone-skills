@@ -107,3 +107,16 @@ def test_missing_receipt_never_infers_alignment_from_equal_candidate_positions()
     proof = deepcopy(evidence(ref, impl))
     del proof["impl"]
     assert match_reveal_by_text(ref, impl, geometry_evidence=proof) == {}
+
+
+def test_a_wrapper_and_its_only_child_pair_by_depth_under_another_root() -> None:
+    def nested(first: int, root: str, *depths: str) -> list[dict[str, Any]]:
+        return [candidate(first + n, 1380, 350, tag="div", signature=f"{root}>div:nth-of-type(2){depth}")
+                for n, depth in enumerate(depths)]
+
+    child = ">div:nth-of-type(1)"
+    ref = nested(1, "html>body>main", "", child)
+    assert match_reveal_by_text(ref, nested(10, "html>body>div>main", "", child)) == {1: 10, 2: 11}
+    # Fewer copies, or copies beside each other, say nothing about which is which.
+    assert match_reveal_by_text(ref, nested(10, "html>body>div>main", "", child, child * 2)) == {}
+    assert match_reveal_by_text(ref, nested(10, "html>body>div>main", ">p:nth-of-type(1)", ">p:nth-of-type(2)")) == {}

@@ -332,6 +332,21 @@ v.addEventListener('pause',()=>v.play())</script>""", encoding="utf-8")
     assert len(films) == 8 and all(film["held"] for film in films)
 
 
+@pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None or shutil.which("ffmpeg") is None, reason="needs Node, ffmpeg and UI_CLONE_CHROMIUM_PATH")
+def test_a_film_left_at_the_set_time_is_held_again_and_an_unseen_picture_does_not_block(tmp_path: Path) -> None:
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x240:r=25:d=6", "-c:v", "libvpx", "-g", "10", str(tmp_path / "film.webm")],
+                   check=True, timeout=60)
+    page = tmp_path / "page.html"
+    page.write_text("""<body style="margin:0"><video src="film.webm" muted autoplay loop playsinline></video>
+<div style="opacity:0"><img id="i" width="90" height="90" alt=""></div><script>
+Object.defineProperty(i,'complete',{get:()=>false});i.setAttribute('data-src','preview.png')</script>""", encoding="utf-8")
+    out = tmp_path / "out"
+    assert held.main([page.as_uri(), page.as_uri(), "--intro", "100,300", "--intro-ms", "400", "--out", str(out)]) == 0
+    visits = [visit for row in json.loads((out / "held.json").read_text(encoding="utf-8"))["slices"] for visit in row["visits"].values()]
+    assert len(visits) == 8 and all(film["held"] for visit in visits for film in visit["films"])
+    assert all(visit["imagesReady"] for visit in visits)
+
+
 @pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
 def test_a_timer_does_not_change_the_frame_in_which_a_strip_starts(tmp_path: Path) -> None:
     page = """<body style="margin:0;height:5000px"><div id="s" style="position:absolute;top:2000px;width:300px;height:600px;background:navy"></div>

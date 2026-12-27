@@ -4,6 +4,7 @@ import json
 import shlex
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -878,3 +879,12 @@ def test_keyframe_diagnosis_keeps_the_failing_viewport(tmp_path: Path) -> None:
     tokens = shlex.split(command)
     assert tokens[0] == "VIEW_W=390"
     assert tokens[-1] == str(ref_dir / "diagnostics" / "390" / "transitions")
+
+
+def test_a_queued_scroll_recording_names_the_classification_it_needs() -> None:
+    def issue(family: str) -> dict[str, Any]:
+        return {"kind": f"{family}-not-run", "target": family, "rerunCommand": "bash hover.sh" if family == "hover" else "bash video.sh"}
+
+    video, hover = repair_plan._recording_queue([issue("scroll"), issue("splash"), issue("hover")])
+    assert video["families"] == ["scroll", "splash"] and "UI_CLONE_OBSERVED_SCROLL=1" in video["note"]
+    assert video["reviewInputs"] and hover["reviewInputs"] and "note" not in hover

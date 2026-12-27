@@ -42,6 +42,12 @@
   failed. A canvas that the target touches is still compared.
 - `held` says when a pressed link left the page, and why it refuses a negative
   `--wheel` distance.
+- `held` holds a film that an earlier row already left at the set time, and an
+  unfinished picture that is fully transparent no longer blocks a row.
+- Reveal pairing tells a wrapper from its child with the same text when the clone
+  has another root element.
+- The QA verdict line names the checks that did not pass, and the repair plan says
+  which classification the scroll recorder needs before it starts.
 - Name a hover target by the words a visitor can read. A `<style>` inside a
   button used to be part of its name, so a clone that keeps that style in its
   stylesheet got `no matching hover target identity`.

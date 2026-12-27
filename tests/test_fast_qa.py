@@ -2344,3 +2344,9 @@ def test_gpu_qa_never_claims_a_live_context_for_raster_samples(
     assert row["implAnimates"] is (verdict == "pass")
     status = report["gpuTrack"]["surfaces"][0]["runtimeContext"]["status"]
     assert status == ("unknown" if unknown else "not-required")
+
+
+def test_the_verdict_line_names_the_checks_that_did_not_pass() -> None:
+    checks = [{"name": "reveal-trigger", "pass": False}, {"name": "keyframes-diff", "pass": True}]
+    assert qa.unmet_checks({"checks": checks}) == " notPassing=reveal-trigger"
+    assert not qa.unmet_checks({"checks": checks[1:]}) and not qa.unmet_checks({})

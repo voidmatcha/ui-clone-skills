@@ -901,8 +901,13 @@ def _recording_queue(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "command": command, "families": [], "remainingWidths": (
                 issue.get("motionRerunCoverage") or {}
             ).get("remainingWidths", []),
-            "reviewInputs": family in ("click", "hover"),
+            "reviewInputs": True,
         })
+        if family in ("splash", "scroll"):
+            task["note"] = (
+                "Classify the page's observers and animations first, or the recorder stops at once: "
+                "UI_CLONE_OBSERVED_SCROLL=1 or UI_CLONE_OBSERVED_SPLASH=1 for motion you saw, and only with evidence "
+                "UI_CLONE_CLASSIFIED_IO=non-reveal or UI_CLONE_CLASSIFIED_WAAPI=non-splash")
         task["families"].append(family)
     return list(tasks.values())
 

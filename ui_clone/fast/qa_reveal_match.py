@@ -5,6 +5,7 @@ Nothing here talks to a browser.
 
 from __future__ import annotations
 
+import itertools
 import re
 from typing import Any
 
@@ -219,6 +220,23 @@ def match_reveal_by_text(
         twins = [impl for impl in pool if identity(impl) == wanted]
         return twins[0] if len(twins) == 1 else None
 
+    def same_depth(ref: dict[str, Any], best: list[dict[str, Any]], best_score: tuple[int, float, int, int]) -> dict[str, Any] | None:
+        """Pair a wrapper with the wrapper and its child with the child, when both pages nest equally many of them."""
+        text = pair_text(ref.get("text"))
+        rivals = [candidate for candidate in ref_candidates
+                  if pair_text(candidate.get("text")) == text and all(
+                      compatible(candidate, impl) and score(candidate, impl) == best_score for impl in best)]
+
+        def chain(candidates: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+            ordered = sorted(candidates, key=lambda candidate: len(str(candidate.get("signature") or "")))
+            paths = [str(candidate.get("signature") or "") for candidate in ordered]
+            nested = paths[0].startswith("html") and all(
+                inner.startswith(f"{outer}>") for outer, inner in itertools.pairwise(paths))
+            return ordered if nested else None
+
+        left, right = (chain(rivals) if len(rivals) == len(best) else None), chain(best)
+        return right[left.index(ref)] if left and right else None
+
     choices: dict[int, tuple[int, tuple[int, float, int, int]]] = {}
     for ref in ref_candidates:
         text = pair_text(ref.get("text"))
@@ -244,6 +262,8 @@ def match_reveal_by_text(
                     best = exact
         if len(best) > 1:
             twin = same_element(ref, best)
+            if twin is None:
+                twin = same_depth(ref, best, best_score)
             best = [twin] if twin is not None else best
         if len(best) == 1:
             choices[int(ref["idx"])] = (int(best[0]["idx"]), best_score)

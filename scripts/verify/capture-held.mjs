@@ -54,6 +54,16 @@ const holdMedia = async () => {
   walk(document);
   const films = all.filter((film) => inView(film) && hasSource(film));
   const wanted = films.map((film) => (Number.isFinite(film.duration) ? Math.min(2, film.duration / 2) : null));
+  // A seek to the frame a film already shows presents nothing, so a film that an earlier row left there is moved away first.
+  await Promise.all(films.map(async (film, i) => {
+    if (wanted[i] === null || Math.abs(film.currentTime - wanted[i]) >= 0.05) return;
+    film.pause();
+    let shown = !film.requestVideoFrameCallback;
+    const id = film.requestVideoFrameCallback?.(() => { shown = true; });
+    film.currentTime = wanted[i] / 2;
+    for (let n = 0; n < 20 && (film.seeking || !shown); n++) await pauseReal(50);
+    if (id !== undefined) film.cancelVideoFrameCallback?.(id);
+  }));
   // A seek timestamp alone cannot identify the frame sent to the compositor.
   const frames = films.map(() => null);
   const epochs = films.map(() => ({ assigned: false, seeked: false, staleCallbacks: 0, callbacks: 0 }));
@@ -95,7 +105,9 @@ const holdMedia = async () => {
   await pauseReal(300);
   callbacks.forEach((id, i) => { if (id !== undefined) films[i].cancelVideoFrameCallback?.(id); });
   listeners.forEach((listen, i) => films[i].removeEventListener('seeked', listen));
-  const late = (await pending()).map((e) => (e.currentSrc || e.getAttribute('src') || '').split('?')[0].slice(-80));
+  // A picture that is fully transparent, such as the preview inside a button, changes no pixel.
+  const visible = (e) => !e.checkVisibility || e.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  const late = (await pending()).filter(visible).map((e) => (e.currentSrc || e.getAttribute('src') || '').split('?')[0].slice(-80));
   return { imagesReady: !late.length, imagesPending: late.slice(0, 5),
     unheldCanvasVideos: window.__unheldCanvasVideos?.(films, inView) ?? 0,
     films: films.map((film, i) => ({ presented: frames[i], wanted: wanted[i], at: film.currentTime, loaded: film.readyState > 0, seekEpoch: epochs[i], held: there(film, i) && (!film.requestVideoFrameCallback || frames[i] !== null), playable: !film.error && film.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE, canSeek: film.seekable.length > 0 && film.seekable.end(film.seekable.length - 1) > 0 })) };

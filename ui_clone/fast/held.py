@@ -341,7 +341,7 @@ def main(argv: list[str] | None = None, *, quiet: bool = False) -> int:
     parser.add_argument("--settle-ms", type=int, default=3000, help="time on the held clock after each scroll")
     parser.add_argument("--intro", type=moments, default=[], help="comma-separated times on the held clock to compare before the first scroll, in ms")
     parser.add_argument("--hover", action="append", default=[], metavar="SELECTOR",
-                        help="compare 100, 300 and 1000 ms after the pointer enters; the selector must find the target on both pages")
+                        help="compare 100, 300 and 1000 ms after the pointer enters, at the last offset; the selector must find the target on both pages")
     parser.add_argument("--press", action="append", default=[], metavar="SELECTOR",
                         help="compare 100, 300 and 1000 ms after a real click, last of all; repeat it to go on from there, such as to close a menu")
     moving = parser.add_mutually_exclusive_group()

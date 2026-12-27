@@ -876,6 +876,12 @@ def run_width(
 # --------------------------------------------------------------------------
 
 
+def unmet_checks(report: dict[str, Any]) -> str:
+    """Name the checks that keep a width from passing, for a verdict line whose screens and heights may all agree."""
+    names = [str(check.get("name")) for check in report.get("checks", []) if check.get("pass") is False]
+    return f" notPassing={','.join(names)}" if names else ""
+
+
 def _parse_widths(raw: str | None) -> list[int] | None:
     if not raw:
         return None
@@ -1188,7 +1194,7 @@ def run_qa(
             worst = f"{max(measured):.4f}" if measured else "unmeasured"
             print(
                 f"width={width} {status} docHeight ref={width_report['docHeightRef']:.0f} "
-                f"impl={width_report['docHeightImpl']:.0f} worstSliceDiff={worst}"
+                f"impl={width_report['docHeightImpl']:.0f} worstSliceDiff={worst}{unmet_checks(width_report)}"
             )
 
         liveness_problem: str | None = None
