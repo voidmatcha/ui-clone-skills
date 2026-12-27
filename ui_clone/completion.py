@@ -194,6 +194,7 @@ def _completion_problem(
     if not qa_path.is_file():
         return (
             f"'{component}': fast QA has not been run ({qa_path} is missing). "
+            "If a run is in progress, wait for it and do not start a second one. "
             f"Run: python -m ui_clone.fast qa <ref-url> <impl-url> {component} <session> "
             f"--ref-root {ref_dir.parent} --impl-root impl"
         )

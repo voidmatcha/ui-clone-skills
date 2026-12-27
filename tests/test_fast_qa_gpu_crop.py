@@ -420,3 +420,22 @@ def test_gpu_liveness_accepts_unique_identity_or_unique_geometry_only() -> None:
     ref = gpu_reference()
     assert qa.gpu_liveness(ref, [gpu_candidate(ref["selector"]), gpu_candidate("canvas.unrelated")])[0] is True
     assert qa.gpu_liveness(ref, [gpu_candidate("canvas.rebuilt"), gpu_candidate("canvas.distant", y=1800)])[0] is True
+
+
+@pytest.mark.parametrize(("bottom", "draws", "expected", "verdict"), [
+    (7690.0, True, 5093.0, "pass"), (7690.0, False, 3293.0, "incomplete"), (3000.0, True, 2300.0, "incomplete"),
+])
+def test_a_sticky_surface_below_the_top_of_its_section_is_scrolled_into_view(
+    bottom: float, draws: bool, expected: float, verdict: str, capture_stubs: list[Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    at = {"ref": 0.0, "impl": 0.0}
+    monkeypatch.setattr(qa, "_scroll_to", lambda session, y: at.update({session: float(y)}))
+    monkeypatch.setattr(qa, "scroll_reachability", lambda *_a: {})
+    monkeypatch.setattr(qa, "surface_viewport_rect", lambda *_a: {"x": 20, "y": max(0.0, 3293 - at["ref"]), "width": 1400, "height": 900})
+    monkeypatch.setattr(qa, "_surface_shown", lambda *_a: True)
+    monkeypatch.setattr(qa, "_surface_drawn", lambda *_a: 0.2 if draws and at["ref"] == 5093 else 0.0)
+    row = {"selector": "#wheel", "bbox": {"x": 20, "y": 3293, "width": 1400, "height": 900}, "fixed": True, "range": {"top": 2300, "bottom": bottom}}
+    result = qa.check_gpu_surface("ref", "impl", row, tmp_path, ref_url="https://ref", impl_url="http://impl")
+    assert (result["captureScrollY"], result["verdict"]) == (expected, verdict)
+    if verdict == "pass":
+        assert at == {"ref": expected, "impl": expected}

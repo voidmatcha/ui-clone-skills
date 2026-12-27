@@ -34,6 +34,7 @@ HOVER_MARGIN = 24
 VISITS = ("ref-1", "ref-2", "impl-1", "impl-2")
 EXPLANATION = {
     "conditions": "the pages match within the QA limits once the clock and films are held",
+    "clone-part": "the whole window is within the QA limits, but a part of it is visibly different on the clone",
     "clone-small": "the clone differs by less than the QA limits with the clock and films held",
     "clone": "the pages still differ with the clock and films held",
     "not-held": "the conditions could not be made equal, so the cause is open",
@@ -138,10 +139,13 @@ def explain(shots: dict[str, dict[str, Any]], same_random: bool = False, asked: 
     left = max(pairs, key=lambda pair: pair["diffFraction"])
     remains = left["diffFraction"] > max(pair["diffFraction"] for pair in itself.values())
     if cause == "conditions" and remains:
-        cause = "clone-small"  # both pages repeat themselves, so the moment of capture cannot explain it
+        # Both pages repeat themselves, so the moment of capture cannot explain it. Two visits to one page may differ this much.
+        repeats = all(pair["ssim"] >= HELD_SSIM and pair["diffFraction"] <= HELD_DIFF for pair in pairs)
+        cause = "clone-small" if repeats else "clone-part"
     explanation = IDENTICAL if cause == "conditions" and all(pair["changedPixels"] == 0 for pair in pairs) else EXPLANATION[cause]
-    if cause == "clone-small":
-        explanation += f": {left['diffFraction']:.2%} of the pixels clearly differ, look inside {left['box']}"
+    if cause in {"clone-small", "clone-part"}:
+        share = "under 0.01%" if left["diffFraction"] < 0.0001 else f"{left['diffFraction']:.2%}"
+        explanation += f": {share} of the pixels clearly differ, look inside {left['box']}"
     if cause == "clone" and target and not within_limits(target):
         explanation += f": around the hovered target ssim {target['ssim']}, {target['diffFraction']:.2%} of the pixels clearly differ in {target['box']}"
     return {"cause": cause, "explanation": explanation, "hoverTarget": target, "differenceRemains": remains, "problems": sorted(set(problems)),
@@ -255,4 +259,4 @@ def main(argv: list[str] | None = None) -> int:
     (out / "held.md").write_text(text, encoding="utf-8")
     print(text)
     causes = {row["cause"] for row in rows}
-    return 3 if causes & {"clone", "clone-small"} else 2 if "not-held" in causes else 0
+    return 3 if causes & {"clone", "clone-part", "clone-small"} else 2 if "not-held" in causes else 0

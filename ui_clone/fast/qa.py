@@ -1184,6 +1184,8 @@ def _surface_shown(session: str, selectors: list[str]) -> bool | None:
 
 
 LATE_SURFACE_MIN_DRAWN = 0.5
+# A thin line across the window changes about 0.2 levels on average.
+LINE_MIN_DRAWN = 0.1
 
 
 def _surface_drawn(session: str, selector: str, folder: Path) -> float:
@@ -1208,20 +1210,36 @@ def _surface_drawn(session: str, selector: str, folder: Path) -> float:
     return float(np.abs(hidden - again).mean() - np.abs(again - shown).mean())
 
 
-def _late_surface_offset(session: str, selectors: list[str], bottom: float, folder: Path) -> tuple[float, str] | None:
-    """Scroll down to where a fixed surface that mounts late draws most, and return that offset and its selector."""
+def _late_surface_offset(session: str, selectors: list[str], bottom: float, folder: Path,
+                         start: float = DEFAULT_VIEWPORT_HEIGHT, least: float = LATE_SURFACE_MIN_DRAWN) -> tuple[float, str] | None:
+    """Scroll down to where a fixed surface that mounts late, or a sticky one, draws most, and return that offset and its selector."""
     best: tuple[float, float, str] | None = None
-    offset = float(DEFAULT_VIEWPORT_HEIGHT)
+    offset = float(start)
     while offset <= bottom - DEFAULT_VIEWPORT_HEIGHT:
         _scroll_to(session, offset)
         time.sleep(0.3)
         name = next((name for name in selectors if _surface_shown(session, [name])), None)
         if name is not None:
             drawn = _surface_drawn(session, name, folder / f"{offset:06.0f}")
-            if drawn >= LATE_SURFACE_MIN_DRAWN and (best is None or drawn > best[0]):
+            if drawn >= least and (best is None or drawn > best[0]):
                 best = (drawn, offset, name)
         offset += DEFAULT_VIEWPORT_HEIGHT
     return best[1:] if best else None
+
+
+def _sticky_offset(session: str, selector: str, names: list[str], offset: float, bottom: float) -> float | None:
+    """The offset that brings a surface to the top of the window when less than half of it shows at `offset`."""
+    try:
+        rect = surface_viewport_rect(session, selector, names) if names else surface_viewport_rect(session, selector)
+        y, height = float(rect["y"]), float(rect["height"])
+    except (KeyError, TypeError, ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+        return None  # The measurement below reports the reason.
+    if not (math.isfinite(y) and math.isfinite(height)) or height <= 0:
+        return None
+    shown = min(y + height, DEFAULT_VIEWPORT_HEIGHT) - max(y, 0.0)
+    if y <= 0 or shown >= min(height, DEFAULT_VIEWPORT_HEIGHT) / 2 or offset + y >= bottom:
+        return None
+    return offset + y
 
 
 def check_gpu_surface(
@@ -1294,6 +1312,22 @@ def check_gpu_surface(
                 for offset in range(DEFAULT_VIEWPORT_HEIGHT, int(scroll_y), DEFAULT_VIEWPORT_HEIGHT):
                     _scroll_to(impl_session, offset)
                     time.sleep(0.3)
+    if surface.get("fixed") and isinstance(bottom, int | float) and math.isfinite(bottom):
+        # A sticky surface can start far below the top of its section, so the section's top does not show it.
+        _scroll_to(ref_session, scroll_y)
+        time.sleep(0.3)
+        lower = _sticky_offset(ref_session, selector, names, scroll_y, float(bottom))
+        if lower is not None:
+            # It can arrive empty and draw only further down.
+            drawing = _late_surface_offset(ref_session, names or [selector], float(bottom), out_root / "gpu" / slug / "sticky", lower, LINE_MIN_DRAWN)
+            result.update(captureScrollY=drawing[0] if drawing else lower, belowSectionTop=True)
+            if drawing is None:
+                result.update(verdict="incomplete", reason="UNMEASURABLE: the surface was not seen to draw at any offset of its section")
+                return result
+            scroll_y, selector = drawing
+            for offset in range(DEFAULT_VIEWPORT_HEIGHT, int(scroll_y), DEFAULT_VIEWPORT_HEIGHT):
+                _scroll_to(impl_session, offset)
+                time.sleep(0.3)
     # Both pages arrive and are photographed together: an entrance that has ended on one side is not a difference.
     _both(partial(_scroll_to, ref_session, scroll_y), partial(_scroll_to, impl_session, scroll_y))
     time.sleep(0.3)

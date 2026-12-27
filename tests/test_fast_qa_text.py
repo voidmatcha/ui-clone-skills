@@ -327,3 +327,30 @@ try {
     result = json.loads(done.stdout)
     assert result["heights"][0] > result["heights"][1]
     assert result["reachedEnd"] is reached
+
+
+def _clock(start_s: float, *, zone_s: int = 3600, runs: float = 1, label: str = "local time") -> dict[str, Any]:
+    """A page with a clock, sampled every half second from `start_s` seconds after midnight."""
+    capture = _capture(["Hero", ""])
+    capture["samples"], capture["sampleTimes"] = [], []
+    for step in range(8):
+        shown = int(start_s + zone_s + runs * step / 2)
+        text = f"{label}{shown // 3600:02d}:{shown // 60 % 60:02d}:{shown % 60:02d} (GMT+1)"
+        capture["samples"].append([_record("Hero", slot="h1"), _record(text, slot="p")])
+        capture["sampleTimes"].append((start_s + step / 2) * 1000)
+    capture["records"] = capture["samples"][-1]
+    capture["blocks"] = [record["text"] for record in capture["records"]]
+    return capture
+
+
+@pytest.mark.parametrize(("clone", "status"), [
+    ({}, "pass"), ({"runs": 0}, "fail"), ({"runs": -1}, "fail"), ({"runs": 3}, "fail"), ({"zone_s": 7200}, "fail"), ({"zone_s": 46800}, "fail"), ({"label": "time"}, "fail"),
+])
+def test_a_running_clock_matches_only_a_clock_that_tells_the_same_time(clone: dict[str, Any], status: str) -> None:
+    assert qa_text.compare_text(_clock(10000), _clock(10004, **clone))["status"] == status
+
+
+def test_a_clock_without_sample_times_is_compared_as_text() -> None:
+    ref, impl = _clock(10000), _clock(10004)
+    del impl["sampleTimes"]
+    assert qa_text.compare_text(ref, impl)["status"] == "fail"

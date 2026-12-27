@@ -1521,7 +1521,10 @@ def main(argv: list[str] | None = None) -> int:
     if manifest.get("entrySurvey", {}).get("reviewRequired"):
         print(f"Entry survey: {manifest['entrySurvey']['action']}. Review entry-survey.json before building.")
         if manifest["entrySurvey"]["action"] == "review-controls" and not manifest["entrySurvey"].get("reviewCandidates"):
-            print("Entry survey: no decline or entry option was recognized by its label. Read the controls in observations[].findings.")
+            links = entry_survey.decline_links(manifest["entrySurvey"])
+            print(f"Entry survey: no decline button, but a control that is not a button says so: {'; '.join(links)}. Check that it does not leave the page."
+                  if links else
+                  "Entry survey: no decline or entry option was recognized by its label. Read the controls in observations[].findings.")
     media = manifest.get("brokenMedia") or {}
     reach = manifest.get("ownScroll")
     if reach:

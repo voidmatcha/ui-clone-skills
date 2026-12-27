@@ -82,7 +82,7 @@ def test_stop_blocks_once_when_fast_qa_missing(tmp_path: Path) -> None:
     _mark(ref)
     r = run_hook("ui_clone.hooks.default_done", _stop_payload(), env=_stop_env(tmp_path))
     assert _blocked(r.stdout), r.stdout[:400]
-    assert "fast QA has not been run" in r.stdout
+    assert "fast QA has not been run" in r.stdout and "wait for it" in r.stdout
 
 
 def test_stop_blocks_when_fast_qa_failing(tmp_path: Path) -> None:

@@ -98,16 +98,30 @@ def first_visit(browser: Any, width: int) -> list[dict[str, Any]]:
     return rows
 
 
+DECLINE = re.compile(r"(?:decline|deny|reject|refuse)(?: all)?(?: cookies)?")
+
+
+def _label(row: dict[str, Any]) -> str:
+    return str(row.get("label", "")).strip().casefold()
+
+
+def decline_links(survey: dict[str, Any]) -> list[str]:
+    """Decline labels on something other than a button in the last look at the first visit. A link may leave the page."""
+    looks = [row for row in survey.get("observations", []) if row.get("phase") != "sweep"]
+    return [f"{row.get('label')} ({row.get('selector')})" for row in (looks[-1].get("findings", []) if looks else [])
+            if row.get("kind") == "consent" and row.get("control") and not row.get("button") and DECLINE.fullmatch(_label(row))]
+
+
 def _candidate(row: dict[str, Any]) -> str | None:
     """Prioritize unambiguous first-visit alternatives for review, never for dispatch."""
     if row.get("button") is not True or row.get("hit") is not True or row.get("conflictingLabel"):
         return None
-    label = str(row.get("label", "")).strip().casefold()
+    label = _label(row)
     if row["kind"] == "entry" and label in {"enter without cookies", "enter without tracking"}:
         return label.replace(" ", "-")
     if row["kind"] == "entry" and label in {"enter without sound", "enter silently"} and not row.get("privacy"):
         return "enter-silently"
-    if row["kind"] == "consent" and re.fullmatch(r"(?:decline|deny|reject|refuse)(?: all)?(?: cookies)?", label):
+    if row["kind"] == "consent" and DECLINE.fullmatch(label):
         return "decline"
     return None
 

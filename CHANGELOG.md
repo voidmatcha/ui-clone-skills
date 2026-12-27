@@ -201,6 +201,21 @@
 
 - Fill the title, tags, child counts and text of the teardown.
 
+- Compare the text around a running clock in `qa`. Both pages must show a
+  clock that keeps time and tells the same time. A stopped clock, a wrong
+  time zone or a counter still fails.
+
+- Scroll `qa` to where a sticky canvas draws most when it starts below the
+  top of its section. It used to be measured where it was not on screen. A
+  canvas that never draws there stays unmeasurable.
+
+- Report `clone-part` in `held` when the window as a whole is within the QA
+  limits but a part visibly differs. Two missing heading lines used to be
+  called `clone-small`, as was a difference of a few edge pixels.
+
+- Name a decline option that is a link in the entry survey message, and say
+  in the stop message to wait for a `qa` run that is in progress.
+
 ## [0.9.2] - 2026-12-25
 
 - Rewrite the README in four languages around what a new visitor needs first,

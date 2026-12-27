@@ -496,7 +496,8 @@ with the page clock held, equal frames and each film in view at the same time.
 | Cause | Meaning | Next step |
 |---|---|---|
 | `conditions` | The pages match within the QA limits under equal conditions | Do not change the clone for this score |
-| `clone-small` | Each page repeats itself, but the two differ by less than the QA limits | Look inside `box`. A word moved by 300 px can stay within the limits |
+| `clone-part` | The whole window is within the QA limits, but more differs than between two visits to one page | Open the pictures at `box`. A missing or moved heading looks like this |
+| `clone-small` | Each page repeats itself, and the two differ by no more than two visits to one page may | Look inside `box` when the part matters, such as a small label |
 | `clone` | Each page repeats itself, but the two differ | Repair what `box` shows |
 | `not-held` | A page differs from itself, or a film, font, image or offset was not equal | The cause is open. Read the listed problem |
 
@@ -514,7 +515,7 @@ that draws three values in one helper gets others than a page that asks in three
 scrolling runs outside the held clock, so its path cannot be compared. Some pages draw their own scroll in a window as
 high as the screen, and no offset moves them: `--wheel 1400,2800` turns a real mouse wheel that far on
 both pages. `--click` presses one selector on both
-pages first, such as a consent button. The exit code is 0 for `conditions`, 3 for `clone` and `clone-small`,
+pages first, such as a consent button. The exit code is 0 for `conditions`, 3 for `clone`, `clone-part` and `clone-small`,
 2 for `not-held`, and 1 when the pages could not be read. The command explains a slice. It
 changes no QA score, verdict or completion.
 

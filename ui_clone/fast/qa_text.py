@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -333,11 +334,12 @@ _COLLECT_JS = r"""(() => {
     });
     // The tree walker already visits text in document order.
     const records = entries.map(({ anchor, ...entry }) => entry);
-    state.samples.push({ records });
+    state.samples.push({ records, atMs: Date.now() });
     return JSON.stringify({
       blocks: records.map(({ text }) => text),
       records,
       samples: state.samples.map(({ records: sample }) => sample),
+      sampleTimes: state.samples.map(({ atMs }) => atMs),
       phaseSampleStartIndex: state.phaseSampleStartIndex,
       blockCount: records.length,
       actualUrl: location.href,
@@ -653,6 +655,54 @@ def _without_blinking(capture: dict[str, Any], pairs: set[tuple[str, str]]) -> d
             "samples": [[same(record) for record in sample] for sample in capture["samples"]]}
 
 
+CLOCK = re.compile(r"(?<![\d:])(\d{1,2}):([0-5]\d):([0-5]\d)(?![\d:])")
+# A page may draw a second late, and each page rounds its own.
+CLOCK_SLACK_S = 2.0
+
+
+def _apart(first: float, second: float) -> float:
+    """Seconds between two times of day."""
+    gap = abs(first - second) % 86400
+    return min(gap, 86400 - gap)
+
+
+def _live_clocks(capture: dict[str, Any]) -> dict[str, float]:
+    """Texts with a clock that runs, as the text around it and how far it is from the time of its samples.
+
+    One slot must show at least two times, all of them equally far from the
+    computer's clock. A stopped clock or a counter does not do that.
+    """
+    times = capture.get("sampleTimes")
+    if not isinstance(times, list) or len(times) != len(capture["samples"]):
+        return {}
+    shown: dict[tuple[str, str], list[tuple[str, float]]] = {}
+    for at, sample in zip(times, capture["samples"]):
+        for record in sample:
+            found = CLOCK.findall(record["text"])
+            if len(found) == 1:
+                hours, minutes, seconds = (int(part) for part in found[0])
+                ahead = hours * 3600 + minutes * 60 + seconds - at / 1000
+                shown.setdefault((record["slot"], CLOCK.sub("<clock>", record["text"])), []).append((record["text"], ahead % 86400))
+    clocks: dict[str, float] = {}
+    broken: set[str] = set()
+    for (_, around), rows in shown.items():
+        if len({text for text, _ in rows}) < 2 or any(_apart(ahead, rows[0][1]) > CLOCK_SLACK_S for _, ahead in rows) \
+                or _apart(clocks.get(around, rows[0][1]), rows[0][1]) > CLOCK_SLACK_S:
+            broken.add(around)
+        clocks[around] = rows[0][1]
+    return {around: ahead for around, ahead in clocks.items() if around not in broken}
+
+
+def _without_clocks(capture: dict[str, Any], around: set[str]) -> dict[str, Any]:
+    def same(text: str) -> str:
+        bare = CLOCK.sub("<clock>", text)
+        return bare if bare in around else text
+    def calm(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{**record, "text": same(record["text"])} for record in records]
+    return {**capture, "blocks": [same(text) for text in capture["blocks"]], "records": calm(capture["records"]),
+            "samples": [calm(sample) for sample in capture["samples"]]}
+
+
 def _scroll_catalog(
     capture: dict[str, Any],
 ) -> tuple[Counter[str], dict[tuple[str, ...], set[tuple[str, ...]]]]:
@@ -726,6 +776,12 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
             )
     phase: dict[str, Any] = {"accepted": False, "reason": "exact-match"}
     ref_page, impl_page = ref, impl
+    if not violations:
+        ref_clocks, impl_clocks = _live_clocks(ref), _live_clocks(impl)
+        running = {around for around, ahead in ref_clocks.items()
+                   if around in impl_clocks and _apart(ahead, impl_clocks[around]) <= CLOCK_SLACK_S}
+        if running:
+            ref, impl = _without_clocks(ref, running), _without_clocks(impl, running)
     if not violations and (blinking := _blinking(ref) & _blinking(impl)):
         ref, impl = _without_blinking(ref, blinking), _without_blinking(impl, blinking)
     if not violations:

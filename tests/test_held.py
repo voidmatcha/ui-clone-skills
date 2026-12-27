@@ -77,7 +77,7 @@ def test_ssim_and_changed_pixels_must_both_agree(tmp_path: Path, monkeypatch: py
 
 
 def test_a_small_remaining_difference_is_disclosed_with_its_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _results(monkeypatch, EQUAL, {"diffFraction": 0.01, "ssim": 0.99, "changedPixels": 9, "box": [1, 2, 3, 4]})
+    _results(monkeypatch, EQUAL, {"diffFraction": held.HELD_DIFF, "ssim": held.HELD_SSIM, "changedPixels": 9, "box": [1, 2, 3, 4]})
     row = held.explain(shots(tmp_path, SAME))
     assert (row["cause"], row["differenceRemains"]) == ("clone-small", True)
     assert row["explanation"].startswith(held.EXPLANATION["clone-small"]) and "[1, 2, 3, 4]" in row["explanation"]
@@ -90,7 +90,8 @@ def test_ssim_is_measured_from_the_two_pictures(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("ssim", "diff", "cause"), [
-    (held.DEFAULT_SSIM_THRESHOLD, held.DEFAULT_SLICE_THRESHOLD, "clone-small"),
+    (held.DEFAULT_SSIM_THRESHOLD, held.DEFAULT_SLICE_THRESHOLD, "clone-part"),
+    (held.HELD_SSIM - 1e-5, 0.001, "clone-part"), (1.0, held.HELD_DIFF + 1e-5, "clone-part"), (held.HELD_SSIM, held.HELD_DIFF, "clone-small"),
     (held.DEFAULT_SSIM_THRESHOLD - 1e-5, 0.0, "clone"), (1.0, held.DEFAULT_SLICE_THRESHOLD + 1e-5, "clone"),
 ])
 def test_the_limits_are_the_ones_qa_uses(
@@ -281,7 +282,7 @@ document.title=new Date().toISOString();</script>"""
     assert cause("same")[0] == "not-held"
     assert cause("same", "--same-random") == ("conditions", False)
     # The title moved 300 px. That is within the QA limits for a whole screen, so the row must say it.
-    assert cause("moved", "--same-random") == ("clone-small", True)
+    assert cause("moved", "--same-random") == ("clone-part", True)
 
 
 @pytest.mark.skipif(not CHROMIUM or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")

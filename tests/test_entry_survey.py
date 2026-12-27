@@ -251,5 +251,7 @@ def test_first_visit_options_exclude_opt_in_and_preserve_ambiguity() -> None:
         {"option": "enter-without-cookies", "observation": 0, "finding": 1, "needsSelector": False},
         {"option": "decline", "observation": 0, "finding": 4, "needsSelector": True},
     ]
+    first["findings"][3].update(control=True, selector="a.no")
+    assert entry_survey.decline_links(entry_survey.plan([first])) == ["Deny (a.no)"]
     first["scanLimited"] = True
     assert not entry_survey.plan([first])["reviewCandidates"]
