@@ -73,6 +73,15 @@ def _stayed_twins(row: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[
             if other.get("exitMs") is None and (twin := _names(other)) is not None and _covers(names, twin)]
 
 
+def _copies_that_stayed(row: dict[str, Any], rows: list[dict[str, Any]]) -> int:
+    """How many equal layers were there before this one came and stayed for a second after it had left."""
+    names, first, left = _names(row), row.get("firstSeenMs"), row.get("exitMs")
+    if names is None or not isinstance(first, int | float) or not isinstance(left, int | float):
+        return 0
+    spans = [(other.get("firstSeenMs"), other.get("lastSeenMs")) for other in rows if other.get("exitMs") is None and _names(other) == names]
+    return sum(isinstance(start, int | float) and isinstance(end, int | float) and start < first and end >= left + 1000 for start, end in spans)
+
+
 REMAINING = r"""(() => { const rows = __ROWS__; return rows.map(({selector, area, classes}) => {
   let nodes = []; try { nodes = [...document.querySelectorAll(selector)]; } catch (_) { return []; }
   const found = new Map();
@@ -176,7 +185,7 @@ def probe(tmp_dir: Path) -> str:
             rows = [row for row in rows[:24] if isinstance(row, dict)]
             stacked = _stacked_layers(rows)
             kept = _kept_layers(data, rows)
-            selectors = [{"selector": row["selector"], "identity": row.get("identity"), "stayed": _stayed_twins(row, rows),
+            selectors = [{"selector": row["selector"], "identity": row.get("identity"), "stayed": _stayed_twins(row, rows), "copies": _copies_that_stayed(row, rows),
                           "remaining": _remaining(row), "noted": bool(row.get("remaining")),
                           "reconHistory": _history(data, row)}
                          for index, row in enumerate(rows) if index not in stacked
@@ -211,6 +220,13 @@ PROBE = r"""(() => {
     const tags = Array.from(el.children || []).map(child => child.tagName.toLowerCase());
     return JSON.stringify(tags) === JSON.stringify(identity.childTags);
   }
+  // The reference kept these layers. One is over when it is clear, lets the pointer through
+  // and the page is older than the last cover was on the reference.
+  const kept = __KEPT_LAYERS__;
+  const clear = el => { const s = getComputedStyle(el);
+    return s.pointerEvents === 'none' && s.backgroundImage === 'none' && /^(?:transparent|rgba\(.*, 0\))$/.test(s.backgroundColor) &&
+      (!s.backdropFilter || s.backdropFilter === 'none'); };
+  const introOver = kept.after !== null && performance.now() >= kept.after + 1000;
   for (const row of __OBSERVED_SELECTORS__) {
     const selector = row.selector;
     try {
@@ -227,6 +243,8 @@ PROBE = r"""(() => {
             other.classes.length === names.length && other.classes.every(name => names.includes(name)))) continue;
         if (row.identity && names.length === (row.identity.classes || []).length &&
             seen < innerWidth * innerHeight * row.remaining.smallerThan) continue;
+        // The page showed a second copy of a layer for a while. What is left is the layer that was there before.
+        if (introOver && matches.length <= row.copies && clear(el)) continue;
         const matchesIdentity = identityMatches(el, row.identity);
         if (matchesIdentity === true) {
           // A selector that now names several elements cannot say which one was the
@@ -246,13 +264,7 @@ PROBE = r"""(() => {
   const candidates = new Set([...observed, ...ambiguous.keys(), ...document.querySelectorAll(
     '[id*="load" i],[class*="load" i],[id*="splash" i],[class*="splash" i],' +
     '[data-loader],[data-loading],[data-preloader],[data-splash]')]);
-  // The reference kept these layers. One is over when it is clear, lets the pointer through
-  // and the page is older than the last cover was on the reference.
-  const kept = __KEPT_LAYERS__;
-  const clear = el => { const s = getComputedStyle(el);
-    return s.pointerEvents === 'none' && s.backgroundImage === 'none' && /^(?:transparent|rgba\(.*, 0\))$/.test(s.backgroundColor) &&
-      (!s.backdropFilter || s.backdropFilter === 'none'); };
-  const keptLayers = kept.after === null || performance.now() < kept.after + 1000 ? [] :
+  const keptLayers = !introOver ? [] :
     [...candidates].filter(el => !observed.has(el) && clear(el) && kept.identities.some(identity => identityMatches(el, identity) === true));
   for (const el of candidates) {
     const cs = getComputedStyle(el), r = el.getBoundingClientRect();

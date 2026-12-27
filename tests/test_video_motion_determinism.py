@@ -405,6 +405,19 @@ def test_wrapper_behavior_skips_compare_for_dispatch_only_scroll_state(
     assert not calls.exists(), "full-frame compare must not run for dispatchOnly target-local state"
 
 
+def test_wrapper_goes_on_when_only_the_reference_is_unstable(tmp_path: Path) -> None:
+    ref = tmp_path / "ref"
+    _write_wrapper_motion_ref(ref, dispatch_only=True)
+    traj, compare = _write_fake_motion_scripts(tmp_path)
+    traj.write_text("#!/usr/bin/env bash\necho '⚪ 1 sample point(s) unmeasurable'\nexit 3\n")
+    calls = tmp_path / "compare.calls"
+    env = dict(os.environ, UI_CLONE_VMC_TRAJECTORY_SCRIPT=str(traj), UI_CLONE_VMC_COMPARE_SCRIPT=str(compare), UI_CLONE_FAKE_COMPARE_CALLS=str(calls))
+    subprocess.run(["bash", str(WRAPPER), "https://example.test", "http://impl.test", "stub", str(ref)], capture_output=True, text=True, timeout=30, env=env)
+    result = (ref / "transitions" / "video-motion-result.txt").read_text()
+    assert calls.read_text().count("called") == 1, result
+    assert "⚪ trajectory pre-filter" in result and "pre-filter FAILED" not in result and "✅ Scroll-driven motion" in result
+
+
 def test_wrapper_behavior_runs_compare_for_non_dispatch_scroll_state(
     tmp_path: Path,
 ) -> None:

@@ -390,6 +390,13 @@ def test_a_loader_element_that_the_page_keeps_is_over_when_it_is_clear(tmp_path:
 <div id="preloader" class="wrap"><div class="preloader-logo">Logo</div>{extra}</div>"""
     cases = [(seen, "", "", 1500, True), (seen, "", "", 0, False), (never, "", "", 1500, False), (seen, "background:white", "", 1500, False),
              (seen, "pointer-events:auto", "", 1500, False), (seen, "", '<div class="preloader-cover"></div>', 1500, False)]
+    # A second copy of a logo layer came and went. The first one stays for good.
+    def copied(first_seen: float) -> dict[str, Any]:
+        return {**seen, "overlays": [*never["overlays"], {**_layer(["logo"], None), "firstSeenMs": first_seen, "lastSeenMs": 5000.0},
+                                     {**_layer(["logo"], 300.0), "firstSeenMs": 200.0, "lastSeenMs": 280.0}]}
+    logo = '</div><style>.logo{{position:fixed;inset:0;pointer-events:none;{}}}</style><div class="logo"><picture></picture>'
+    cases += [(copied(100.0), "", logo.format(""), 1500, True), (copied(100.0), "", logo.format(""), 0, False),
+              (copied(100.0), "", logo.format("background:white"), 1500, False), (copied(250.0), "", logo.format(""), 1500, False)]
     plan = []
     for index, (data, style, extra, wait, _) in enumerate(cases):
         folder = tmp_path / str(index)

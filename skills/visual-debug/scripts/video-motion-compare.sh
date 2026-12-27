@@ -419,6 +419,11 @@ if [ "$PRE_FILTER" = "1" ] \
       echo "Wrote $RESULT (structural trajectory closeout)"
       exit 0
     fi
+  elif [ "$TRAJECTORY_EXIT" -eq 3 ]; then
+    {
+      echo "⚪ trajectory pre-filter: the reference differs from itself at some positions, the others match — the dense scroll comparison follows"
+      echo
+    } >> "$RESULT"
   else
     if [ "$TRAJECTORY_EXIT" -eq 124 ] || [ "$TRAJECTORY_EXIT" -ge 128 ]; then
       {

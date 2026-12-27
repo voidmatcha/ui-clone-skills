@@ -651,6 +651,7 @@ fi
 
 FAIL_COUNT=0
 PASS_COUNT=0
+FAILED_POINTS=""
 
 for pct in $TRAJECTORY_POINTS; do
   settle_scroll_fraction "$pct"
@@ -720,17 +721,56 @@ for pct in $TRAJECTORY_POINTS; do
   else
     STATUS="❌"
     FAIL_COUNT=$((FAIL_COUNT + 1))
+    FAILED_POINTS="$FAILED_POINTS $pct:$AE_PER_MPX"
   fi
 
   printf "| %s%% | %s | %s | %s |\n" "$pct" "$AE" "$AE_PER_MPX" "$STATUS" >> "$REPORT"
 done
 
+# A page may tilt cards at random or run a marquee, so two visits to it differ. Visit the reference again, scroll
+# it through the same points and compare it with its first pictures where the implementation failed.
+UNSTABLE_COUNT=0
+recheck_reference() {
+  local pct failed ae per_mpx again last="${FAILED_POINTS##* }"
+  mkdir -p "$OUT_DIR/ref-again"
+  ab_open_at_viewport "$SESSION_REF" "$ORIG_URL" "$VIEW_W" "$VIEW_H" "$((WAIT_REF / 1000))" || return 0
+  if [ -n "$ENTRY_KEY" ]; then
+    ab_scroll_entry "$ENTRY_QA" "$ORIG_URL" "$IMPL_URL" "$VIEW_W" \
+      "$ENTRY_KEY" "$SESSION_REF" ref "$OUT_DIR/entry/ref-again" || return 0
+  fi
+  agent-browser --session "$SESSION_REF" eval "$MASK_JS" >/dev/null 2>&1 || true
+  for pct in $TRAJECTORY_POINTS; do
+    settle_scroll_fraction "$pct"
+    failed="$(printf '%s\n' $FAILED_POINTS | awk -F: -v p="$pct" '$1 == p { print $2 }')"
+    if [ -n "$failed" ]; then
+      again="$OUT_DIR/ref-again/${pct}.png"
+      agent-browser --session "$SESSION_REF" screenshot "$OUT_DIR/ref-again/.warmup.png" >/dev/null || return 0
+      sleep 0.1
+      agent-browser --session "$SESSION_REF" screenshot "$again" >/dev/null || return 0
+      ae=$(magick compare -metric AE -fuzz "$FUZZ" "$OUT_DIR/ref/${pct}.png" "$again" null: 2>&1 || true)
+      ae=$(echo "$ae" | head -1 | awk '{ if ($1 ~ /^[0-9.eE+-]+$/) printf "%.0f", $1 }')
+      [ -z "$ae" ] || ae=$(_ae_normalize "$ae")
+      per_mpx=$(awk -v ae="${ae:-0}" -v w="$REF_W" -v h="$REF_H" 'BEGIN { printf "%.0f", ae / (w * h / 1000000) }')
+      if [ "$per_mpx" -gt "$TRAJECTORY_AE_PER_MPX_MAX" ] && [ $((failed * 2)) -le $((per_mpx * 3)) ]; then
+        UNSTABLE_COUNT=$((UNSTABLE_COUNT + 1)); FAIL_COUNT=$((FAIL_COUNT - 1))
+        awk -v row="| $pct% |" -v own="$per_mpx" 'index($0, row) == 1 { sub(/❌ \|$/, "⚪ unmeasurable: two visits to the reference differ by " own " |") } { print }' \
+          "$REPORT" > "$REPORT.new" && mv "$REPORT.new" "$REPORT"
+      fi
+    fi
+    [ "$pct" != "${last%%:*}" ] || return 0
+  done
+}
+if [ -n "$FAILED_POINTS" ] && [ -z "${UI_CLONE_AUTOPLAY_PLAN:-}" ]; then recheck_reference; fi
+
 {
   echo
+  if [ "$UNSTABLE_COUNT" -gt 0 ]; then
+    echo "⚪ $UNSTABLE_COUNT sample point(s) unmeasurable — the reference differs from itself there about as much as the implementation does; never a pass"
+  fi
   if [ "$FAIL_COUNT" -eq 0 ]; then
-    echo "✅ all $PASS_COUNT sample points within ceiling"
+    [ "$UNSTABLE_COUNT" -gt 0 ] && echo "✅ the other $PASS_COUNT sample points are within ceiling" || echo "✅ all $PASS_COUNT sample points within ceiling"
   else
-    echo "❌ $FAIL_COUNT/$((PASS_COUNT + FAIL_COUNT)) sample point(s) exceeded ceiling — trajectory diverges"
+    echo "❌ $FAIL_COUNT/$((PASS_COUNT + FAIL_COUNT + UNSTABLE_COUNT)) sample point(s) exceeded ceiling — trajectory diverges"
     echo "Inspect diffs in $OUT_DIR/diff/ and tighten the scrub/easing parameters."
     RANGE_GAP=$((REF_HEIGHT - IMPL_HEIGHT))
     if [ "${RANGE_GAP#-}" -ge 1 ] && [ "${RANGE_GAP#-}" -le 4 ]; then
@@ -741,6 +781,7 @@ done
 
 echo "Wrote $REPORT"
 if [ "$FAIL_COUNT" -eq 0 ]; then
+  [ "$UNSTABLE_COUNT" -eq 0 ] || exit 3  # nothing diverged, but not every point could be judged
   exit 0
 fi
 exit 1

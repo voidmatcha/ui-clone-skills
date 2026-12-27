@@ -30,7 +30,7 @@ def test_trajectory_realigns_fraction_after_layout_settles() -> None:
     assert "for _pass in 1 2 3" in helper
     assert helper.count("read_scroll_range") == 2
     assert helper.count("set_scroll_position") == 2
-    assert source.count('settle_scroll_fraction "$pct"') == 3
+    assert source.count('settle_scroll_fraction "$pct"') == 4  # three modes and the second visit to the reference
 
 
 def test_trajectory_keeps_slides_visible_when_only_clone_names_the_wrapper() -> None:

@@ -45,6 +45,7 @@ CLICK_SETUP_RE = re.compile(
 )
 TRAJECTORY_FAIL_RE = re.compile(
     r"^\|\s*([0-9]+(?:\.[0-9]+)?)%\s*\|[^\n]*(?:❌|⚠️|ERROR)", re.MULTILINE)
+TRAJECTORY_UNSTABLE_RE = re.compile(r"^⚪ (\d+) sample point\(s\) unmeasurable", re.MULTILINE)
 TRAJECTORY_SUMMARY_FAIL_RE = re.compile(r"^❌ \d+/\d+ sample point\(s\) exceeded ceiling", re.MULTILINE)
 VIDEO_RESULT_RE = re.compile(
     r"^❌\s+(?P<target>Splash / intro|Scroll-driven motion)\s+"
@@ -465,6 +466,10 @@ def _scroll_status(ref_dir: Path, text: str) -> tuple[dict[str, Any], list[str]]
     trajectory = _read_text(ref_dir / "transitions" / "trajectory-result.txt") or ""
     if TRAJECTORY_FAIL_RE.search(trajectory) or TRAJECTORY_SUMMARY_FAIL_RE.search(trajectory):
         problems.append("motion scroll: trajectory sample exceeded the AE ceiling")
+    unstable = TRAJECTORY_UNSTABLE_RE.search(trajectory)
+    if unstable and not problems:
+        unjudged = f"motion scroll: the reference differs from itself at {unstable[1]} trajectory position(s)"
+        return _family("incomplete", unjudged), [unjudged]
     try:
         if scroll_input.declarations(ref_dir / "transition-spec.json"):
             state, detail = scroll_input.coverage(ref_dir / "transition-spec.json", ref_dir / "transitions/video-motion")
