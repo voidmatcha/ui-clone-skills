@@ -247,6 +247,10 @@
   come to rest at the same place further down. `qa` stopped at the first such
   place before. A clone that rests elsewhere is still unmeasurable from there.
 
+- Hold autoplaying loops while a screen is compared, as script-played ones already
+  were. A page that restarts its paused films every few seconds left those
+  screens unmeasurable.
+
 - Say that the clone lacks a snap or scroll takeover when only the
   reference moved on from a scroll offset. The report blamed the driver.
 - Warn in recon and the teardown when most pictures and films did not load.

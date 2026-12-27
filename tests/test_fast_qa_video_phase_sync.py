@@ -386,6 +386,43 @@ def test_script_reels_match_only_when_the_film_is_the_same(tmp_path: Path) -> No
             browser(name, "close")
 
 
+@pytest.mark.skipif(not os.environ.get("UI_CLONE_CHROMIUM_PATH") or shutil.which("ffmpeg") is None
+                    or shutil.which("agent-browser") is None, reason="needs ffmpeg, agent-browser and UI_CLONE_CHROMIUM_PATH")
+def test_a_page_that_restarts_its_paused_films_is_still_compared(tmp_path: Path) -> None:
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=200x120:rate=30:duration=6",
+                    "-pix_fmt", "yuv420p", "-g", "15", str(tmp_path / "film.mp4")], check=True, timeout=60)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:size=200x120:rate=30:duration=6",
+                    "-pix_fmt", "yuv420p", "-g", "15", str(tmp_path / "other.mp4")], check=True, timeout=60)
+    sessions = {name: f"revive-{os.getpid()}-{name}" for name in ("film", "copy", "other")}
+
+    def browser(name: str, *args: str) -> str:
+        return subprocess.run(["agent-browser", "--session", sessions[name], *args],
+                              check=True, capture_output=True, text=True, timeout=60).stdout
+
+    def compare(name: str) -> dict[str, Any]:
+        out = tmp_path / f"out-{name}"
+        out.mkdir()
+        return qa.capture_and_compare_slice(
+            sessions["film"], sessions[name], 0, width=640, slice_dir=out, toggle=False,
+            gpu_selectors=[], gpu_surfaces=[], slice_threshold=0.03, ssim_threshold=0.90)
+
+    try:
+        for name in sessions:
+            page = tmp_path / f"{name}.html"
+            page.write_text(f"""<body style="margin:0"><video src="{'other' if name == 'other' else 'film'}.mp4" width="600" height="360" autoplay loop muted playsinline></video>
+<script>const film = document.querySelector('video'); setInterval(() => {{ if (film.paused) film.play().catch(() => {{}}); }}, 50)</script>""", encoding="utf-8")
+            browser(name, "--allow-file-access", "open", page.as_uri())
+            browser(name, "set", "viewport", "640", "480")
+        same, other = compare("copy"), compare("other")
+        assert same["pass"] is True and same["videoPhaseSync"]["status"] == "synced"
+        assert other["pass"] is False and other.get("status") != "unmeasurable"  # Another film is still a failure.
+        time.sleep(0.4)
+        assert "false" in browser("film", "eval", "document.querySelector('video').paused")  # The page has its film back.
+    finally:
+        for name in sessions:
+            browser(name, "close")
+
+
 @pytest.mark.skipif(not os.environ.get("UI_CLONE_CHROMIUM_PATH") or shutil.which("agent-browser") is None,
                     reason="needs agent-browser and UI_CLONE_CHROMIUM_PATH")
 def test_layers_that_follow_the_pointer_are_compared_at_one_position(tmp_path: Path) -> None:

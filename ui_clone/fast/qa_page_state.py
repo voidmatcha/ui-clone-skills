@@ -130,24 +130,25 @@ def _scripted_reels_mismatch(refs: list[dict[str, Any]], impls: list[dict[str, A
     return None
 
 
-# Sessions whose script-driven reels are held for the current slice.
+# Sessions with reels that the page may not restart during the current slice.
 _FILM_HOLDS: set[str] = set()
+# Pages restart paused films on a timer or on `pause`. While held, `play()` does nothing.
+_FILM_HOLD_JS = """if (!window.__uiCloneFilmHold) {
+        const proto = HTMLMediaElement.prototype; const play = proto.play; const held = new Set();
+        window.__uiCloneFilmHold = {play, held, resume: new Set()};
+        proto.play = function () { return held.has(this) ? Promise.resolve() : play.call(this); };
+      }"""
 
 
 def _hold_scripted_reels(session: str, indexes: list[int]) -> None:
     """Keep the page from restarting these reels until they are released."""
     _FILM_HOLDS.add(session)
     _eval_text(session, """(() => {
-      const proto = HTMLMediaElement.prototype;
-      if (!window.__uiCloneFilmHold) {
-        const play = proto.play; const held = new Set();
-        window.__uiCloneFilmHold = {play, held};
-        proto.play = function () { return held.has(this) ? Promise.resolve() : play.call(this); };
-      }
-      const videos = ALL_VIDEOS;
-      for (const index of INDEXES) if (videos[index]) window.__uiCloneFilmHold.held.add(videos[index]);
+      HOLD
+      const videos = ALL_VIDEOS; const hold = window.__uiCloneFilmHold;
+      for (const index of INDEXES) if (videos[index]) { hold.held.add(videos[index]); hold.resume.add(videos[index]); }
       return true;
-    })()""".replace("ALL_VIDEOS", _ALL_VIDEOS_JS).replace("INDEXES", json.dumps(indexes)))
+    })()""".replace("HOLD", _FILM_HOLD_JS, 1).replace("ALL_VIDEOS", _ALL_VIDEOS_JS).replace("INDEXES", json.dumps(indexes)))
 
 
 def _release_scripted_reels(session: str) -> None:
@@ -157,7 +158,7 @@ def _release_scripted_reels(session: str) -> None:
     _eval_text(session, """(() => {
       const hold = window.__uiCloneFilmHold; if (!hold) return false;
       HTMLMediaElement.prototype.play = hold.play; delete window.__uiCloneFilmHold;
-      for (const video of hold.held) if (video.isConnected) video.play().catch(() => {});
+      for (const video of hold.resume) if (video.isConnected) video.play().catch(() => {});
       return true;
     })()""")
 
@@ -205,6 +206,10 @@ def _seek_looping_video(session: str, index: int, phase: float) -> dict[str, Any
         if (typeof video.requestVideoFrameCallback !== 'function') throw new Error('decoded frame callback unavailable');
         video.addEventListener('play', onResume);
         video.addEventListener('playing', onResume);
+        if (typeof HTMLMediaElement === 'function') {
+          HOLD
+          window.__uiCloneFilmHold.held.add(video);
+        }
         video.pause();
         if (!video.paused) {
           playbackResumed = true;
@@ -281,7 +286,8 @@ def _seek_looping_video(session: str, index: int, phase: float) -> dict[str, Any
           }
         }
       }
-    })()""".replace("ALL_VIDEOS", _ALL_VIDEOS_JS).replace("INDEX", str(index)).replace("PHASE", repr(phase))
+    })()""".replace("HOLD", _FILM_HOLD_JS, 1).replace("ALL_VIDEOS", _ALL_VIDEOS_JS).replace("INDEX", str(index)).replace("PHASE", repr(phase))
+    _FILM_HOLDS.add(session)
     try:
         value = _unwrap_eval_json(_eval_text(session, script))
     except Exception as exc:  # noqa: BLE001 - receipt carries browser failure
