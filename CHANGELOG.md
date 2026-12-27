@@ -305,7 +305,8 @@
   that draw random sizes on each load get the same random numbers.
 
 - Accept a text that `qa` caught twice in one sample while a slide handed
-  over to the next.
+  over to the next, and two carousels that turned in another order for one
+  sample.
 
 - Accept a count-up in `qa` that was read at other numbers on the two pages
   when it starts and ends at the same numbers in about the same time.

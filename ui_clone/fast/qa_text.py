@@ -565,12 +565,14 @@ def _handover_catalogs(capture: dict[str, Any]) -> set[tuple[str, ...]]:
     """Find states caught once while the page changed from one state to the next.
 
     Every text in such a sample stands at the same slot in the sample before or
-    after it, and those two differ. A text of its own is never a handover.
+    after it, and those two differ. A text of its own is never a handover. The
+    position among siblings does not count, because a carousel that adds the
+    next slide moves the others for that moment.
     """
     samples = capture["samples"][capture["phaseSampleStartIndex"]:]
     if any(len(_slotted(sample)) != len(sample) for sample in samples):
         return set()
-    rows = [[(r["slot"], r["text"]) for r in sample] for sample in samples]
+    rows = [[(re.sub(r":nth-of-type\(\d+\)", "", r["slot"]), r["text"]) for r in sample] for sample in samples]
     catalogs = [tuple(r["text"] for r in sample) for sample in samples]
     return {
         catalogs[i] for i in range(1, len(rows) - 1)

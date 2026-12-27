@@ -513,3 +513,20 @@ def test_a_count_up_may_pass_other_numbers_between_the_same_two(shown: list[str]
         capture["records"] = capture["samples"][-1]
         return {**capture, "phaseSampleStartIndex": 5}
     assert qa_text.compare_text(page(COUNT), page(shown))["status"] == status
+
+
+@pytest.mark.parametrize(("own", "status"), [("Slide one", "pass"), ("Slide 1", "fail")])
+def test_slides_that_move_among_their_siblings_for_one_sample_are_a_handover(own: str, status: str) -> None:
+    def page(states: list[tuple[str, str, str]]) -> dict[str, Any]:
+        """Each state: the news text, the slide and the position of the slide among its siblings."""
+        capture = _capture(["Hero", "News", "Slide"])
+        capture["samples"] = [[_record("Hero", slot="h1"), _record(news, slot="ul>li:nth-of-type(1)"),
+                               _record(slide, slot=f"ol>li:nth-of-type({at})")] for news, slide, at in states]
+        capture["records"] = capture["samples"][-1]
+        return {**capture, "blocks": [r["text"] for r in capture["records"]], "phaseSampleStartIndex": 0}
+    # The news changes a moment before the slide on one page, and together with it on the other.
+    before, after = ("News A", "Slide one", "1"), ("News B", "Slide two", "1")
+    ref = page([before, before, ("News B", own, "2"), after, after])
+    ref["samples"][2][2]["text"] = own
+    result = qa_text.compare_text(ref, page([before, before, before, after, after]))
+    assert result["status"] == status
