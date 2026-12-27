@@ -299,17 +299,18 @@
 - Recognize a decline button in more European languages in the entry survey.
 
 - Photograph a failed slice again with both page clocks held in `qa` when its
-  receipts show another image or film state on the two pages. A carousel
-  that turned between the two pictures used to fail a right clone, at
-  another offset on every run. The live scores stay in the report. Pages
-  that draw random sizes on each load get the same random numbers.
+  receipts show another image or film state on the two pages, and say whether
+  the pages match at that moment. This is a diagnosis. The slice still fails,
+  because a static picture of one slide matches at one moment too.
 
 - Accept a text that `qa` caught twice in one sample while a slide handed
   over to the next, and two carousels that turned in another order for one
   sample.
 
 - Accept a count-up in `qa` that was read at other numbers on the two pages
-  when it starts and ends at the same numbers in about the same time.
+  when it starts and ends at the same numbers, begins at about the same time,
+  takes about as long and rests only where the other page rests. A page read
+  every half second is too coarse to tell a stepped count from a smooth one.
 
 - Find the Python environment of shell checks when `HOME` is not set.
 

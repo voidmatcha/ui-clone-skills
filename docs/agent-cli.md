@@ -296,11 +296,11 @@ grid. Use peak frame error, signed changes and activity centers to locate
 differences. Sequential visits have no guaranteed phase alignment.
 
 A failing slice whose receipts show another image or film state on the two pages, as a
-carousel does, is photographed again with both page clocks held (`held_recheck.py`). It passes only when each page
-repeats itself, the pages differ no more than two visits to one page may, and the same comparison
-passes on those pictures. When both pages draw random numbers and the reference does not repeat itself, they are
-photographed once more with the same numbers, as with `held --same-random`. The row then says `gradedBy: held-clock` and keeps the live scores in `liveVisit`. The speed of
-the carousel is not verified by that. `UI_CLONE_QA_HELD=0` turns it off.
+carousel does, is photographed again with both page clocks held (`held_recheck.py`). This is a diagnosis:
+`heldRecheck.matches` in the row says whether the pages match at that one moment, and the slice keeps its verdict and scores.
+A static picture or slides in another order can match at one moment too, so check the order, speed and start yourself.
+When both pages draw random numbers and the reference does not repeat itself, they are
+photographed once more with the same numbers, as with `held --same-random`. `UI_CLONE_QA_HELD=0` turns it off.
 Fast QA calibrates each slice against a second same-session reference frame,
 which cannot see per-load randomness or time-based animation. A failing row
 that calibration left unwidened triggers K reference reloads per width (default 3,

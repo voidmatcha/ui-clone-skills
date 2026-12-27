@@ -304,7 +304,7 @@ def _budget_s(shots: int, intro_ms: int, settle_ms: int) -> int:
     return 120 + 20 * shots + len(VISITS) * (intro_ms + shots * settle_ms) // 100
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, quiet: bool = False) -> int:
     parser = argparse.ArgumentParser(prog="python -m ui_clone.fast held", description=__doc__,
                                      epilog="Exit code: 0 the pages match, 1 the capture failed, 2 a row could not be held equal, 3 the clone differs, even if within the QA limits.")
     parser.add_argument("ref_url")
@@ -397,6 +397,7 @@ def main(argv: list[str] | None = None) -> int:
     (out / "held.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     text = markdown(report)
     (out / "held.md").write_text(text, encoding="utf-8")
-    print(text)
+    if not quiet:
+        print(text)
     causes = {row["cause"] for row in rows}
     return 3 if causes & {"clone", "clone-part", "clone-small"} else 2 if "not-held" in causes else 0
