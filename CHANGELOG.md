@@ -52,6 +52,13 @@
 - A motion plan stays valid when QA gets the address that redirects to the recorded
   one, an unmeasurable scroll recording is no longer reported as a failure, and
   `held` says when a selector matches several elements.
+- The text check accepts a terminal that prints lines, clears and starts again when
+  both pages were seen doing so, even if one of them ended between two rounds.
+- The keyframe check reads a stylesheet from another origin when its server lets
+  anyone fetch it. A CDN stylesheet used to keep the row unmeasurable.
+- Recorders say which target they record. After the verdict they delete clips cut
+  from a kept recording, and the intro keeps only failing frames and a sample. One
+  target could take 300 MB.
 - Name a hover target by the words a visitor can read. A `<style>` inside a
   button used to be part of its name, so a clone that keeps that style in its
   stylesheet got `no matching hover target identity`.

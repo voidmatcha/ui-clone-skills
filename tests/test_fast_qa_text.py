@@ -611,3 +611,25 @@ def test_random_letters_while_a_text_appears_or_leaves_are_not_other_text() -> N
 def test_other_text_next_to_a_scramble_still_fails(clone: dict[str, Any]) -> None:
     ref = _scrambled_in("CONTACT QZ", "CONTACT UU", "COLZ")
     assert qa_text.compare_text(ref, clone)["status"] == "fail"
+
+
+def _terminal(visits: str, *, drop: int | None = None) -> dict[str, Any]:
+    """A terminal prints two lines, clears and starts again: ``2`` samples both lines, ``1`` the first, ``0`` none."""
+    capture = _capture(["Title", "Epoch 1", "Saved", "Outro"])
+    rows = [{**record, "tag": "DIV", "initialViewport": False} for record in capture["records"]]
+    capture["samples"] = [[row for index, row in enumerate(rows) if index in (0, 3) or index <= int(count)]
+                          for count in visits]
+    if drop is not None:
+        capture["samples"][drop:] = [[row for row in sample if row["text"] != "Saved"] for sample in capture["samples"][drop:]]
+    capture["records"] = capture["samples"][-1]
+    capture["blocks"] = [row["text"] for row in capture["records"]]
+    capture["phaseSampleStartIndex"] = len(visits) - 3
+    return capture
+
+
+def test_a_terminal_that_prints_and_clears_may_end_at_another_line() -> None:
+    ref = _terminal("0012220012220012222")
+    assert qa_text.compare_text(ref, _terminal("0012220012220012200"))["status"] == "pass"
+    # Away for good, seen to return only once, or never printed.
+    for other in (_terminal("0012220012220012222", drop=8), _terminal("0012222222220012200"), _terminal("0011110011110011100")):
+        assert qa_text.compare_text(ref, other)["status"] == "fail"

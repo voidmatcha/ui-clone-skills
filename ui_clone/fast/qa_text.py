@@ -920,7 +920,66 @@ def _cycle(capture: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]
                 "polarity": "present-absent-present" if first[1] else "absent-present-absent",
                 "absenceLength": absent_run[2],
             }
-    return None
+    return _repeated_cycle(capture, candidate)
+
+
+def _repeated_cycle(capture: dict[str, Any], candidate: dict[str, Any], returns: int = 2) -> dict[str, Any] | None:
+    """Prove over the whole visit that a line comes and goes, as in a terminal that prints, clears and prints again.
+
+    One return could be a reveal that follows the scroll, so two are needed. A line that is missing at the end must
+    not have been away for longer than it was between two earlier appearances.
+    """
+    runs: list[list[int]] = []
+    for index, sample in enumerate(capture["samples"]):
+        at_slot = [record["text"] for record in sample if record["slot"] == candidate["slot"]]
+        if at_slot and at_slot != [candidate["text"]]:
+            return None
+        if runs and runs[-1][1] == len(at_slot):
+            runs[-1][2] += 1
+        else:
+            runs.append([index, len(at_slot), 1])
+    shown = [position for position, run in enumerate(runs) if run[1]]
+    away = [run for run in runs[shown[0]:shown[-1]] if not run[1]] if shown else []
+    if len(away) < returns or (not runs[-1][1] and runs[-1][2] > max(run[2] for run in away)):
+        return None
+    return {"present": runs[shown[0]][0], "absent": away[0][0], "recurred": runs[shown[1]][0],
+            "polarity": "present-absent-present", "absenceLength": away[0][2]}
+
+
+def _cycle_proof(ref: dict[str, Any], impl: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any] | None:
+    """Where both pages show, hide and show again a text that only one of them had at the end."""
+    if candidate["initialViewport"] or candidate["tag"] in {"H1", "H2", "H3", "P", "A", "BUTTON"}:
+        return None
+    ref_cycle, impl_cycle = (_cycle(capture, candidate) for capture in (ref, impl))
+    if ref_cycle is None or impl_cycle is None:
+        return None
+    return {
+        "candidate": candidate,
+        "matchedReferenceCandidatePresentSample": ref_cycle["present"],
+        "matchedReferenceCandidateAbsentStartSample": ref_cycle["absent"],
+        "matchedReferenceCandidateRecurredSample": ref_cycle["recurred"],
+        "referenceCyclePolarity": ref_cycle["polarity"],
+        "referenceAbsenceRunLength": ref_cycle["absenceLength"],
+        "matchedImplementationCandidateSample": impl_cycle["present"],
+        "matchedImplementationCandidateAbsentStartSample": impl_cycle["absent"],
+        "matchedImplementationCandidateRecurredSample": impl_cycle["recurred"],
+        "implementationCyclePolarity": impl_cycle["polarity"],
+    }
+
+
+def _steady_catalogs(ref: dict[str, Any], impl: dict[str, Any]) -> bool:
+    """Whether the sampled states agree once lines are left out that both pages repeatedly show and hide."""
+    windows = [capture["samples"][capture["phaseSampleStartIndex"]:] for capture in (ref, impl)]
+    samples = [sample for window in windows for sample in window]
+    seen = {(record["slot"], record["text"]): record for sample in samples for record in sample}
+    held = [{(record["slot"], record["text"]) for record in sample} for sample in samples]
+    passing = {key for key, record in seen.items()
+               if not all(key in sample for sample in held) and not record["initialViewport"]
+               # One return is enough here, because the caller proved the repetition and both pages show the line.
+               and all(_repeated_cycle(capture, record, returns=1) for capture in (ref, impl))}
+    left, right = ({tuple(record["text"] for record in sample if (record["slot"], record["text"]) not in passing)
+                    for sample in window} for window in windows)
+    return left == right
 
 
 def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
@@ -1001,39 +1060,12 @@ def compare_text(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
             for kind, r0, r1, i0, i1 in matcher.get_opcodes():
                 if kind == "equal":
                     continue
-                if (r1 - r0, i1 - i0) not in {(1, 0), (0, 1)}:
+                rows = [_cycle_proof(ref, impl, candidate) for candidate in ref["records"][r0:r1] or impl["records"][i0:i1]]
+                if (r1 > r0) == (i1 > i0) or None in rows:
                     break
-                candidate = ref["records"][r0] if r1 > r0 else impl["records"][i0]
-                if candidate["initialViewport"] or candidate["tag"] in {
-                    "H1",
-                    "H2",
-                    "H3",
-                    "P",
-                    "A",
-                    "BUTTON",
-                }:
-                    break
-                cycles = [_cycle(capture, candidate) for capture in (ref, impl)]
-                if any(cycle is None for cycle in cycles):
-                    break
-                ref_cycle, impl_cycle = cycles
-                assert ref_cycle is not None and impl_cycle is not None
-                proof.append(
-                    {
-                        "candidate": candidate,
-                        "matchedReferenceCandidatePresentSample": ref_cycle["present"],
-                        "matchedReferenceCandidateAbsentStartSample": ref_cycle["absent"],
-                        "matchedReferenceCandidateRecurredSample": ref_cycle["recurred"],
-                        "referenceCyclePolarity": ref_cycle["polarity"],
-                        "referenceAbsenceRunLength": ref_cycle["absenceLength"],
-                        "matchedImplementationCandidateSample": impl_cycle["present"],
-                        "matchedImplementationCandidateAbsentStartSample": impl_cycle["absent"],
-                        "matchedImplementationCandidateRecurredSample": impl_cycle["recurred"],
-                        "implementationCyclePolarity": impl_cycle["polarity"],
-                    }
-                )
+                proof += rows
             else:
-                if proof and ref_catalog == impl_catalog:
+                if proof and (ref_catalog == impl_catalog or _steady_catalogs(ref, impl)):
                     phase = {
                         "accepted": True,
                         "advisory": "bounded rendered phase variance confirmed",

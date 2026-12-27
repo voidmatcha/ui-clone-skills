@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -58,6 +59,23 @@ def _footprint(root: Path) -> dict[str, int]:
     return sizes
 
 
+def _drop_working_clips(root: Path) -> list[dict[str, Any]]:
+    """Delete a clip that was cut from a recording kept beside it: the receipt says where to cut it again."""
+    dropped = []
+    for receipt in sorted(root.glob("*-video/working-video.json")):
+        clip, raw = receipt.parent / "working.mkv", receipt.parent / "raw.mp4"
+        try:
+            facts = json.loads(receipt.read_text(encoding="utf-8"))
+            kept = facts["rawMd5"] == hashlib.md5(raw.read_bytes()).hexdigest()  # noqa: S324 - identity, not security
+            size = clip.stat().st_size
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if kept and not clip.is_symlink():
+            clip.unlink()
+            dropped.append({"clip": str(clip.relative_to(root)), "bytes": size, "trimStartSeconds": facts.get("trimStartSeconds")})
+    return dropped
+
+
 def retain_interaction_frames(root: Path, sample_limit: int = 5, jitter: int = 1,
                               failure_limit: int = 24) -> dict[str, Any]:
     """Delete surplus PNGs only with a complete result; preserve videos and receipts.
@@ -67,8 +85,9 @@ def retain_interaction_frames(root: Path, sample_limit: int = 5, jitter: int = 1
     with their jitter neighbours, and ``sample_limit`` extra passing frames. A
     fully divergent capture therefore stays bounded; result.txt still lists
     every failing row and the receipt records what was dropped, separately for
-    failing and passing frames. Videos are never touched, and the receipt
-    reports their size because they, not PNGs, dominate the footprint.
+    failing and passing frames. Recordings are never touched, only the clips cut
+    from them, and the receipt reports their size because they, not PNGs,
+    dominate the footprint.
     """
     if sample_limit < 0 or jitter < 0 or failure_limit < 0:
         raise ValueError("sample_limit, failure_limit and jitter must be nonnegative")
@@ -150,6 +169,7 @@ def retain_interaction_frames(root: Path, sample_limit: int = 5, jitter: int = 1
             receipt["droppedPassingFrames"] += len(dropped) - dropped_failure
             receipt["droppedFrames"] += len(dropped)
             receipt["droppedBytes"] += dropped_bytes
+        receipt["droppedWorkingClips"] = _drop_working_clips(root)
     root.mkdir(parents=True, exist_ok=True)
     receipt["footprint"] = _footprint(root)
     (root / "frame-retention.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")

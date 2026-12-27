@@ -458,6 +458,7 @@ run_mode() {
   mkdir -p "$mode_dir"
   rm -f "$mode_dir/checker-limit.json"  # a receipt belongs to the run that wrote it
   RUN_COUNT=$((RUN_COUNT + 1))
+  echo "$(date +%T) recording $label" >&2
   {
     echo "## $label ($mode)"
     echo
@@ -587,6 +588,10 @@ PY
       PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" ui_clone_python -m ui_clone.fast.motion_receipts splash \
         "$REF_DIR" "$mode_dir" "$mode_log" ${UI_CLONE_IMPL_LIFECYCLE:+"$UI_CLONE_IMPL_LIFECYCLE"} >> "$RESULT" 2>&1 || true
     fi
+  fi
+  # The frames of one intro take hundreds of megabytes. Keep the failing ones and a sample, as for clicks and hovers.
+  if [ "$mode" = "splash" ]; then
+    PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}" ui_clone_python -m ui_clone.interaction_frame_retention "$mode_dir" >/dev/null 2>&1 || true
   fi
   rm -f "$mode_log"
   echo >> "$RESULT"

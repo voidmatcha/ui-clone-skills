@@ -10,7 +10,7 @@ NUMERIC_TOLERANCE = 0.08
 
 # CSS lists repeat to match animation-name. A comma inside an easing or quoted
 # name is data. Keep the original slots (including none) when cycling the lists.
-EXTRACT_JS = r"""(() => {
+EXTRACT_JS = r"""(async () => {
   function split(value) {
     let start = 0, depth = 0, quote = '';
     const parts = [];
@@ -40,10 +40,24 @@ EXTRACT_JS = r"""(() => {
   let unreadableSheets = 0;
   const definitions = new Map();
   const active = media => !media?.mediaText || matchMedia(media.mediaText).matches;
+  // A page cannot read rules that a CDN served to a plain link, but the CDN often lets anyone fetch the same file.
+  const copies = new Map();
+  await Promise.all([...document.styleSheets].map(async sheet => {
+    try { if (sheet.cssRules) return; } catch { /* another origin */ }
+    if (!/^https?:/.test(sheet.href || '') || sheet.disabled || !active(sheet.media)) return;
+    try {
+      const reply = await fetch(sheet.href, {credentials: 'omit', signal: AbortSignal.timeout(5000)});
+      const text = reply.ok ? await reply.text() : '@import';
+      if (/@import/i.test(text)) return;  // a constructed sheet drops its imports
+      const copy = new CSSStyleSheet();
+      copy.replaceSync(text);
+      copies.set(sheet, copy);
+    } catch { /* stays unreadable */ }
+  }));
   function readSheet(sheet) {
     if (!sheet || sheet.disabled || !active(sheet.media)) return;
     let rules;
-    try { rules = sheet.cssRules; } catch { unreadableSheets++; return; }
+    try { rules = (copies.get(sheet) || sheet).cssRules; } catch { unreadableSheets++; return; }
     walk(rules);
   }
   function walk(rules) {

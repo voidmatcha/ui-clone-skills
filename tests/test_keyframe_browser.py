@@ -187,3 +187,31 @@ def test_rendered_seekable_step_boundaries() -> None:
         timeout=45,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(("allowed", "css", "found"), [
+    (True, "@keyframes pulse{from{opacity:0}to{opacity:1}}", True),
+    (True, "@import 'more.css';@keyframes pulse{from{opacity:0}to{opacity:1}}", False),
+    (False, "@keyframes pulse{from{opacity:0}to{opacity:1}}", False),
+])
+def test_a_stylesheet_from_another_origin_is_read_when_its_server_allows_it(allowed: bool, css: str, found: bool) -> None:
+    executable = _browser_path()
+    if not (executable and shutil.which("node") and (ROOT / "node_modules/playwright-core").exists()):
+        pytest.skip("installed Chromium, node and playwright-core are required")
+    runner = r"""
+const fs=require('node:fs'),{chromium}=require(process.argv[1]);
+const {allowed,css,extract}=JSON.parse(fs.readFileSync(0,'utf8'));
+(async()=>{const browser=await chromium.launch({executablePath:process.argv[2]});try{
+ const page=await browser.newPage();
+ await page.route('**/*',route=>route.request().url().startsWith('https://cdn.test/')
+  ? route.fulfill({contentType:'text/css',body:css,headers:allowed?{'access-control-allow-origin':'*'}:{}})
+  : route.fulfill({contentType:'text/html',body:'<link rel=stylesheet href="https://cdn.test/a.css"><p style="animation:pulse 1s">x</p>'}));
+ await page.goto('https://site.test/');
+ console.log(await page.evaluate(extract));
+}finally{await browser.close()}})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    done = subprocess.run(["node", "-e", runner, str(ROOT / "node_modules/playwright-core"), executable],
+                          input=json.dumps({"allowed": allowed, "css": css, "extract": qm._KEYFRAMES_EXTRACT_JS}),
+                          capture_output=True, text=True, check=True, timeout=30)
+    data = json.loads(done.stdout)
+    assert (list(data["keyframes"]), data["unreadableSheets"]) == ((["pulse"], 0) if found else ([], 1))

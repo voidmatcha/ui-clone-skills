@@ -2393,6 +2393,7 @@ PY
     AFFECTED_SELECTOR="$(affected_selector_for_hover "$SELECTOR" 2>/dev/null || true)"
     RUN_COUNT=$((RUN_COUNT + 1))
     printf '%s\n' "$SELECTOR" >> "$MEASURED_SEL_FILE"
+    echo "$(date +%T) recording hover $RUN_COUNT: $NAME [$VP_LABEL]" >&2
     SAFE_NAME="${NAME//[^A-Za-z0-9_-]/_}"
     TARGET_DIR="$VP_OUT_DIR/$SAFE_NAME"
     clear_attempt_evidence "$TARGET_DIR"

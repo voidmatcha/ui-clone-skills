@@ -136,3 +136,19 @@ exit 0
     receipt = json.loads(receipts[0].read_text())
     assert receipt["droppedFrames"] == 15
     assert len(list(receipts[0].parent.glob("ref-frames/*.png"))) == 5
+
+
+def test_a_clip_cut_from_a_kept_recording_is_dropped(tmp_path: Path) -> None:
+    import hashlib
+
+    _capture(tmp_path)
+    for side, md5 in (("ref", hashlib.md5(b"recording").hexdigest()), ("impl", "of another recording")):
+        folder = tmp_path / f"{side}-video"
+        folder.mkdir(exist_ok=True)
+        (folder / "raw.mp4").write_bytes(b"recording")
+        (folder / "working.mkv").write_bytes(b"clip")
+        (folder / "working-video.json").write_text(json.dumps({"rawMd5": md5, "trimStartSeconds": 1.5}))
+    receipt = retain_interaction_frames(tmp_path)
+    assert receipt["droppedWorkingClips"] == [{"clip": "ref-video/working.mkv", "bytes": 4, "trimStartSeconds": 1.5}]
+    assert not (tmp_path / "ref-video/working.mkv").exists() and (tmp_path / "ref-video/raw.mp4").exists()
+    assert (tmp_path / "impl-video/working.mkv").exists(), "a clip whose recording is gone is the only copy"

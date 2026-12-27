@@ -403,6 +403,7 @@ for VP in "${VP_LIST[@]}"; do
     SAFE_NAME="${TARGET_ID//[^A-Za-z0-9_-]/_}"
     TARGET_DIR="$VP_OUT_DIR/$SAFE_NAME"
     mkdir -p "$TARGET_DIR"
+    echo "$(date +%T) recording click $RUN_COUNT: $NAME [$VP_LABEL]" >&2
     {
       echo "## $NAME ($TTYPE) [$VP_LABEL] — id: $TARGET_ID"
       echo "selector: $SELECTOR"
