@@ -193,7 +193,7 @@ def test_rendered_seekable_step_boundaries() -> None:
     (True, "@keyframes pulse{from{opacity:0}to{opacity:1}}", True),
     (True, "@import 'more.css';@keyframes pulse{from{opacity:0}to{opacity:1}}", False),
     (False, "@keyframes pulse{from{opacity:0}to{opacity:1}}", False),
-])
+], ids=["allowed", "imports", "refused"])
 def test_a_stylesheet_from_another_origin_is_read_when_its_server_allows_it(allowed: bool, css: str, found: bool) -> None:
     executable = _browser_path()
     if not (executable and shutil.which("node") and (ROOT / "node_modules/playwright-core").exists()):
@@ -204,7 +204,7 @@ const {allowed,css,extract}=JSON.parse(fs.readFileSync(0,'utf8'));
 (async()=>{const browser=await chromium.launch({executablePath:process.argv[2]});try{
  const page=await browser.newPage();
  await page.route('**/*',route=>route.request().url().startsWith('https://cdn.test/')
-  ? route.fulfill({contentType:'text/css',body:css,headers:allowed?{'access-control-allow-origin':'*'}:{}})
+  ? route.fulfill({contentType:'text/css',body:css,headers:{'access-control-allow-origin':allowed?'*':'https://other.test'}})
   : route.fulfill({contentType:'text/html',body:'<link rel=stylesheet href="https://cdn.test/a.css"><p style="animation:pulse 1s">x</p>'}));
  await page.goto('https://site.test/');
  console.log(await page.evaluate(extract));
