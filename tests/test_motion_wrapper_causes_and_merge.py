@@ -51,7 +51,9 @@ def _ref_with_declared_clicks(tmp_path: Path) -> Path:
 
 
 def _run_click(project: Path, ref: Path, **env: str) -> tuple[int, str]:
-    full = {"PLUGIN_ROOT": str(project), "PATH": os.environ["PATH"], "MAX_CLICK_TARGETS": "0", **env}
+    # A diverging click asks a real browser about the network, and that session could outlive the test.
+    _stub(project / "bin" / "agent-browser", "exit 1\n")
+    full = {"PLUGIN_ROOT": str(project), "PATH": f"{project / 'bin'}:{os.environ['PATH']}", "MAX_CLICK_TARGETS": "0", **env}
     proc = subprocess.run(["bash", str(CLICK), "https://r.test/", "http://i.test/", "s", str(ref)],
                           capture_output=True, text=True, timeout=60, env=full)
     return proc.returncode, (ref / "transitions" / "click-state-result.txt").read_text(encoding="utf-8")
