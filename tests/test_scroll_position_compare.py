@@ -160,7 +160,7 @@ def _run_scroll(
     refcal_color: str = "", refcal_unstable_first: bool = False,
     fake_impl_ssim: str = "", fake_refcal_ssim: str = "",
     refcal_corrupt: bool = False, force_scroll_zero: bool = False,
-    settle: str = "0",
+    settle: str = "0", same_url: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], list[str], Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -204,7 +204,7 @@ def _run_scroll(
             str(SCRIPT),
             "tst",
             "http://ref.example",
-            "http://impl.example",
+            "http://ref.example" if same_url else "http://impl.example",
             str(out_dir),
             "scroll",
         ],
@@ -280,6 +280,24 @@ def test_scroll_mode_unstable_reference_is_incomplete_not_clone_failure(tmp_path
     assert "Fail: 0" in text, text
     assert "Unmeasurable: 5" in text, text
     assert "UNMEASURABLE ref-unstable" in text, text
+
+
+@pytest.mark.parametrize("same_url", [True, False])
+def test_scroll_repeat_disagreement_is_diagnostic_only(tmp_path: Path, same_url: bool) -> None:
+    # A second reference repeat can match even when the first one diverged.
+    proc, _, out_dir = _run_scroll(
+        tmp_path, fake_impl_ssim="0.381322", fake_refcal_ssim="0.977030", same_url=same_url
+    )
+    assert proc.returncode == 1, proc.stderr
+    text = (out_dir / "result.txt").read_text()
+    assert "Fail: 5" in text and "Unmeasurable: 0" in text
+    assert text.count("0.381322 | ❌ below noise floor (refref=0.977030)") == 5
+    for report in (text, proc.stdout):
+        if same_url:
+            assert report.count("same-URL repeats disagree") == 5
+        else:
+            assert "same-URL repeats disagree" not in report
+            assert "one reference repeat" in report
 
 
 def test_scroll_mode_stable_reference_keeps_clone_failure(tmp_path: Path) -> None:

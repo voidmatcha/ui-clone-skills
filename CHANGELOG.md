@@ -2,6 +2,9 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Flag scroll positions where two repeats of the same URL land on opposite
+  sides of the threshold. A single calibration capture can miss variation.
+  Keep both SSIM scores and the original verdict.
 - Measure hover on a label that clips or slides itself away, if its link or
   button stays hovered at the same point. Record the browser's colour scheme in
   Fast QA and mention a dark one in `repair-plan`. Open both pages again after

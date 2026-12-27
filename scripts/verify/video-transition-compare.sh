@@ -2810,9 +2810,18 @@ PY
           RECAL_NOTES="${RECAL_NOTES}| ${name} | ${ssim} | ✅ pass-by-noise-floor (refref=${REFREF}) |\n"
         else
           RECAL_FAIL=$((RECAL_FAIL + 1))
-          RECAL_NOTES="${RECAL_NOTES}| ${name} | ${ssim} | ❌ below noise floor (refref=${REFREF}) |\n"
+          # In a control the impl frame is itself another reference repeat.
+          # Keep both scores and the failure even when the repeats disagree.
+          repeat_note=""
+          if [[ "$ORIG_URL" == "$IMPL_URL" ]]; then
+            repeat_note=" — same-URL repeats disagree across the threshold; check capture stability"
+          fi
+          RECAL_NOTES="${RECAL_NOTES}| ${name} | ${ssim} | ❌ below noise floor (refref=${REFREF})${repeat_note} |\n"
         fi
       done < "$OUT_DIR/diff-frames/position-ssim.tsv"
+      if [[ "$RECAL_FAIL" -gt 0 && "$ORIG_URL" != "$IMPL_URL" ]]; then
+        RECAL_NOTES="${RECAL_NOTES}\nCalibration used one reference repeat. Compare the original against itself at the failing positions before attributing the difference to the implementation.\n"
+      fi
       echo -e "$RECAL_NOTES"
       POSITION_PASS=$((POSITION_PASS + RECAL_PASS))
       POSITION_FAIL=$((RECAL_FAIL + RECAL_MISSING_IMPL))
