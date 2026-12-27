@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { readWebglRenderer } from './lib/webgl-renderer.mjs';
 import { installPageClock, readHeld } from './page-clock.mjs';
 
 const usage = `find-motion.mjs --url URL --watch-ms N --out DIR [--copy URL] [--click CSS | --scroll-to PX] [--strip]
@@ -552,6 +553,7 @@ async function main(argv) {
   const times = Array.from({ length: Math.floor(watchMs / stepMs) + 1 }, (_, i) => i * stepMs),
     acts = v.click !== undefined || scrollTo !== null;
   const readAt = acts ? [-stepMs, ...times] : times;
+  const webgl = await readWebglRenderer(browser);
   const visit = async (url, shots) => {
     const context = await browser.newContext({
       viewport: { width, height },
@@ -617,6 +619,7 @@ async function main(argv) {
       stepMs,
       budgetPx: budget,
       browser: engine,
+      webgl,
       notRead: { canvasesInView: Math.max(...seen.map((s) => s.canvases)) },
       action: v.click !== undefined ? { click: v.click } : scrollTo !== null ? { scrollTo } : 'load',
       diagnosticOnly: true,

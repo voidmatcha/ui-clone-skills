@@ -367,6 +367,7 @@ def _slug(text: str) -> str:
 
 LIVE_GPU_TYPES = gpu_track.LIVE_CONTEXTS
 GPU_OVERLAP_MIN = 0.3
+STACKED_CANVASES = "ambiguous implementation surface geometry: multiple canvases overlap the reference region"
 
 
 def impl_gpu_surfaces(
@@ -410,12 +411,63 @@ def impl_gpu_surfaces(
         _run_agent_browser(["agent-browser", "--session", session, "close"])
 
 
-def _overlap_fraction(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+Rect = tuple[float, float, float, float]
+
+
+def _overlap_fraction(a: Rect, b: Rect) -> float:
     """Intersection area over the smaller rect's area; rects are (x, y, w, h)."""
     ix = max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
     iy = max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
     smaller = min(a[2] * a[3], b[2] * b[3])
     return (ix * iy) / smaller if smaller > 0 else 0.0
+
+
+def _covers_region(ref_rect: Rect, rect: Rect) -> bool:
+    """Whether two boxes start at about the same place and share enough area."""
+    return (
+        abs(ref_rect[0] - rect[0]) <= max(GPU_ORIGIN_TOLERANCE_MIN_PX, GPU_ORIGIN_TOLERANCE_FRAC * min(ref_rect[2], rect[2]))
+        and abs(ref_rect[1] - rect[1]) <= max(GPU_ORIGIN_TOLERANCE_MIN_PX, GPU_ORIGIN_TOLERANCE_FRAC * min(ref_rect[3], rect[3]))
+        and _overlap_fraction(ref_rect, rect) >= GPU_OVERLAP_MIN
+    )
+
+
+def _row_rect(row: dict[str, Any]) -> Rect:
+    rect = row["rect"] if isinstance(row.get("rect"), dict) else {}
+    return float(rect.get("x", 0)), float(rect.get("y", 0)), float(rect.get("w", 0)), float(rect.get("h", 0))
+
+
+def pair_stacked_canvases(
+    ref_surface: dict[str, Any], ref_surfaces: list[dict[str, Any]] | None,
+    impl_surfaces: list[dict[str, Any]], live_reference_rect: dict[str, Any],
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Pair canvases that the reference stacks too, by their kind and document order.
+
+    Both pages must stack the same number of canvases over the region, with the
+    same known kinds in the same order and each pair in the same place. Any
+    difference keeps the refusal. The pair says which canvas to require, not
+    that it draws the same thing: motion and pixels are still compared.
+    """
+    x, y, width, height = (float(live_reference_rect.get(key, 0)) for key in ("x", "y", "width", "height"))
+    region = (x, y, width, height)
+    record: dict[str, Any] = {"basis": "kind-and-document-order", "paired": False}
+    if ref_surfaces is None:
+        return None, {**record, "reason": "reference canvases could not be read"}
+    ref_stack = [row for row in ref_surfaces if _covers_region(region, _row_rect(row))]
+    impl_stack = [row for row in impl_surfaces if _covers_region(region, _row_rect(row))]
+    ref_kinds, impl_kinds = ([str(row.get("surface")) for row in stack] for stack in (ref_stack, impl_stack))
+    record.update(referenceKinds=ref_kinds, implementationKinds=impl_kinds)
+    if len(ref_stack) < 2 or ref_kinds != impl_kinds:
+        return None, {**record, "reason": "the reference does not stack the same kinds of canvas in the same order"}
+    if any(kind not in LIVE_GPU_TYPES and kind != "CANVAS2D" for kind in ref_kinds):
+        return None, {**record, "reason": "a stacked surface has no known canvas context"}
+    if not all(_covers_region(_row_rect(a), _row_rect(b)) for a, b in zip(ref_stack, impl_stack, strict=True)):
+        return None, {**record, "reason": "a stacked canvas is in another place than its counterpart"}
+    ranks = [i for i, row in enumerate(ref_stack) if row.get("selector") and row["selector"] == ref_surface.get("selector")]
+    if len(ranks) != 1 or ref_kinds[ranks[0]] != ref_surface.get("contextType"):
+        return None, {**record, "reason": "the reference surface is not one identified canvas of its stack"}
+    if ref_kinds[ranks[0]] not in LIVE_GPU_TYPES:
+        return None, {**record, "reason": "the reference surface is not a WebGL/WebGPU context"}
+    return impl_stack[ranks[0]], {**record, "paired": True, "position": ranks[0] + 1, "count": len(ref_stack)}
 
 
 def _gpu_liveness_match(
@@ -470,15 +522,7 @@ def _gpu_liveness_match(
         rect = surface["rect"] if isinstance(surface.get("rect"), dict) else {}
         impl_rect = (float(rect.get("x", 0)), float(rect.get("y", 0)), float(rect.get("w", 0)), float(rect.get("h", 0)))
         kind = str(surface.get("surface"))
-        origin_close = (
-            abs(ref_rect[0] - impl_rect[0]) <= max(
-                GPU_ORIGIN_TOLERANCE_MIN_PX, GPU_ORIGIN_TOLERANCE_FRAC * min(ref_rect[2], impl_rect[2])
-            )
-            and abs(ref_rect[1] - impl_rect[1]) <= max(
-                GPU_ORIGIN_TOLERANCE_MIN_PX, GPU_ORIGIN_TOLERANCE_FRAC * min(ref_rect[3], impl_rect[3])
-            )
-        )
-        if not origin_close or _overlap_fraction(ref_rect, impl_rect) < GPU_OVERLAP_MIN:
+        if not _covers_region(ref_rect, impl_rect):
             if kind in LIVE_GPU_TYPES and impl_rect[2] > 0 and impl_rect[3] > 0:
                 live_elsewhere.append((impl_rect[0] - ref_rect[0], impl_rect[1] - ref_rect[1], kind))
             continue
@@ -487,7 +531,7 @@ def _gpu_liveness_match(
     # A region shared by several canvases cannot identify which renderer owns
     # the reference effect. Do not choose whichever candidate happens to be live.
     if len(seen) > 1:
-        return False, "ambiguous implementation surface geometry: multiple canvases overlap the reference region", None
+        return False, STACKED_CANVASES, None
     if len(seen) == 1 and seen[0] in LIVE_GPU_TYPES:
         return True, f"clone renders {seen[0]} over this region", overlapping[0]
     if live_elsewhere and not seen:

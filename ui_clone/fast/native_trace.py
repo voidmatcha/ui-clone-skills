@@ -225,6 +225,17 @@ def _observations(data: Row) -> Row:
     }
 
 
+def note_renderer(report: Row, webgl: Any) -> None:
+    """Record how this browser draws WebGL. A page may replace its 3D scene when that is software."""
+    report["webgl"] = webgl
+    if isinstance(webgl, dict) and webgl.get("software") is True:
+        report["warnings"].append(
+            f"WebGL is drawn in software here ({webgl.get('renderer') or 'no WebGL'}). A page that checks for a "
+            "graphics card shows its fallback, so a selector for its 3D canvas may match nothing. "
+            "Unset UI_CLONE_CHROMIUM_PATH to use the installed Chrome."
+        )
+
+
 def summarize(plan: Row, rows: dict[str, Row]) -> Row:
     problems = [f"{s}: {msg}" for s in SIDES for msg in rows[s]["problems"]]
     warnings = [f"{s}: page error: {msg}" for s in SIDES for msg in rows[s].get("pageErrors", [])]
@@ -418,6 +429,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         rows = {s: json.loads((out / f"{s}.json").read_text(encoding="utf-8")) for s in SIDES}
         report = summarize(plan, rows)
+        note_renderer(report, json.loads((out / "browser.json").read_text(encoding="utf-8")).get("webgl"))
         (out / "trace.json").write_text(
             json.dumps(report, allow_nan=False, indent=2) + "\n", encoding="utf-8"
         )

@@ -73,7 +73,7 @@ tag and resting place, and compared at the same times:
 `--strip` saves `strip.png`, up to eight frames across the movement with the
 copy below the original. Each page is opened twice, so allow about half a
 minute for a heavy site. What a canvas draws, shadow roots, filters and masks
-are not read, and `notRead` counts the canvases in view. `pageScroll` records where each page is at every reading; when the two pages are at different places the verdict says so and elements are not compared. A page that scrolls inside an element does not follow `--scroll-to`, which gives `not-measured`. `commonLagMs` is one shift in time shared by the elements that differ. After a load the start follows loading time, so a shared shift alone gives `not-measured`; after a click or a scroll it stays a mismatch. `--browser firefox` or `--browser webkit` uses Playwright's build of that engine, installed with `npx playwright-core install firefox webkit`. The result is diagnostic and never changes the completion verdict.
+are not read, and `notRead` counts the canvases in view. `webgl` names the renderer: with `software: true` a page that checks for a graphics card shows its fallback, so unset `UI_CLONE_CHROMIUM_PATH` to use the installed Chrome. `pageScroll` records where each page is at every reading; when the two pages are at different places the verdict says so and elements are not compared. A page that scrolls inside an element does not follow `--scroll-to`, which gives `not-measured`. `commonLagMs` is one shift in time shared by the elements that differ. After a load the start follows loading time, so a shared shift alone gives `not-measured`; after a click or a scroll it stays a mismatch. `--browser firefox` or `--browser webkit` uses Playwright's build of that engine, installed with `npx playwright-core install firefox webkit`. The result is diagnostic and never changes the completion verdict.
 Read one listed element closely with `check-motion` and its `selector`.
 
 ### Measure one animation
@@ -602,7 +602,8 @@ Give one to eight signed vertical wheel deltas or one hover entry and return.
 Use `--pointer x,y` to choose the resting point. For below-fold controls,
 `--align-hover` centers the control on each visit and checks document and
 nested offsets before comparison. Review `warnings` for page errors and
-candidate identity differences. Confirm the intended counterpart first. Adjust `--width` and `--height`
+candidate identity differences. They also say when WebGL is drawn in software,
+where a page may show a fallback without its 3D canvas. Confirm the intended counterpart first. Adjust `--width` and `--height`
 (default 1440 and 900), `--ready-ms` (5000), `--active-ms` (160) and
 `--duration-ms` (1600) before sampling.
 
@@ -721,6 +722,13 @@ Different sizes have no comparable pixel count. Check `selfCalibration` for
 reference variability and prefer the `rendered` pair when a separate DOM
 capture hides GPU surfaces. Capture normalization and media timing still
 apply. Pixel equality at a single instant cannot establish transition parity.
+
+When both pages stack canvases over one region, Fast QA pairs them by kind and
+document order. The stacks need the same number, known kinds, order and place.
+`stackPairing` records the pair, or why the surface stays ambiguous and fails. It
+says which canvas was required, and cannot notice two swapped layers of one kind,
+so motion and palette are still compared. The quick `gpu` command reads only the
+clone and keeps refusing a stack.
 
 The `fidelity` block tracks two independent sets of measurements.
 

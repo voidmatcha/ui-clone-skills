@@ -4,20 +4,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { call, command } from './find-motion-call.mjs';
 
-const command = fileURLToPath(new URL('../skills/visual-debug/scripts/find-motion.mjs', import.meta.url));
-// Runs the command. With `out`, the result file is read back as well.
-const call = (args, out) =>
-  new Promise((done) => {
-    const job = spawn(process.execPath, [command, ...args, ...(out ? ['--out', out] : [])]);
-    let err = '';
-    job.stderr.on('data', (d) => (err += d));
-    job.on('close', (code) => {
-      const file = out && join(out, 'result.json');
-      done({ code, err, ...(file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}) });
-    });
-  });
 // Three cards rise one after another, a box slides with a label that only rides on it, and a button opens a panel.
 const page = ({ gap = 80, ease = 'ease-out', panel = '0px', blue = 255, clip = 100, far = 2600 } = {}) => `<!doctype html><style>
 body{margin:0}.card{position:absolute;top:40px;width:80px;height:60px;animation:rise .4s ${ease} both}
@@ -83,6 +72,9 @@ test('one command finds what moves and compares each element with a copy', async
     alone.stderr,
   );
   assert.deepEqual(alone.staggers, [{ parent: 'body > ul', members: 3, intervalMs: 80 }]);
+  // A page can show a fallback for its 3D scene when WebGL runs in software, so the renderer is always named.
+  assert.equal(typeof alone.webgl.software, 'boolean');
+  assert.equal(alone.webgl.software, !alone.webgl.renderer || /swiftshader|llvmpipe/i.test(alone.webgl.renderer));
   assert.deepEqual(alone.elements.find((e) => e.selector === '#box').channels, { x: { from: 0, to: 300, startMs: 0, endMs: 512 } });
   assert.deepEqual([alone.diagnosticOnly, alone.acceptanceEligible], [true, false]);
   assert.deepEqual(
@@ -208,57 +200,3 @@ for (const engine of ['firefox', 'webkit']) {
     },
   );
 }
-
-test('a start shifted after a load is not measured, and after a click it is a difference', { timeout: 60000 }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'find-motion-shift-'));
-  // Three boxes slide one after another on load, and one more slides after a click. `late` delays every one of them.
-  const html = (
-    late,
-  ) => `<!doctype html><style>body{margin:0}i{position:absolute;left:0;width:40px;height:40px;background:#000;animation:go .2s linear both}
-i:nth-of-type(1){top:20px;animation-delay:${late}ms}i:nth-of-type(2){top:80px;animation-delay:${late + 64}ms}i:nth-of-type(3){top:140px;animation-delay:${late + 128}ms}
-@keyframes go{from{transform:translateX(0)}to{transform:translateX(200px)}}
-b{position:absolute;top:300px;left:0;width:40px;height:40px;background:#000;transition:transform .2s linear ${late}ms}.on b{transform:translateX(200px)}</style>
-<p><i></i><i></i><i></i></p><button id="go" onclick="document.body.className='on'">go</button><b></b>`;
-  writeFileSync(join(dir, 'a.html'), html(0));
-  writeFileSync(join(dir, 'b.html'), html(160));
-  const file = (name) => pathToFileURL(join(dir, `${name}.html`)).href;
-  const run = (name, more) => call(['--url', file('a'), '--copy', file('b'), '--watch-ms', '640', ...more], join(dir, name));
-  const [load, click] = await Promise.all([run('load', []), run('click', ['--click', '#go', '--lead-ms', '1200'])]);
-  assert.deepEqual([load.code, load.verdict, load.commonLagMs, load.sharedBy, load.mismatched], [2, 'not-measured', 160, 3, 3], load.err);
-  assert.match(load.reason, /160 ms later in the copy\. After a load the start follows loading time/);
-  assert.deepEqual([click.code, click.verdict, click.mismatched, click.elements[0].copy.lagMs], [3, 'mismatch', 1, 160], click.err);
-  // This page is one screen tall, so a scroll of the window moves nothing. That is said, and the page at rest is not judged.
-  const stuck = await run('stuck', ['--scroll-to', '900', '--lead-ms', '1200']);
-  assert.deepEqual([stuck.code, stuck.verdict], [2, 'not-measured'], stuck.err);
-  assert.match(stuck.reason, /window of the original did not scroll to 900 px/);
-  rmSync(dir, { recursive: true, force: true });
-});
-
-test('a fixed wrapper that paints nothing is not a missing element, and one that paints still is', { timeout: 60000 }, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'find-motion-empty-'));
-  // A fixed element follows the scroll, so its place on the page changes. The wrapper holds only styles and a clearfix.
-  const html = (wrapper) => `<!doctype html><style>body{margin:0;height:4000px}
-#tag{position:fixed;top:0;left:0;width:40px;height:40px;background:#000}.w{position:fixed;top:0;left:0;width:100%}</style>${wrapper}<div id="tag"></div>`;
-  const empty = '<style>.e::before,.e::after{content:" ";display:table}</style><section class="w"><div class="e"><style>.x{color:red}</style></div></section>';
-  const paints = {
-    child: '<section class="w"><div style="position:absolute;top:90px;width:50px;height:50px;background:red"></div></section>',
-    shadow: '<section class="w" style="box-shadow:0 0 0 4px red"></section>',
-    before: '<style>.w::before{content:"";position:absolute;top:90px;width:50px;height:50px;background:red}</style><section class="w"></section>',
-    line: '<svg class="w" width="300" height="20" style="overflow:visible"><path d="M0 10H300" stroke="red" stroke-width="4"/></svg>',
-  };
-  writeFileSync(join(dir, 'copy.html'), html(''));
-  const file = (name) => pathToFileURL(join(dir, `${name}.html`)).href;
-  const run = (name, wrapper) => {
-    writeFileSync(join(dir, `${name}.html`), html(wrapper));
-    const more = ['--copy', file('copy'), '--scroll-to', '900', '--lead-ms', '200', '--watch-ms', '160'];
-    return call(['--url', file(name), ...more], join(dir, `out-${name}`));
-  };
-  const nothing = await run('empty', empty);
-  assert.deepEqual([nothing.code, nothing.verdict, nothing.missingInCopy], [0, 'match', []], nothing.err || nothing.reason);
-  for (const [name, wrapper] of Object.entries(paints)) {
-    const seen = await run(name, wrapper);
-    assert.equal(seen.verdict, 'not-measured', `${name}: ${seen.err || seen.reason}`);
-    assert.ok(seen.missingInCopy.length > 0, name);
-  }
-  rmSync(dir, { recursive: true, force: true });
-});

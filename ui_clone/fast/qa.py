@@ -108,10 +108,12 @@ from ui_clone.fast.qa_compare import compare_slice as compare_slice
 from ui_clone.fast.qa_dom_strategy import detect_dom_strategy
 from ui_clone.fast.qa_gpu import (
     LIVE_GPU_TYPES,
+    STACKED_CANVASES,
     _gpu_liveness_match,
     _record_gpu_assignment,
     check_gpu_surface,
     impl_gpu_surfaces,
+    pair_stacked_canvases,
 )
 from ui_clone.fast.qa_health import run_health
 from ui_clone.fast.qa_report import (
@@ -1217,6 +1219,21 @@ def run_qa(
                         surface, impl_surfaces, live_reference_rect=live_rect,
                         validated_reference_aliases=result.get("validatedReferenceAliases"),
                     )
+                    if not live and why == STACKED_CANVASES:
+                        candidate, pairing = pair_stacked_canvases(
+                            surface, impl_gpu_surfaces(
+                                f"{session}-ref-gpu-{surface_index}", ref_url, wrapper, intro_settle_ms,
+                                scroll_y=float(capture_scroll_y), target_rect=live_rect,
+                                viewport_width=required_rendered[0],
+                            ), impl_surfaces, live_rect,
+                        )
+                        result["stackPairing"] = pairing
+                        live = candidate is not None
+                        if live:
+                            result["reason"] = (
+                                f"{result.get('reason')} (canvas {pairing['position']} of {pairing['count']} "
+                                "stacked here, paired by kind and order)"
+                            )
                     result["implLive"] = live
                     if not live:
                         result["verdict"] = "fail"

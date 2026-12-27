@@ -401,3 +401,82 @@ def test_both_pages_rest_equally_long_before_their_canvas_is_sampled(
     assert result["verdict"] == "pass"
     assert rested["ref"] >= 0.3
     assert rested["impl"] == pytest.approx(rested["ref"], abs=0.05)
+
+
+REGION = {"x": 0, "y": 0, "width": 1440, "height": 900}
+
+
+def stack(*kinds: str, prefix: str = "ref", y: float = 0) -> list[dict[str, Any]]:
+    return [{**gpu_candidate(f"{prefix}-{i}", kind, y), "captureState": {"width": 1440, "height": 900, "scrollX": 0, "scrollY": 0}}
+            for i, kind in enumerate(kinds)]
+
+
+@pytest.mark.parametrize("kinds,rank", [
+    (("CANVAS2D", "WEBGL2"), 1), (("WEBGL2", "CANVAS2D"), 0), (("WEBGL2", "WEBGL2", "CANVAS2D"), 1),
+])
+def test_canvases_stacked_alike_on_both_pages_are_paired(kinds: tuple[str, ...], rank: int) -> None:
+    ref = {**gpu_reference(), "selector": f"ref-{rank}"}
+    candidate, record = qa_gpu.pair_stacked_canvases(ref, stack(*kinds), stack(*kinds, prefix="impl"), REGION)
+    assert candidate is not None and candidate["selector"] == f"impl-{rank}"
+    assert record["paired"] is True and (record["position"], record["count"]) == (rank + 1, len(kinds))
+
+
+@pytest.mark.parametrize("ref_rows,impl_rows,selector", [
+    (None, stack("CANVAS2D", "WEBGL2", prefix="impl"), "ref-1"),
+    (stack("WEBGL2"), stack("WEBGL2", "CANVAS2D", prefix="impl"), "ref-0"),
+    (stack("CANVAS2D", "WEBGL2"), stack("WEBGL2", "CANVAS2D", prefix="impl"), "ref-1"),
+    (stack("CANVAS2D", "WEBGL2"), stack("CANVAS2D", "WEBGL2", "WEBGL2", prefix="impl"), "ref-1"),
+    (stack("CANVAS2D", "WEBGL2"), stack("CANVAS2D", "CANVAS_UNKNOWN", prefix="impl"), "ref-1"),
+    (stack("CANVAS_UNKNOWN", "WEBGL2"), stack("CANVAS_UNKNOWN", "WEBGL2", prefix="impl"), "ref-1"),
+    (stack("CANVAS2D", "WEBGL2"), stack("CANVAS2D", "WEBGL2", prefix="impl"), "elsewhere"),
+    (stack("CANVAS2D", "WEBGL2"), stack("CANVAS2D", "WEBGL2", prefix="impl"), "ref-0"),
+    (stack("CANVAS2D", "WEBGL2"), [*stack("CANVAS2D", prefix="impl"), *stack("WEBGL2", prefix="impl", y=1800)], "ref-1"),
+])
+def test_any_difference_between_the_stacks_keeps_the_refusal(
+    ref_rows: list[dict[str, Any]] | None, impl_rows: list[dict[str, Any]], selector: str,
+) -> None:
+    ref = {**gpu_reference(), "selector": selector}
+    candidate, record = qa_gpu.pair_stacked_canvases(ref, ref_rows, impl_rows, REGION)
+    assert candidate is None and record["paired"] is False and record["reason"]
+
+
+@pytest.mark.parametrize("ref_kinds,motion,verdict,live", [
+    (("CANVAS2D", "WEBGL2"), "pass", "pass", True),
+    (("CANVAS2D", "WEBGL2"), "fail", "fail", True),
+    (("WEBGL2",), "pass", "fail", False),
+])
+def test_full_qa_pairs_a_stack_only_when_the_reference_has_it_and_keeps_the_motion_verdict(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ref_kinds: tuple[str, ...], motion: str, verdict: str, live: bool,
+) -> None:
+    out = tmp_path / "hero"
+    out.mkdir()
+    wrapper = out / "init-wrapper.js"
+    wrapper.write_text("// Fixture only; browser calls are mocked.\n")
+    reference = {**gpu_reference(), "id": "scene", "selector": f"ref-{len(ref_kinds) - 1}"}
+    (out / "recon.json").write_text(json.dumps({"gpuSurfaces": [reference], "artifacts": {"initWrapper": str(wrapper)}}))
+    monkeypatch.setattr(qa, "run_health", lambda *args, **kwargs: {"pass": True, "checks": []})
+    monkeypatch.setattr(qa, "run_width", lambda *args, **kwargs: {
+        "pass": True, "width": 1440, "docHeightRef": 900, "docHeightImpl": 900, "slices": [],
+    })
+    monkeypatch.setattr(qa, "_run_agent_browser", lambda *args, **kwargs: "")
+    monkeypatch.setattr(qa, "check_gpu_surface", lambda *args, **kwargs: {
+        "selector": reference["selector"], "surfaceIndex": 0, "verdict": motion, "reason": "measured motion",
+        "liveReferenceRect": dict(REGION), "captureScrollY": 0,
+    })
+    opened: list[str] = []
+
+    def surfaces(session: str, url: str, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        opened.append(url)
+        return stack(*ref_kinds) if url == "https://ref" else stack("CANVAS2D", "WEBGL2", prefix="impl")
+
+    monkeypatch.setattr(qa, "impl_gpu_surfaces", surfaces)
+    qa.run_qa("https://ref", "http://impl", "hero", "qa", ref_root=tmp_path, widths_override=[1440],
+              slice_threshold=0.03, ssim_threshold=0.9, jobs=1, scope="responsive")
+    row = json.loads((out / "fast-qa-iteration.json").read_text())["gpu"][0]
+    assert opened == ["http://impl", "https://ref"]
+    assert (row["verdict"], row["implLive"], row["stackPairing"]["paired"]) == (verdict, live, live)
+    if live:
+        assert row["matchedImplementation"]["selector"] == "impl-1"
+        assert row["reason"].startswith("measured motion") and "2 of 2" in row["reason"]
+    else:
+        assert "multiple canvases overlap" in row["reason"]

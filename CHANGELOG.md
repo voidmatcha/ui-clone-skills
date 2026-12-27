@@ -23,6 +23,22 @@
 - `find-motion` leaves out an element that has no area and paints nothing, such as
   a fixed wrapper of `<style>` elements. It used to follow the scroll and make
   every comparison `not-measured` when the copy left it out.
+- `find-motion` and `native-trace` record which renderer draws WebGL, and
+  `native-trace` warns when it is software. A page that checks for a graphics card
+  then shows a fallback, and a selector for its 3D canvas matched nothing without
+  saying why.
+- Pair stacked canvases with the reference when it stacks them too: the same
+  number, the same known kinds in the same order, each in the same place. Fast QA
+  used to reject every stack as ambiguous, so a faithful copy of one could never
+  pass. Any difference still fails, and motion and palette are still compared.
+  `stackPairing` records the pair or why there is none.
+- Finish the text capture on a page whose body reports more height than the window
+  can scroll. It used to wait for the missing pixels and report
+  `scroll-incomplete` on both sides. A body that scrolls itself still does.
+- Pin a video that gets its source after the scroll recorder froze the page. Its
+  `autoplay` attribute started it again, and the two sides showed different frames.
+- The CSS preservation guide warns that a build's CSS minifier can change which
+  captured rule wins, and that `body >` selectors need direct children of the body.
 - Report `NO_TARGETS` when recon identified no WebGL or WebGPU surfaces.
   Preserve the composite gate and expose how many entries it did not check.
 - Compare final QA eligibility changes backed by reference variability.

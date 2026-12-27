@@ -378,6 +378,14 @@ _SWEEP_JS = r"""(async () => {
   // 48 steps reach about 30,000 px on a desktop. Give a longer page the steps
   // it needs, within one bounded call; past that it still reports "incomplete".
   const pageHeight = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
+  // Overflow can make the body report more than the window can scroll. A body that
+  // scrolls itself keeps its own height, so an unread page still counts as incomplete.
+  const lastY = () => {
+    const root = document.documentElement;
+    const own = document.scrollingElement !== root || /auto|scroll/.test(getComputedStyle(document.body).overflowY);
+    const range = root.scrollHeight - innerHeight;
+    return Math.max(0, range > 0 && !own ? range : Math.max(document.body.scrollHeight, root.scrollHeight) - innerHeight);
+  };
   const maxSteps = Math.min(96, Math.max(48, Math.ceil(pageHeight / stepPx) + stableNeeded + 1));
   const maxMs = 250 * maxSteps;
   let mutations = 0;
@@ -394,11 +402,7 @@ _SWEEP_JS = r"""(async () => {
   try {
     window.__uiCloneCollectRuntimeText?.();
     while (steps < maxSteps && performance.now() - started < maxMs) {
-      const height = Math.max(
-        document.body.scrollHeight,
-        document.documentElement.scrollHeight,
-      );
-      const maxY = Math.max(0, height - innerHeight);
+      const maxY = lastY();
       const nextY = Math.min(maxY, scrollY + stepPx);
       window.scrollTo(0, nextY);
       await nextFrame();
@@ -414,7 +418,7 @@ _SWEEP_JS = r"""(async () => {
         (document.body.innerText || "").length,
         document.getElementsByTagName("*").length,
       ].join(":");
-      const atEnd = scrollY >= Math.max(0, currentHeight - innerHeight) - 2;
+      const atEnd = scrollY >= lastY() - 2;
       if (atEnd && mutations === 0 && signature === previous) stable += 1;
       else stable = 0;
       previous = signature;
@@ -425,7 +429,7 @@ _SWEEP_JS = r"""(async () => {
   } finally {
     observer.disconnect();
   }
-  const reachedEnd = scrollY >= Math.max(0, Math.max(document.body.scrollHeight, document.documentElement.scrollHeight) - innerHeight) - 2;
+  const reachedEnd = scrollY >= lastY() - 2;
   window.__uiCloneCollectRuntimeText?.();
   // Phase comparison must start from a settled top-of-page state. Captured
   // pages commonly set `scroll-behavior: smooth`; a single 250 ms wait then

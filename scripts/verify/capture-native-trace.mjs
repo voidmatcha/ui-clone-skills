@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadMotionRuntime } from '../extract/motion-runtime.mjs';
+import { readWebglRenderer } from '../../skills/visual-debug/scripts/lib/webgl-renderer.mjs';
 
 const plan = JSON.parse(fs.readFileSync(0, 'utf8'));
 const { chromium, playwrightVersion } = loadMotionRuntime();
@@ -166,6 +167,6 @@ async function visit(side,url) {
   }
 }
 try {
-  fs.writeFileSync(path.join(plan.out,'browser.json'),JSON.stringify({version:browser.version(),playwrightVersion}),{flag:'wx'});
+  fs.writeFileSync(path.join(plan.out,'browser.json'),JSON.stringify({version:browser.version(),playwrightVersion,webgl:await readWebglRenderer(browser)}),{flag:'wx'});
   for(const [side,url] of [['a',plan.reference],['b',plan.reference],['c',plan.candidate]]) await visit(side,url);
 } finally {await browser.close();}

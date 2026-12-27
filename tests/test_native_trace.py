@@ -279,3 +279,20 @@ def test_coarse_clock_does_not_move_start_to_post_wheel_frame(
     result = trace.summarize(plan, rows)["steps"][0]
     assert result["response"]["a"]["before"]["top"] == baseline
     assert result["scrollMotion"]["a"]["channels"]["top"]["parameters"]["from"] == baseline
+
+
+@pytest.mark.parametrize("webgl,warned", [
+    ({"renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device))", "software": True}, True),
+    ({"renderer": None, "software": True}, True),
+    ({"renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro)", "software": False}, False),
+    ({"renderer": None, "software": None}, False),
+    (None, False),
+])
+def test_software_webgl_is_named_without_changing_the_result(tmp_path: Path, webgl: Any, warned: bool) -> None:
+    plan, rows = fixture(tmp_path)
+    report = trace.summarize(plan, rows)
+    before = (report["status"], list(report["problems"]), len(report["warnings"]))
+    trace.note_renderer(report, webgl)
+    assert (report["status"], report["problems"]) == before[:2]
+    assert report["webgl"] == webgl
+    assert len(report["warnings"]) - before[2] == int(warned)
