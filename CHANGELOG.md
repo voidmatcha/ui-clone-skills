@@ -2,6 +2,9 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Report an unknown video time when a canvas in view receives a video outside
+  the held players. This includes detached WebGL video textures. The held
+  diagnostic keeps the pixel scores and leaves the QA verdict alone.
 - Flag scroll positions where two repeats of the same URL land on opposite
   sides of the threshold. A single calibration capture can miss variation.
   Keep both SSIM scores and the original verdict.

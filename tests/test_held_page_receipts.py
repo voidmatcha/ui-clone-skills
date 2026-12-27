@@ -97,3 +97,42 @@ film.duration=3.16;film.currentTime=0;tick=0;
 window.__realTimeout=done=>{tick++;if(tick===1){listener();callback(0,{mediaTime:1.5,presentedFrames:3});}done();};
 const low=await hold();assert.equal(low.films[0].held,true);assert.equal(low.films[0].presented.mediaTime,1.5);
 ''')
+
+
+def test_canvas_video_sources_are_counted_once_per_sample() -> None:
+    node(r'''
+import assert from 'node:assert/strict';
+import {observeCanvasVideos} from './scripts/verify/held-state.mjs';
+globalThis.window = globalThis;
+globalThis.HTMLVideoElement = class { readyState = 2; };
+globalThis.WebGLRenderingContext = class {
+  texImage2D(...args) { if (args[0] === -1) throw Error('bad'); return this.canvas; }
+};
+globalThis.WebGL2RenderingContext = class {
+  texSubImage2D() {}
+};
+globalThis.CanvasRenderingContext2D = class { drawImage() {} };
+observeCanvasVideos();
+const gl = new WebGLRenderingContext(), gl2 = new WebGL2RenderingContext(), ctx = new CanvasRenderingContext2D();
+const visible = {isConnected:true}, offscreen = {isConnected:true}, detached = {isConnected:false};
+const count = (...held) => window.__unheldCanvasVideos(held, canvas => canvas !== offscreen);
+gl.canvas = gl2.canvas = ctx.canvas = visible;
+const film = new HTMLVideoElement(), other = new HTMLVideoElement();
+assert.equal(count(), 0);
+assert.throws(() => gl.texImage2D(-1,film), /bad/);
+gl.texImage2D(0, new Uint8Array(16));
+ctx.drawImage({tagName:'IMG'}, 0, 0);
+assert.equal(count(), 0);
+assert.equal(gl.texImage2D(0,film), visible);
+gl2.texSubImage2D(0,film);
+ctx.drawImage(other, 0, 0);
+assert.equal(count(), 2);
+assert.equal(count(), 0);
+gl.texImage2D(0,film);
+assert.equal(count(film), 0);
+gl.canvas = detached;
+gl.texImage2D(0,film);
+ctx.canvas = offscreen;
+ctx.drawImage(other, 0, 0);
+assert.equal(count(), 0);
+''')

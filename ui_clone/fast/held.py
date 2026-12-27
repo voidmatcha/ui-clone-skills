@@ -189,7 +189,13 @@ def explain(shots: dict[str, dict[str, Any]], same_random: bool = False, asked: 
     films = [shots[name].get("films", []) for name in VISITS]
     presentation = "no-video"
     video_lag: dict[str, Any] = {"status": "unknown", "diagnosticOnly": True}
-    if any(films):
+    unheld = [name for name in VISITS if shots[name].get("unheldCanvasVideos", 0)]
+    if unheld:
+        presentation = "unknown"
+        for name in unheld:
+            side = "reference" if name.startswith("ref") else "implementation"
+            problems.append(f"a canvas on the {side} received video input outside the held films")
+    elif any(films):
         presentation = "unknown"
         if len({len(group) for group in films}) == 1:
             times = [[(item.get("presented") or {}).get("mediaTime") for item in group] for group in films]

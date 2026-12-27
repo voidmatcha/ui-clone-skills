@@ -515,3 +515,17 @@ def test_one_fixed_element_that_differs_everywhere_is_named(boxes: list[Any], sa
              "heldPair": {"box": box, "ssim": 0.5, "changedPixels": 9}} for at, box in enumerate(boxes)]
     text = held.markdown({"sameRandom": False, "slices": rows})
     assert ("differs in 3 rows" in text and "--click" in text) is said
+
+
+def test_canvas_video_without_a_clock_receipt_prevents_a_held_diagnosis(tmp_path: Path) -> None:
+    visits = shots(tmp_path, SAME)
+    for visit in visits.values():
+        visit["films"] = []
+    assert held.explain(visits)["videoPresentation"] == "no-video"
+    visits["ref-2"]["unheldCanvasVideos"] = 1
+    row = held.explain(visits)
+    assert (row["cause"], row["videoPresentation"]) == ("not-held", "unknown")
+    assert any("canvas" in issue and "reference" in issue for issue in row["problems"])
+    for visit in visits.values():
+        visit["films"] = [{"held": True, "presented": {"mediaTime": 2.0}}]
+    assert held.explain(visits)["videoLag"]["status"] == "unknown"
