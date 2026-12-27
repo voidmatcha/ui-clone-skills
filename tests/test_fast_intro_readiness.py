@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -362,3 +363,34 @@ console.log(JSON.stringify(eval(probe)));
     result = subprocess.run(["node", str(tmp_path / "harness.js")], capture_output=True,
                             input=json.dumps({"names": shown, "probe": intro_readiness.probe(tmp_path)}), text=True, check=True, timeout=10)
     assert json.loads(result.stdout)["ready"] is ready
+
+
+@pytest.mark.skipif(not os.environ.get("UI_CLONE_CHROMIUM_PATH") or shutil.which("node") is None, reason="needs Node and UI_CLONE_CHROMIUM_PATH")
+def test_a_loader_element_that_the_page_keeps_is_over_when_it_is_clear(tmp_path: Path) -> None:
+    keep = {"schemaVersion": 1, "tag": "div", "id": "preloader", "classes": ["wrap"], "attributes": {}, "childTags": [], "truncated": False}
+    seen = {"status": "captured", "scanLimited": True, "overlaysTruncated": False, "overlays": [
+        {**_layer(["cover"], 300.0), "lastSeenMs": 200.0}, {"selector": "#preloader", "identity": keep, "exitMs": None, "lastSeenMs": 5000.0}]}
+    never = {**seen, "overlays": [seen["overlays"][1]]}  # type: ignore[index]
+    page = """<style>#preloader{{position:fixed;inset:0;pointer-events:none;{style}}}.preloader-logo{{position:absolute;width:90px;height:26px}}
+.preloader-cover{{position:absolute;inset:0;background:navy}}</style><main>Story</main>
+<div id="preloader" class="wrap"><div class="preloader-logo">Logo</div>{extra}</div>"""
+    cases = [(seen, "", "", 1500, True), (seen, "", "", 0, False), (never, "", "", 1500, False), (seen, "background:white", "", 1500, False),
+             (seen, "pointer-events:auto", "", 1500, False), (seen, "", '<div class="preloader-cover"></div>', 1500, False)]
+    plan = []
+    for index, (data, style, extra, wait, _) in enumerate(cases):
+        folder = tmp_path / str(index)
+        folder.mkdir()
+        (folder / "load-lifecycle-summary.json").write_text(json.dumps(data), encoding="utf-8")
+        plan.append({"html": page.format(style=style, extra=extra), "wait": wait, "probe": intro_readiness.probe(folder)})
+    runtime = json.dumps((Path(__file__).resolve().parents[1] / "scripts/extract/motion-runtime.mjs").as_uri())
+    (tmp_path / "probe.mjs").write_text(f"import {{loadMotionRuntime}} from {runtime};" + """
+import {readFileSync} from 'node:fs';
+const browser = await loadMotionRuntime().chromium.launch({executablePath: process.env.UI_CLONE_CHROMIUM_PATH});
+const found = [];
+for (const {html, wait, probe} of JSON.parse(readFileSync(0, 'utf8'))) {
+  const page = await browser.newPage(); await page.setContent(html); await page.waitForTimeout(wait);
+  found.push((await page.evaluate(probe)).ready); await page.close();
+}
+process.stdout.write(JSON.stringify(found)); await browser.close();""", encoding="utf-8")
+    done = subprocess.run(["node", str(tmp_path / "probe.mjs")], input=json.dumps(plan), capture_output=True, text=True, timeout=60, check=True)
+    assert json.loads(done.stdout) == [ready for *_, ready in cases]

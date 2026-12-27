@@ -191,6 +191,16 @@
 
 - Find a canvas by a parent alias when it also has classes of its own.
 
+- Start `qa` on a page that keeps its loader element for good. The layer
+  counts as over when recon saw it outlast the last cover, and it is clear,
+  lets the pointer through and covers nothing. mecha-xyz.webflow.io could
+  not be measured at all.
+
+- Measure a small canvas again until it stops growing before recon drops it.
+  A scrub that lagged behind the scroll hid the WebGL model of that site.
+
+- Fill the title, tags, child counts and text of the teardown.
+
 ## [0.9.2] - 2026-12-25
 
 - Rewrite the README in four languages around what a new visitor needs first,

@@ -479,6 +479,7 @@ def measure_intro_settle(browser: AgentBrowser) -> int:
 
 GPU_SURFACE_TYPES = ("WEBGL1", "WEBGL2", "WEBGPU", "CANVAS2D", "CANVAS_UNKNOWN")
 GPU_MIN_COVERAGE_PCT = 5.0
+GPU_SMALL_POLLS = 16
 
 
 def _rect_area(rect: Any) -> float:
@@ -528,8 +529,10 @@ def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str
         s for s in surfaces
         if isinstance(s, dict)
         and s.get("surface") in GPU_SURFACE_TYPES
-        and _rect_area(s.get("rect")) >= GPU_MIN_COVERAGE_PCT / 100.0 * 1440 * DEFAULT_VIEWPORT_HEIGHT
+        and _rect_area(s.get("rect")) > 0
     ]
+    least = GPU_MIN_COVERAGE_PCT / 100.0 * 1440 * DEFAULT_VIEWPORT_HEIGHT
+    small = {f"{s.get('id') or 'surface'}" for s in picked if _rect_area(s.get("rect")) < least}
     if not picked:
         return []
     scroll_to_offset(browser, 0)
@@ -555,6 +558,12 @@ def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str
     )
     try:
         measured = browser.eval_json(script)
+        # A scrub can lag seconds behind the scroll back to the top and still show the layer shrunk.
+        for _ in range(GPU_SMALL_POLLS if small else 0):
+            browser.wait_ms(500)
+            before, measured = measured, browser.eval_json(script)
+            if measured == before:
+                break
     except Exception:  # noqa: BLE001 - keep the surface-map rows without geometry
         measured = []
     by_id = {m.get("id"): m for m in measured if isinstance(m, dict)} if isinstance(measured, list) else {}
@@ -562,9 +571,11 @@ def describe_gpu_surfaces(browser: AgentBrowser, surfaces: Any) -> list[dict[str
     for s, identity in zip(picked, identities):
         m: dict[str, Any] = by_id.get(identity["id"]) or {}
         rect: dict[str, Any] = s["rect"] if isinstance(s.get("rect"), dict) else {}
-        bbox = m.get("bbox") if m.get("found") else {
+        bbox: dict[str, Any] = m["bbox"] if m.get("found") and isinstance(m.get("bbox"), dict) else {
             "x": rect.get("x", 0), "y": rect.get("y", 0), "width": rect.get("w", 0), "height": rect.get("h", 0)
         }
+        if max(_rect_area(rect), float(bbox["width"]) * float(bbox["height"])) < least:
+            continue
         row = {
             "id": identity["id"],
             "selector": s.get("selector"),
@@ -1354,6 +1365,13 @@ def _run_recon_with_browser(
         media = None
     if media:
         manifest["brokenMedia"] = media
+    try:
+        found = browser.eval_json("(() => ({title: document.title}))()")
+        title = found.get("title") if isinstance(found, dict) else None
+    except Exception:  # noqa: BLE001 - a label only
+        title = None
+    if isinstance(title, str) and title.strip():
+        manifest["title"] = title.strip()[:200]
     suspect = gate_suspect(load_lifecycle, len(manifest["sections"]))
     if suspect:
         manifest["gateSuspect"] = suspect

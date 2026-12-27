@@ -454,6 +454,23 @@ def _clonability_section(clonability: Any, recon: Any) -> list[str]:
     return lines
 
 
+def _spec_facts(section: dict[str, Any]) -> tuple[str, int | str, str]:
+    """Tag, child count and first words of a section from the spec that recon wrote for it."""
+    path = section.get("specPath")
+    spec = load_json(Path(path).parent, Path(path).name) if isinstance(path, str) else None
+    tree = spec.get("tree") if isinstance(spec, dict) else None
+    if not isinstance(tree, dict):
+        return "?", "?", ""
+    words: list[str] = []
+    nodes = [tree]
+    while nodes and sum(map(len, words)) < 60:
+        node = nodes.pop()
+        if isinstance(node.get("text"), str) and node["text"].strip():
+            words.append(" ".join(node["text"].split()))
+        nodes.extend(child for child in reversed(node.get("children") or []) if isinstance(child, dict))
+    return str(tree.get("tag") or "?"), len(tree.get("children") or []), " ".join(words)[:60]
+
+
 def _structure_section(extracted: Any, recon: Any) -> list[str]:
     lines = ["## Page structure", ""]
     sections = recon.get("sections") if isinstance(recon, dict) else None
@@ -469,13 +486,14 @@ def _structure_section(extracted: Any, recon: Any) -> list[str]:
     for section in sections:
         if not isinstance(section, dict):
             continue
-        preview = str(section.get("textPreview", ""))[:60]
+        tag, children, words = _spec_facts(section)
+        preview = str(section.get("textPreview") or words)[:60]
         rows.append(
             [
                 section.get("index", "?"),
-                section.get("tag", "?"),
+                section.get("tag", tag),
                 section.get("selector") or section.get("className") or section.get("id") or "(none)",
-                section.get("childCount", "?"),
+                section.get("childCount", children),
                 preview,
             ]
         )

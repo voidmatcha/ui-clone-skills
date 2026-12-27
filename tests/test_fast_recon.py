@@ -240,6 +240,22 @@ def test_describe_gpu_surfaces_preserves_distinct_identity_and_geometry() -> Non
     assert [row["range"]["top"] for row in rows] == [10, 600]
 
 
+def test_a_canvas_that_a_lagging_scrub_still_shows_shrunk_is_kept() -> None:
+    surfaces = [{"id": name, "selector": f"#{name}", "surface": "WEBGL2", "rect": {"x": 0, "y": 0, "w": 215, "h": 153}} for name in ("model", "icon")]
+    widths = iter([215, 330, 430, 430])
+
+    class LaggingBrowser(FakeBrowser):
+        def eval_json(self, script: str) -> Any:
+            if "const sels = " not in script:
+                return super().eval_json(script)
+            width = next(widths)
+            return [{"id": name, "found": True, "fixed": True, "bbox": {"x": 0, "y": 0, "width": size, "height": size * 0.71}, "range": None}
+                    for name, size in (("model", width), ("icon", 215))]
+
+    rows = recon.describe_gpu_surfaces(cast(recon.AgentBrowser, LaggingBrowser("surfaces")), surfaces)
+    assert [(row["id"], row["bbox"]["width"]) for row in rows] == [("model", 430)]
+
+
 def test_describe_gpu_surfaces_keeps_unaddressable_effect_obligations() -> None:
     surfaces = [{"id": "canvas-unaddressable", "selector": None, "surface": "WEBGL2",
                  "rect": {"x": 0, "y": 0, "w": 1440, "h": 900}}]

@@ -17,6 +17,7 @@ bash "$UI_CLONE_ROOT/scripts/extract/bundle-extraction.sh" tmp/ref/<c> --list
 Each line is one distinct call and its file. Then read only the code around the calls
 you need with `bundle-grep.sh`. Do not page through whole minified chunks. The list can miss calls
 that a wrapper builds at runtime and can include calls inside the library itself.
+In page source, skip scripts inside `<!-- -->`: they never run.
 
 ## Read the extracted relationships
 

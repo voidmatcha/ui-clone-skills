@@ -94,9 +94,25 @@ def _stacked_layers(rows: list[dict[str, Any]]) -> set[int]:
     return found
 
 
+def _kept_layers(data: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Layers that recon saw stay after the last cover of the intro had left, and when that was.
+
+    A page can keep its loader element for good, as a clear layer that holds the logo.
+    Without a cover that left there is no proof that the intro had ended.
+    """
+    exits = [float(row["exitMs"]) for row in rows if type(row.get("exitMs")) in (int, float)]
+    # A limited scan of a large page can miss a layer, but not change what it says about one that it followed.
+    if not exits or data.get("status") != "captured" or data.get("overlaysTruncated") is not False:
+        return {"after": None, "identities": []}
+    last = max(exits)
+    return {"after": last, "identities": [row["identity"] for row in rows if row.get("exitMs") is None and _names(row) is not None
+                                          and type(row.get("lastSeenMs")) in (int, float) and row["lastSeenMs"] > last + 1000]}
+
+
 def probe(tmp_dir: Path) -> str:
     """Reuse nearby captured transient selectors, never persistent canvas/consent rows."""
     selectors: list[dict[str, object]] = []
+    kept: dict[str, Any] = {"after": None, "identities": []}
     for directory in (tmp_dir, *list(tmp_dir.parents)[:7]):
         path = directory / "load-lifecycle-summary.json"
         if not path.is_file():
@@ -106,6 +122,7 @@ def probe(tmp_dir: Path) -> str:
             rows = data.get("overlays", []) if isinstance(data, dict) else []
             rows = [row for row in rows[:24] if isinstance(row, dict)]
             stacked = _stacked_layers(rows)
+            kept = _kept_layers(data, rows)
             selectors = [{"selector": row["selector"], "identity": row.get("identity"), "stayed": _stayed_twins(row, rows),
                           "reconHistory": _history(data, row)}
                          for index, row in enumerate(rows) if index not in stacked
@@ -114,7 +131,7 @@ def probe(tmp_dir: Path) -> str:
         except (OSError, ValueError, TypeError):
             pass
         break
-    return PROBE.replace("__OBSERVED_SELECTORS__", json.dumps(selectors))
+    return PROBE.replace("__OBSERVED_SELECTORS__", json.dumps(selectors)).replace("__KEPT_LAYERS__", json.dumps(kept))
 
 
 PROBE = r"""(() => {
@@ -164,6 +181,14 @@ PROBE = r"""(() => {
   const candidates = new Set([...observed, ...ambiguous.keys(), ...document.querySelectorAll(
     '[id*="load" i],[class*="load" i],[id*="splash" i],[class*="splash" i],' +
     '[data-loader],[data-loading],[data-preloader],[data-splash]')]);
+  // The reference kept these layers. One is over when it is clear, lets the pointer through
+  // and the page is older than the last cover was on the reference.
+  const kept = __KEPT_LAYERS__;
+  const clear = el => { const s = getComputedStyle(el);
+    return s.pointerEvents === 'none' && s.backgroundImage === 'none' && /^(?:transparent|rgba\(.*, 0\))$/.test(s.backgroundColor) &&
+      (!s.backdropFilter || s.backdropFilter === 'none'); };
+  const keptLayers = kept.after === null || performance.now() < kept.after + 1000 ? [] :
+    [...candidates].filter(el => !observed.has(el) && clear(el) && kept.identities.some(identity => identityMatches(el, identity) === true));
   for (const el of candidates) {
     const cs = getComputedStyle(el), r = el.getBoundingClientRect();
     if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse' ||
@@ -178,6 +203,9 @@ PROBE = r"""(() => {
     // Geometry alone cannot distinguish a loader from a hero or consent wrapper.
     const isLoader = observed.has(el) || (namedLoader && ['fixed', 'absolute'].includes(cs.position));
     if (!isLoader && !ambiguous.has(el)) continue;
+    // Small parts of a kept layer, such as its logo, stay with it. A part that covers the page does not.
+    if (!observed.has(el) && !ambiguous.has(el) && keptLayers.some(layer => layer === el ||
+        (layer.contains(el) && (area < innerWidth * innerHeight * 0.1 || clear(el))))) continue;
     let visible = true;
     for (let parent = el.parentElement; parent; parent = parent.parentElement) {
       const style = getComputedStyle(parent);

@@ -401,3 +401,12 @@ def test_blocked_recon_is_reported_as_unmeasurable(tmp_path: Path) -> None:
     assert "Recon status: blocked" in report
     assert "Reference capture BLOCKED" in report
     assert "variant load 1 width 1440: status 429, title 'HTTP 429', evidence http-status-429, block-text" in report
+
+
+def test_the_structure_table_reads_the_section_specs(tmp_path: Path) -> None:
+    spec = tmp_path / "00-hero.json"
+    spec.write_text(json.dumps({"tree": {"tag": "section", "children": [{"tag": "h1", "text": "Real  autonomy"}, {"tag": "p", "children": [{"tag": "b", "text": "at work"}]}]}}))
+    recon = {"sections": [{"index": 0, "selector": "section.hero", "specPath": str(spec)}, {"index": 1, "selector": "#gone", "specPath": str(tmp_path / "gone.json")}]}
+    rows = teardown._structure_section(None, recon)
+    assert "| 0 | section | section.hero | 2 | Real autonomy at work |" in rows
+    assert any(row.startswith("| 1 | ? | #gone | ? |") for row in rows)
