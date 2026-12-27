@@ -40,6 +40,8 @@
 - Hide a canvas beside a hover target while its hover is recorded. The crop has a
   margin, and a running canvas in it differed on every visit, so an equal button
   failed. A canvas that the target touches is still compared.
+- `held` says when a pressed link left the page, and why it refuses a negative
+  `--wheel` distance.
 - Name a hover target by the words a visitor can read. A `<style>` inside a
   button used to be part of its name, so a clone that keeps that style in its
   stylesheet got `no matching hover target identity`.

@@ -529,3 +529,19 @@ def test_canvas_video_without_a_clock_receipt_prevents_a_held_diagnosis(tmp_path
     for visit in visits.values():
         visit["films"] = [{"held": True, "presented": {"mediaTime": 2.0}}]
     assert held.explain(visits)["videoLag"]["status"] == "unknown"
+
+
+def test_a_press_that_leaves_the_page_is_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    failed = subprocess.CompletedProcess([], 1, "", "triggerUncaughtException\njsHandle.evaluate: Execution context was destroyed, most likely because of a navigation")
+    monkeypatch.setattr(held.subprocess, "run", lambda *_a, **_k: failed)
+    pages = ["http://a.test", "http://b.test", "--offsets", "0"]
+    assert held.main([*pages, "--press", "a", "--out", str(tmp_path / "one")]) == 1
+    assert "may be a link" in capsys.readouterr().err
+    assert held.main([*pages, "--out", str(tmp_path / "two")]) == 1
+    assert "triggerUncaughtException" in capsys.readouterr().err
+
+
+def test_a_negative_wheel_distance_is_explained(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        held.main(["http://a.test", "http://b.test", "--wheel", "400,-300", "--out", str(tmp_path / "out")])
+    assert "negative ones are not supported" in capsys.readouterr().err

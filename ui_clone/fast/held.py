@@ -254,6 +254,13 @@ def moments(text: str) -> list[int]:
     return times
 
 
+def distances(text: str) -> list[int]:
+    try:
+        return moments(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a list of distances down the page, such as 400,900: negative ones are not supported") from exc
+
+
 def failed_offsets(report: dict[str, Any], width: int) -> list[int]:
     rows = ((report.get("widths") or {}).get(str(width)) or {}).get("slices") or []
     return sorted({int(row["offset"]) for row in rows if isinstance(row.get("offset"), int | float) and not row.get("pass")})
@@ -342,8 +349,8 @@ def main(argv: list[str] | None = None, *, quiet: bool = False) -> int:
                         help="compare at up to eight moments per scroll step (16 through 320 ms)")
     moving.add_argument("--moving", action="store_true",
                         help="also compare 200 ms after every scroll on the way, while reveals still run")
-    parser.add_argument("--wheel", type=moments, default=[], metavar="PX",
-                        help="comma-separated distances to turn a real mouse wheel, for a page that scrolls by its own code")
+    parser.add_argument("--wheel", type=distances, default=[], metavar="PX",
+                        help="comma-separated distances down the page to turn a real mouse wheel, for a page that scrolls by its own code")
     parser.add_argument("--click", help="selector pressed after the intro on both pages, such as a consent button")
     parser.add_argument("--same-random", action="store_true",
                         help="give both pages the same random numbers, to compare scrambled text, random staggers or endless motion; "
@@ -394,6 +401,10 @@ def main(argv: list[str] | None = None, *, quiet: bool = False) -> int:
         print(f"held: the pages could not be captured: {exc}", *text.strip().splitlines()[-4:], sep="\n  ", file=sys.stderr)
         return 1
     if done.returncode:
+        if "Execution context was destroyed" in done.stderr and (args.press or args.click):
+            print("held: a page left for another address while it was captured. A pressed control may be a link: "
+                  "press one that stays on the page, or use --hover.", file=sys.stderr)
+            return 1
         print(f"held: the pages could not be captured: {done.stderr.strip()[-1500:]}", file=sys.stderr)
         return 1
     visits = {visit["name"]: {shot["id"]: shot for shot in visit["shots"]} for visit in json.loads(done.stdout)}
