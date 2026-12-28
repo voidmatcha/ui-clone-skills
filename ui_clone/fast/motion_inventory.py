@@ -15,8 +15,10 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .motion_targets import MAX_TARGETS as MAX_TARGETS
+from .motion_targets import read_plan, route
+
 Record = dict[str, Any]
-MAX_TARGETS = 64
 MAX_EVENTS = 384
 
 
@@ -305,29 +307,15 @@ def review(folder: Path, report: Record) -> Record:
     if not plan.exists() and not plan.is_symlink():
         return summary
     try:
-        data = _read(plan)
-        targets = data.get("targets")
-        if (
-            not ref
-            or data.get("reference") != ref
-            or not isinstance(targets, list)
-            or not 1 <= len(targets) <= MAX_TARGETS
-        ):
+        data, digest = read_plan(plan)
+        if not ref or data["reference"] != ref:
             raise ValueError("invalid reference plan")
-        seen: set[str] = set()
         rows = []
-        for target in targets:
+        for target in data["targets"]:
             key = target["id"]
-            if (
-                not isinstance(key, str)
-                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", key)
-                or key in seen
-                or not isinstance(target.get("trigger"), str)
-                or not target["trigger"].strip()
-            ):
-                raise ValueError("invalid or duplicate target")
-            seen.add(key)
-            row = {"id": key, "trigger": target["trigger"][:80], "status": "unresolved"}
+            routing = route(target)
+            row = {"id": key, "trigger": target["trigger"][:80], "status": "unresolved",
+                   "driver": routing["driver"], "nextAction": routing["nextAction"]}
             if target["trigger"] == "scroll-input":
                 try:
                     options = target["options"]
@@ -352,11 +340,14 @@ def review(folder: Path, report: Record) -> Record:
                     ArithmeticError,
                     IndexError,
                 ):
-                    row["reason"] = "missing, invalid or unmatched input audit"
+                    row["reason"] = (
+                        "missing, invalid or unmatched input audit"
+                        if routing["driver"] == "input-audit" else routing["nextAction"]
+                    )
             else:
                 row["reason"] = "requires separate trajectory review"
             rows.append(row)
-        summary.update(plan="declared", declared=len(rows), rows=rows)
+        summary.update(plan="declared", planSha256=digest, declared=len(rows), rows=rows)
         for row in rows:
             summary[row["status"]] += 1
     except (OSError, ValueError, KeyError, TypeError, RecursionError):

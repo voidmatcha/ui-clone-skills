@@ -21,6 +21,23 @@ the actual scroll container and its clamped offset. Match units and clock
 origins. An interrupted tween begins at the measured pose and may preserve
 velocity. Check for pending callbacks after reversal.
 
+Review the draft against the source. Freeze each ID, trigger, selector and
+input history in `motion-targets.json`. Keep unsupported actions on the list.
+Check the preflight URL, digest and driver. Use `motion-loop PLAN --target ID
+--plan-sha256 DIGEST --out NEW` for a source-only control. For native wheel
+or hover supply the observed axis, pointer, active time and missing dimensions
+and times (see `docs/agent-cli.md`). Use actual document travel for input-audit.
+A locked gallery needs native wheel evidence. A stationary canvas needs draw
+and pixel evidence. Never invent scroll distance.
+
+When a source repeat varies, investigate readiness, clock or input delivery
+before changing the clone. For a repeatable mismatch, rerun with the same
+settings, a fresh directory and one `--against URL` per isolated build,
+baseline first. Inspect the worst intermediate sample and return. Recheck a
+different gesture or viewport held out from tuning and an unchanged control.
+Reject a regression on either. Run fresh final QA on the retained build.
+A shortlist never closes an obligation.
+
 ## Repeated inputs
 
 Declare the input sequence and sampling grid before the first visit. Measure

@@ -24,7 +24,7 @@ python -m ui_clone.fast --help
 ```
 
 The wrapper exposes the same subcommands (`inspect`, `motion`, `compare`, `clone`, `recon`, `gpu`, `qa`,
-`held`, `native-trace`, `state-check`, `slice`, `repair-plan`, `repair-cycle`, `candidate-qa`, `routes`, `completion`, `stamp`) as `node bin/ui-clone <subcommand> ...`. `npx ui-clone-cli`
+`held`, `motion-loop`, `native-trace`, `state-check`, `slice`, `repair-plan`, `repair-cycle`, `candidate-qa`, `routes`, `completion`, `stamp`) as `node bin/ui-clone <subcommand> ...`. `npx ui-clone-cli`
 runs the published copy, so never use it to validate checkout changes. Completion
 hooks recognize the module, `node bin/ui-clone`, and `npx ui-clone-cli` forms.
 
@@ -1073,6 +1073,52 @@ automated check for it.
   ]
 }
 ```
+
+### Preflight and replay one reviewed target
+
+```bash
+node bin/ui-clone motion-loop motion-targets.json
+node bin/ui-clone motion-loop motion-targets.json --target card --plan-sha256 <digest> --out tmp/control
+node bin/ui-clone motion-loop motion-targets.json --target card --plan-sha256 <digest> --out tmp/trial --against https://baseline.test/ --against https://proposal.test/
+```
+
+Preflight is offline. Inspect the reference URL and each ID before supplying
+the printed file digest. Fix blocked entries in a new reviewed plan. Keep
+separate actions (click, autoplay, load, pointer paths) open for independent
+checks. Never derive a scroll range from a wheel delta. For a physical target
+use the exact options above and optional top-level `inputs` (ordered `ms`,
+`deltaY` pairs). Each attempt retains its own input-audit files.
+
+For a locked gallery use a target like
+`{"id":"wheel","trigger":"wheel","selector":"article.active","deltas":[280,-280]}`.
+For entry and exit use `{"id":"card","trigger":"hover","selector":".card"}`
+with optional `--align-hover`. Add measured native settings, for example
+`--axis left --pointer 5,50 --active-ms 220 --ready-ms 9000 --width 1440 --height 900 --duration-ms 2220`.
+Choose top, left, width, height, opacity or scroll. Options in the plan pin
+width, height, durationMs and readyWaitMs. A legacy scroll-input containing
+only one immediate vertical impulse in options.inputs (atMs and deltaX zero)
+can also be probed natively. Its setupMs and stepMs describe the old clock.
+Native sampling uses trusted delivery and the native-trace grid. This separate
+probe cannot supply the missing physical audit. Timed series stay separate.
+
+Each invocation starts with three source visits in directory 0. Each following
+directory measures two source visits and one isolated build. Use final URLs.
+The command writes `protocol.json` before navigation. Read `loop.json` for the
+target, digest, attempted URLs, errors and selected index (1 is the baseline).
+Each proposal names its incumbent, any regressed samples and the number of
+improved measurements. Check clock and wheel issues separately. Native ranking compares every step and sampled
+position on the chosen axis against the same three control curves. It also
+guards the peak error in successive changes. Inspect active and settled PNGs
+separately. A stationary reference, lost receipts, or reference spread as large
+as its motion blocks ranking. Physical ranking checks fixed-clock frame AE and
+SSIM, trajectory peaks and wheel onset, retaining the original frame hashes.
+A replacement must improve at least one metric without worsening any other.
+Stop at two consecutive misses or three proposals. Exit 0 indicates a plan
+listing, a measured control or a shortlist for review. Exit 2 leaves the
+experiment unresolved. Verify the actual build, held-out actions and fresh QA
+separately. This command cannot establish identity of a build behind a URL.
+
+### Retain a physical audit for motion review
 
 For a scroll target, use an unused output directory under that reference.
 Keep separate runs for alternate paths, versions and input schedules.

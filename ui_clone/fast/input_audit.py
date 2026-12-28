@@ -49,6 +49,10 @@ def read_trace(path: Path) -> list[Record]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     if isinstance(raw, dict):
         raw = raw.get("inputs")
+    return validate_trace(raw)
+
+
+def validate_trace(raw: Any) -> list[Record]:
     if not isinstance(raw, list) or not 1 <= len(raw) <= 256:
         raise ValueError("Expected 1..256 wheel inputs")
     previous = -1

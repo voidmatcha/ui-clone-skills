@@ -554,21 +554,28 @@ def parse_plan(argv: list[str] | None) -> Row:
     return vars(args)
 
 
+def capture(plan: Row) -> tuple[Row, dict[str, Row]]:
+    """Return the fresh receipts with their diagnostic report."""
+    out = Path(plan["out"])
+    out.mkdir(parents=True, exist_ok=False)
+    (out / "plan.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    subprocess.run(
+        ["node", str(CAPTURE)], input=json.dumps(plan), text=True, timeout=600, check=True
+    )
+    rows = {s: json.loads((out / f"{s}.json").read_text(encoding="utf-8")) for s in SIDES}
+    report = summarize(plan, rows)
+    note_renderer(report, json.loads((out / "browser.json").read_text(encoding="utf-8")).get("webgl"))
+    (out / "trace.json").write_text(
+        json.dumps(report, allow_nan=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return report, rows
+
+
 def main(argv: list[str] | None = None) -> int:
     plan = parse_plan(argv)
     out = Path(plan["out"])
     try:
-        out.mkdir(parents=True, exist_ok=False)
-        (out / "plan.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
-        subprocess.run(
-            ["node", str(CAPTURE)], input=json.dumps(plan), text=True, timeout=600, check=True
-        )
-        rows = {s: json.loads((out / f"{s}.json").read_text(encoding="utf-8")) for s in SIDES}
-        report = summarize(plan, rows)
-        note_renderer(report, json.loads((out / "browser.json").read_text(encoding="utf-8")).get("webgl"))
-        (out / "trace.json").write_text(
-            json.dumps(report, allow_nan=False, indent=2) + "\n", encoding="utf-8"
-        )
+        report, _ = capture(plan)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
         print("native-trace:", exc, file=sys.stderr)
         return 2

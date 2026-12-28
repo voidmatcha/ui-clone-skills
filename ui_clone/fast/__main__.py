@@ -1,4 +1,4 @@
-"""`python -m ui_clone.fast <inspect|motion|compare|clone|recon|gpu|qa|held|native-trace|state-check|slice|repair-plan|repair-cycle|candidate-qa|completion|routes|stamp> ...` entry point."""
+"""`python -m ui_clone.fast <inspect|motion|compare|clone|recon|gpu|qa|held|motion-loop|native-trace|state-check|slice|repair-plan|repair-cycle|candidate-qa|completion|routes|stamp> ...` entry point."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ USAGE = """usage:
   python -m ui_clone.fast gpu <impl-url> <component> <session> [options]
   python -m ui_clone.fast qa <ref-url> <impl-url> <component> <session> [options]
   python -m ui_clone.fast state-check <source-origin> [current-origin] [--candidate <origin>] --plan <file> --out <new-dir>
+  python -m ui_clone.fast motion-loop <plan> [--target <id> --plan-sha256 <digest> --out <dir> ...]
   python -m ui_clone.fast native-trace <ref-url> <impl-url> --selector <css> (--wheel <deltas> | --hover <css>) --out <dir>
   python -m ui_clone.fast held <ref-url> <impl-url> (--from <fast-qa.json> | --offsets <y,...>) --out <dir>   (why a slice failed)
   python -m ui_clone.fast slice <ref-url> <impl-url> <component> <session> --width <px> --offset <y> --impl-root <dir>
@@ -51,6 +52,10 @@ def main(argv: list[str] | None = None) -> int:
         from ui_clone.fast import state_check
 
         return state_check.main(rest)
+    if command == "motion-loop":
+        from ui_clone.fast import motion_loop
+
+        return motion_loop.main(rest)
     if command == "native-trace":
         from ui_clone.fast import native_trace
 

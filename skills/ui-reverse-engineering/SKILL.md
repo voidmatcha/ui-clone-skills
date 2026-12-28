@@ -30,9 +30,8 @@ Deliver the requested format (default `TEARDOWN.md`) with evidence and gaps. Sto
 **Site-wide analysis.** Run setup and recon with `--intent decode`.
 Return the trigger map and teardown.
 
-**Build or repair.** Reuse matching evidence. Build once from scoped measurements,
-compare with step 5, fix differences and stop. Never duplicate those comparisons,
-repeat passing checks or wait for a quieter computer.
+**Build or repair.** Reuse evidence. Check failures against original repeats.
+Change one cause per trial. Stop after two consecutive misses or three proposals.
 
 Validate handoff `result.json` URL, scope and recon links before building.
 
@@ -55,7 +54,9 @@ python -m ui_clone.fast recon <url> <component> <session> --intent clone
 
 Follow [recon routing](references/recon-routing.md). Read `entry-survey.json`.
 When prompted or obstructed, [resolve entry and target access](references/interaction-lifecycle.md).
-Write `ROUTING.md` and `TEARDOWN.md`. Keep verbose evidence on disk.
+Write `ROUTING.md` and `TEARDOWN.md`. Freeze reference
+[motion targets](references/field-guide.md#motion-targets) and preflight with
+`python -m ui_clone.fast motion-loop <motion-targets.json>`. Keep every gap.
 
 ## 2. Scaffold
 

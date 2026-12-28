@@ -10,7 +10,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const skills = resolve(here, '../..');
 const pins = JSON.parse(readFileSync(join(here, 'skill-modules.json'), 'utf8'));
 const version = readFileSync(join(here, '../SKILL.md'), 'utf8').match(/^  version: "([^"]+)"/m)?.[1];
-const usage = 'ui-clone.mjs doctor | diagnose [evidence.json|-] | fit-motion [options] | capture-timing [window.json|-] | inspect|motion|compare|clone|recon|qa ...';
+const usage = 'ui-clone.mjs doctor | diagnose [evidence.json|-] | fit-motion [options] | capture-timing [window.json|-] | inspect|motion|motion-loop|compare|clone|recon|qa ...';
 
 function engine() {
   // Only a configured installation may supply Python or browser commands.
@@ -93,7 +93,7 @@ function main([command, ...args]) {
     const modules = Object.fromEntries(Object.keys(owners).map(name => [name, locate(name, full)]));
     return console.log(JSON.stringify({ version, modules, engine: full, missingTools: missingTools() }));
   }
-  if (['inspect', 'motion', 'compare', 'clone', 'recon', 'qa'].includes(command)) {
+  if (['inspect', 'motion', 'motion-loop', 'compare', 'clone', 'recon', 'qa'].includes(command)) {
     // A skills-only copy fetches the engine of its own release and no other.
     if (full.status === 'missing') return run(null, [command, ...args]);
     if (full.status !== 'located')

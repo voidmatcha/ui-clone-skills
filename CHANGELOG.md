@@ -2,6 +2,10 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Preflight reviewed motion targets by ID and file digest. Use `motion-loop`
+  to check the original before comparing isolated repairs on physical scroll,
+  native wheel and hover. Keep unsupported actions and missing evidence open.
+
 - Check guard diagnostics directly so an early pipe close cannot report a
   missing error message in the CI drift tests.
 
