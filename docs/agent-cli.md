@@ -677,7 +677,10 @@ If one slow screenshot disrupts the next wheel or hover step, try
 previous event time plus `--duration-ms` and the requested gap. The gap
 defaults to zero and accepts 0 through 2000 ms. Use the same gap when
 comparing runs. Original screenshot deadlines and inter-input spacing
-checks still apply. A context cleanup error leaves the recording incomplete
+checks still apply. Replay checks each gap against the requested minimum.
+The idle image must finish before the first input. Active and end captures
+must not overlap, and the end capture must finish by the next input.
+A context cleanup error leaves the recording incomplete
 and preserves the visit files.
 
 If PNG encoding exceeds the timing window, retry with `--fast-png` in a
@@ -688,7 +691,10 @@ capture, encoding, transfer and disk writes. Check `timingValid` and the
 recorded intervals even with this option. In each active and end sample,
 `invalidTimingSides` identifies affected visits. `captureTimingMs` separates
 the delay before capture from the time spent capturing and writing the PNG.
-Negative remaining time means the visit exceeded the window.
+Negative remaining time means the visit exceeded the window. Check
+`timingFailures` for early or late starts, long captures, combined delays,
+invalid intervals and overlapping captures. These diagnoses do not change
+the 100 ms deadline.
 
 Use this supplemental diagnostic when a page transforms content at fixed
 `scrollY`, when a transparent control drives canvas pixels, or when two

@@ -213,7 +213,15 @@ def _validate_step(plan: Row, index: int, rows: dict[str, Row]) -> list[str]:
         if [event["x"], event["y"]] != point:
             issues.append(f"{side}: pointer moved away from planned point")
         if index and len(row["steps"][index - 1]["events"]) == 1:
-            intervals.append(event["t"] - row["steps"][index - 1]["events"][0]["t"])
+            previous = row["steps"][index - 1]
+            elapsed = event["t"] - previous["events"][0]["t"]
+            intervals.append(elapsed)
+            if elapsed < plan["durationMs"] + plan.get("inputGapMs", 0):
+                issues.append(f"{side}: input arrived before the requested gap elapsed")
+            shots = previous.get("shots")
+            end = _interval(shots.get("end")) if isinstance(shots, dict) else None
+            if end and end[1] > event["t"]:
+                issues.append(f"{side}: previous screenshot overlaps input")
     if intervals and max(intervals) - min(intervals) > MAX_GAP_MS:
         issues.append("inter-input spacing differs by over 100 ms")
     return issues
@@ -237,6 +245,21 @@ def _screen(plan: Row, name: str, windows: dict[str, list[float] | None]) -> Row
     except (OSError, ValueError) as exc:
         result["unavailable"] = str(exc)
     return result
+
+
+def _timing_failure(start: float, end: float, target: int) -> str | None:
+    """Distinguish a missed start from time spent inside the capture interval."""
+    if end < start:
+        return "invalid-interval"
+    if start < target - 5:
+        return "early-start"
+    if end - target <= MAX_GAP_MS:
+        return None
+    if start - target > MAX_GAP_MS:
+        return "late-start"
+    if end - start > MAX_GAP_MS:
+        return "capture-duration"
+    return "combined-delay"
 
 
 def _response_pixels(plan: Row, index: int, side: str) -> Row:
@@ -391,8 +414,11 @@ def summarize(plan: Row, rows: dict[str, Row]) -> Row:
         return report
     idle = {s: _interval(rows[s].get("idle")) for s in SIDES}
     for side, interval in idle.items():
+        events = rows[side]["steps"][0]["events"]
         if interval is None or not 0 <= interval[0] <= interval[1]:
             problems.append(f"{side}: invalid idle screenshot interval")
+        elif events and interval[1] > events[0]["t"]:
+            problems.append(f"{side}: idle screenshot overlaps input")
     report["idle"] = _screen(plan, "idle", idle)
     if "unavailable" in report["idle"]:
         problems.append("idle: " + report["idle"]["unavailable"])
@@ -424,23 +450,27 @@ def summarize(plan: Row, rows: dict[str, Row]) -> Row:
             }
             screen = _screen(plan, f"{i}-{label}", windows)
             step[label] = screen
-            invalid = []
+            failures = {}
             timing = {}
             for side, interval in windows.items():
                 if interval is None:
-                    invalid.append(side)
+                    failures[side] = "invalid-interval"
                     continue
                 start, end = interval
                 timing[side] = {"startDelay": start - ms, "duration": end - start,
                                 "remaining": MAX_GAP_MS - (end - ms)}
-                if start < ms - 5 or end < start or end - ms > MAX_GAP_MS:
-                    invalid.append(side)
-            screen["invalidTimingSides"] = invalid
+                if issue := _timing_failure(start, end, ms):
+                    failures[side] = issue
+                elif label == "end" and side not in step["active"]["invalidTimingSides"]:
+                    if start < step["active"]["captureIntervalsMs"][side][1]:
+                        failures[side] = "overlapping-captures"
+            screen["timingFailures"] = failures
+            screen["invalidTimingSides"] = list(failures)
             screen["captureTimingMs"] = timing
-            screen["timingValid"] = not invalid
+            screen["timingValid"] = not failures
             if "unavailable" in screen:
                 reasons.append(label + ": " + screen["unavailable"])
-            if invalid:
+            if failures:
                 reasons.append(label + ": screenshot outside requested time window")
         if not problems and not reasons and (i == 0 or not steps[i - 1]["problems"]):
             for side in SIDES:

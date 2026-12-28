@@ -510,3 +510,66 @@ def test_optional_input_spacing_is_bounded_and_opt_in() -> None:
     for invalid in ("-1", "2001"):
         with pytest.raises(SystemExit):
             trace.parse_plan([*args, "--input-gap-ms", invalid])
+
+
+def test_idle_pixels_cannot_be_observed_after_the_first_event(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    rows["a"]["idle"] = [4, 11]
+    report = trace.summarize(plan, rows)
+    assert report["status"] == "incomplete"
+    assert "a: idle screenshot overlaps input" in report["problems"]
+    assert "trajectory" in report["steps"][0]
+    assert "changedPixelsFromPrevious" not in report["steps"][0]["response"]["a"]
+
+
+def test_two_individually_in_budget_screens_must_not_overlap(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    plan["activeMs"] = 300
+    for row in rows.values():
+        row["steps"][0]["shots"]["active"] = [310, 410]
+    assert trace.summarize(plan, rows)["status"] == "recorded"
+    rows["b"]["steps"][0]["shots"]["end"][0] = 408
+    report = trace.summarize(plan, rows)
+    assert report["status"] == "incomplete"
+    step = report["steps"][0]
+    assert step["end"]["timingFailures"] == {"b": "overlapping-captures"}
+    assert "changedPixelsFromPrevious" not in step["response"]["b"]
+
+
+def test_consistent_early_inputs_cannot_skip_a_reviewed_gap(tmp_path: Path) -> None:
+    import copy
+
+    plan, rows = fixture(tmp_path)
+    plan.update(wheel=[200, 200], inputGapMs=100)
+    for row in rows.values():
+        step = copy.deepcopy(row["steps"][0])
+        for entry in [step["before"], *step["frames"], *step["events"]]:
+            entry["t"] += 500
+        step["shots"] = {"active": [670, 710], "end": [910, 940]}
+        row["steps"].append(step)
+    assert not trace._validate_step(plan, 1, rows)
+    plan["inputGapMs"] = 105
+    assert len(trace._validate_step(plan, 1, rows)) == 3
+    plan["inputGapMs"] = 0
+    rows["b"]["steps"][0]["shots"]["end"][1] = 511
+    assert "b: previous screenshot overlaps input" in trace._validate_step(plan, 1, rows)
+
+
+@pytest.mark.parametrize("bounds,reason", [
+    ([1650, 1720], "late-start"),
+    ([172, 278], "capture-duration"),
+    ([173, 272], "combined-delay"),
+    ([160, 200], "early-start"),
+    ([186, 185], "invalid-interval"),
+])
+def test_timing_diagnosis_keeps_original_pixels_and_deadline(
+    tmp_path: Path, bounds: list[int], reason: str
+) -> None:
+    plan, rows = fixture(tmp_path)
+    rows["c"]["steps"][0]["shots"]["active"] = bounds
+    report = trace.summarize(plan, rows)
+    assert report["status"] == "incomplete"
+    screen = report["steps"][0]["active"]
+    assert screen["timingFailures"] == {"c": reason}
+    assert screen["pixels"]["pairs"]["ac"]["ae"] == 1
+    assert screen["captureTimingMs"]["c"]["remaining"] == 270 - bounds[1]

@@ -2,6 +2,9 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Check native trace screenshot order and requested input gaps. Report
+  which visits missed a deadline and how much time capture consumed.
+
 - Check saved wheel dispatches and receipt counts against the raw input
   plan during reanalysis. Name the affected visit and retain counts when
   timing cannot be measured.

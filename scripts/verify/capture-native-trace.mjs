@@ -253,7 +253,7 @@ async function visit(side,url) {
     for(const [i,input] of inputs.entries()){
       if (nextInputAt !== null) {
         const remaining = nextInputAt - await now();
-        if (remaining > 0) await page.waitForTimeout(remaining);
+        if (remaining > 0) await page.waitForTimeout(Math.ceil(remaining));
       }
       await page.evaluate(k=>window[k].reset(),key);
       const before = await page.evaluate(([k,enter])=>window[k].start(enter),[key,i===0]);
