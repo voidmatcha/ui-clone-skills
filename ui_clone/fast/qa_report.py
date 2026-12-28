@@ -444,6 +444,9 @@ def build_markdown(report: dict[str, Any]) -> str:
                     f"uncovered={coverage.get('uncoveredSelectors')}"
                 )
         for check in width_report.get("checks", []):
+            if check.get("phaseReview"):
+                lines.append(f"  - text changes (diagnostic only) — {check['phaseReview']}. "
+                             "Inspect phaseDiagnosis.sequence in the runtime text artifact.")
             if not check.get("pass"):
                 lines.append(f"  - check {check.get('name')}: {check_label(check)} — {check.get('detail', '')}")
                 if check.get("phaseClassification"):

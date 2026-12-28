@@ -2,6 +2,10 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Flag competing text transitions and disjoint dwell intervals for review
+  even when rendered text passes. Keep sample indices and timing evidence
+  in the text artifact without changing QA verdicts.
+
 - Replay the same hover entry point across source and clone visits and
   repair attempts. Use `--hover-at x,y` for a reviewed visible point when
   the target center is clipped or covered.

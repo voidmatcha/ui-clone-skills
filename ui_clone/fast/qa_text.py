@@ -1138,9 +1138,17 @@ def check_urls(
         (out_dir / "runtime-text-sequence.json").write_text(
             json.dumps(artifact, indent=2), encoding="utf-8"
         )
+        sequence = artifact["phaseDiagnosis"]["sequence"]
+        review = "separate-windows" if sequence["dwell"] == "separate-windows" else sequence["status"]
+        detail = ", ".join(v["kind"] for v in artifact["violations"])
+        if artifact["status"] == "pass":
+            detail = "Rendered text checks passed"
+            if sequence["review"]:
+                detail += ". Review transition samples separately"
         return {
             "name": "runtime-text-sequence",
             "phaseClassification": artifact["phaseDiagnosis"]["classification"],
+            **({"phaseReview": review} if sequence["review"] else {}),
             "pass": artifact["status"] == "pass",
             "status": "unmeasurable"
             if any(
@@ -1148,9 +1156,7 @@ def check_urls(
                 for v in artifact["violations"]
             )
             else artifact["status"],
-            "detail": "ordered rendered text and phase samples match"
-            if artifact["status"] == "pass"
-            else ", ".join(v["kind"] for v in artifact["violations"]),
+            "detail": detail,
             "artifact": str(out_dir / "runtime-text-sequence.json"),
         }
     except (OSError, ValueError, TypeError, KeyError) as exc:

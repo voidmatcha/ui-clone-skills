@@ -88,8 +88,9 @@ Resolve regressions before full QA.
 Review `nativeChecks` for virtual scroll or canvas input. Verify readiness and
 the selector. Treat source line hints as leads. Review `recordingQueue` against scope and safe inputs. Run applicable recorders
 serially across remaining widths, then `python -m ui_clone.fast completion <component> --impl-root impl --criteria`.
-Check `reachableDiagnostics`, `phaseDiagnosis` and GPU `sequenceDiagnostics` before
-editing. Diagnostics cannot close gaps.
+Check `reachableDiagnostics`, `phaseDiagnosis` and GPU `sequenceDiagnostics`.
+Follow `phaseReview` to `phaseDiagnosis.sequence` even on passes.
+Diagnostics cannot close gaps.
 
 Read diagnosis before `nextCommand`.
 Click subsets use `CLICK_TARGET_IDS`. `queueEmpty` requires fresh scoped QA/motion;

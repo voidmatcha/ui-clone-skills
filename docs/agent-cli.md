@@ -291,6 +291,17 @@ pointer position and native input can be verified on both pages.
 The runtime text artifact includes `phaseDiagnosis`. Read the shared states,
 missing words and changing slots, including clock-shaped strings. Observed
 times are local to each page. Overlap cannot prove matching onset or a full cycle.
+Even when text passes, check `phaseReview` and `phaseDiagnosis.sequence`.
+For equal sets of sampled text states, `unpaired-transitions` identifies a
+change seen on one side with a different predecessor or successor on the
+other. Follow the sample indices on that side. State numbers are page-local.
+With the same ordered runs and increasing timestamps, `separate-windows`
+flags disjoint bounds for an interior state's duration. Those bounds run
+from the span of equal samples to the span between the surrounding different
+samples, assuming continuity between equal samples. Sparse sampling can
+miss changes. Recheck a full cycle before attributing a difference to
+playback. Both diagnostics leave the text verdict unchanged.
+
 GPU `sequenceDiagnostics` compares up to twelve matched crops on a 32 by 32
 grid. Use peak frame error, signed changes and activity centers to locate
 differences. Sequential visits have no guaranteed phase alignment.

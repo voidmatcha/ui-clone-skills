@@ -8,6 +8,8 @@ import re
 from collections import Counter
 from typing import Any
 
+from .text_sequence import diagnose_sequence
+
 MAX_SAMPLES = 128
 MAX_RECORDS = 4096
 MAX_TEXT = 400
@@ -66,9 +68,12 @@ def _window(capture: dict[str, Any]) -> dict[str, Any]:
         else:
             runs.append({"state": state_id, "startSample": index, "endSample": index})
     times = capture.get("sampleTimesMs")
+    # Scroll probes can share a clock tick before the phase window. Reject
+    # reversals anywhere and require distinct times inside the window.
     timed = (isinstance(times, list) and len(times) == len(samples)
              and all(type(t) in (int, float) and 0 <= t <= 2**53 and math.isfinite(t) for t in times)
-             and all(a < b for a, b in zip(times, times[1:], strict=False)))
+             and all(a < b or (i < start and a == b)
+                     for i, (a, b) in enumerate(zip(times, times[1:], strict=False))))
     if timed and isinstance(times, list):
         for run in runs:
             run["firstSeenMs"] = times[run["startSample"]]
@@ -150,6 +155,7 @@ def diagnose_phase(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
         "timing": "document-local" if a.get("timed") and b.get("timed") else "not-measured",
         "fullCycle": "unknown", "acceptanceEligible": False,
     }
+    result["sequence"] = diagnose_sequence(a, b)
     result["nextStep"] = phase_next_step(result)
     return result
 
@@ -157,6 +163,11 @@ def diagnose_phase(ref: dict[str, Any], impl: dict[str, Any]) -> dict[str, Any]:
 def phase_next_step(diagnosis: dict[str, Any]) -> str:
     """Route diagnostic follow-up without changing the canonical text verdict."""
     classification = diagnosis.get("classification")
+    sequence = diagnosis.get("sequence", {})
+    if sequence.get("review"):
+        if sequence["dwell"] == "separate-windows":
+            return "Inspect the separated dwell windows. Measure the full transition and return with denser samples."
+        return "Inspect the unpaired transition samples. Capture a full cycle to check order and missed intermediate text."
     if classification == "insufficient-evidence":
         return "Recapture complete phase samples and inspect invalid or truncated evidence before attributing a text defect."
     if classification == "same-observed-state":
