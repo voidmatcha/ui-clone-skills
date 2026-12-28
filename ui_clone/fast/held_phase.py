@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -72,22 +73,22 @@ def diagnose(rows: list[dict[str, Any]], same_random: bool, compare: Compare) ->
     try:
         # Repeated pictures or a two-state cycle cannot identify a unique phase.
         def distinct_states(sample: list[int], side: str) -> bool:
-            distinct: list[int] = []
-            for at in sample:
-                changes = [measure(at, side, other, side) for other in distinct]
-                if all(
+            # A midpoint can resemble both endpoints even when they differ.
+            def distinct(left: int, right: int) -> bool:
+                item = measure(left, side, right, side)
+                return (
                     _finite(item.get("ssim"))
                     and _finite(item.get("diffFraction"))
                     and -1 <= item["ssim"] < 0.97
                     and 0.02 < item["diffFraction"] <= 1
                     and _finite(item.get("changedPixels"))
                     and item["changedPixels"] > 0
-                    for item in changes
-                ):
-                    distinct.append(at)
-                    if len(distinct) >= 3:
-                        return True
-            return False
+                )
+
+            return any(
+                all(distinct(a, b) for a, b in combinations(triple, 2))
+                for triple in combinations(sample, 3)
+            )
 
         if not all(distinct_states(times, side) for side in ("ref-1", "impl-1")):
             return {**base, "reason": "fewer than three visibly distinct states on each side"}

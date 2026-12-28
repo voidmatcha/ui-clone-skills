@@ -2,6 +2,16 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Seek films that become ready during the held capture wait and skip the
+  wait for failed sources. Add optional `native-trace --input-gap-ms` to
+  isolate subsequent steps from screenshot delays.
+
+- Show vertical gaps left by scroll snapping and count unique viewport
+  coverage on each page. Keep raw scores and official QA verdicts intact.
+  Distinguish unsampled intermediate states from observed order changes,
+  check every candidate triple for intro alignment and preserve native
+  trace evidence across invalid screenshot times or stalled browser cleanup.
+
 - Compare starting element counts and active random streams across intro
   visits. Identify late screenshots by visit and separate start delay from
   capture duration.

@@ -136,3 +136,49 @@ ctx.canvas = offscreen;
 ctx.drawImage(other, 0, 0);
 assert.equal(count(), 0);
 ''')
+
+
+def test_held_film_wait_skips_errors_and_seeks_late_metadata() -> None:
+    node(r'''
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const source=readFileSync('./scripts/verify/capture-held.mjs','utf8');
+const code=source.split('const holdMedia = ')[1].split('\n\n/** Runs in the page: play')[0];
+const hold=eval('('+code.replace(/;\s*$/,'')+')');
+globalThis.innerWidth=1440; globalThis.innerHeight=900;
+globalThis.HTMLMediaElement={NETWORK_NO_SOURCE:3};
+let elapsed=0, callback, seeked;
+const base={tagName:'VIDEO',currentSrc:'film.mp4',duration:4,currentTime:0,seeking:false,
+ readyState:3,networkState:1,seekable:{length:1,end:()=>4},
+ getBoundingClientRect:()=>({width:100,height:100,right:100,left:0,bottom:100,top:0}),
+ pause:()=>{},addEventListener:()=>{},removeEventListener:()=>{}};
+const late={...base,duration:NaN,readyState:0,
+ addEventListener:(_,fn)=>{seeked=fn;}, requestVideoFrameCallback:fn=>{callback=fn;return 1;}};
+const broken={...base,duration:NaN,error:{code:4}};
+const missing={...base,networkState:3};
+let videos=[{...base},broken,missing];
+globalThis.document={images:[],querySelectorAll:()=>videos};
+globalThis.window={__realTimeout:(done,ms)=>{
+ elapsed+=ms;
+ if(elapsed>=1000){late.duration=4;late.readyState=3;}
+ if(late.currentTime===2 && callback){seeked();callback(0,{mediaTime:2,presentedFrames:1});}
+ done();
+}};
+const check=await hold();
+assert.equal(elapsed,300);
+assert.equal(check.films[0].held,true);
+for (const film of check.films.slice(1)) {
+ assert.equal(film.playable,false);
+ assert.equal(film.held,false);
+}
+elapsed=0;videos=[late,broken];
+const receipt=(await hold()).films[0];
+assert.ok(elapsed>=1000 && elapsed<2000);
+assert.equal(receipt.wanted,2);
+assert.equal(receipt.held,true);
+assert.equal(receipt.presented.mediaTime,2);
+assert.equal(receipt.presented.seekEpochVerified,true);
+elapsed=0;videos=[{...base,duration:NaN}];
+assert.equal((await hold()).films[0].held,false);
+assert.equal(elapsed,5300);
+''')

@@ -131,6 +131,24 @@ function install({selector, hover, wheelTarget, observe = [], key, pointer}) {
     start:read(), fonts:document.fonts.status, visibility:document.visibilityState };
 }
 
+async function closeAfterCapture(name, resource) {
+  let timer;
+  try {
+    await Promise.race([
+      resource.close(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error('close timed out after 10 s')), 10000);
+      }),
+    ]);
+  } catch (error) {
+    const issue = name + ': ' + error.message;
+    console.error(issue);
+    return issue;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function visit(side,url) {
   const context = await browser.newContext({viewport:{width:plan.width,height:plan.height}, deviceScaleFactor:1});
   const row = {url, steps:[], problems:[], pageErrors:[]};
@@ -180,13 +198,20 @@ async function visit(side,url) {
     };
     row.idle = await picture('idle');
     const inputs = plan.hover ? [row.initial.point, plan.pointer] : plan.wheel;
+    let nextInputAt = null;
     for(const [i,input] of inputs.entries()){
+      if (nextInputAt !== null) {
+        const remaining = nextInputAt - await now();
+        if (remaining > 0) await page.waitForTimeout(remaining);
+      }
       await page.evaluate(k=>window[k].reset(),key);
       const before = await page.evaluate(([k,enter])=>window[k].start(enter),[key,i===0]);
       if (plan.hover) await page.mouse.move(...input);
       else await page.mouse.wheel(0,input);
       await page.waitForFunction(k=>window[k].events.length>0,key,{timeout:3000});
       const onset = await page.evaluate(k=>window[k].events[0].t,key);
+      // Anchor dispatch to delivery, so a slow PNG consumes only the requested slack.
+      if (plan.inputGapMs) nextInputAt = onset + plan.durationMs + plan.inputGapMs;
       const shots = {};
       for (const [label,ms] of [['active',plan.activeMs],['end',plan.durationMs]]) {
         await page.waitForTimeout(Math.max(0, ms - (await now()-onset)));
@@ -199,11 +224,17 @@ async function visit(side,url) {
   } catch (error) {
     row.problems.push(error.message.slice(0,300));
   } finally {
-    await context.close();
+    const issue = await closeAfterCapture(side, context);
+    if (issue) row.problems.push(issue);
     fs.writeFileSync(path.join(plan.out,side+'.json'),JSON.stringify(row),{flag:'wx'});
   }
 }
 try {
   fs.writeFileSync(path.join(plan.out,'browser.json'),JSON.stringify({version:browser.version(),playwrightVersion,webgl:await readWebglRenderer(browser)}),{flag:'wx'});
   for(const [side,url] of [['a',plan.reference],['b',plan.reference],['c',plan.candidate]]) await visit(side,url);
-} finally {await browser.close();}
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+} finally {await closeAfterCapture('browser', browser);}
+// A stalled browser may still own handles after the last synchronous write.
+process.exit();

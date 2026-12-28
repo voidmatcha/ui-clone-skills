@@ -557,7 +557,9 @@ with the page clock held and each visible film asked to seek to a fixed time.
 [video frame callbacks](https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback)
 arrive after the seek completes. A callback registered before that seek cannot
 confirm the new frame. Missing callbacks leave presentation unknown. When the browser supports
-frame callbacks, failure to confirm the seek prevents a hold. Equal
+frame callbacks, failure to confirm the seek prevents a hold. A film whose
+metadata arrives during the wait is sought within that same wait. A failed
+source stays unheld without delaying other films. Equal
 times cannot prove equal content. A repeatable cross-page time difference stays
 `not-held` even when `videoLag` identifies a small offset.
 
@@ -620,7 +622,9 @@ positions or shape identity.
 With five to eight stable
 intro samples, `phaseAlignment` looks for one constant offset across all
 repeat pairings. At least 60% of samples and three visibly distinct states
-must overlap. Positive offsets mean the implementation reaches the sampled
+must overlap. The check considers every triple so that a first frame
+resembling two later states cannot hide a distinct pair. Positive offsets
+mean the implementation reaches the sampled
 states later. Ambiguous or unresolved results do not identify a delay.
 These diagnostics leave original timestamps and slice scores intact.
 
@@ -637,9 +641,25 @@ link and state attributes. Choose up to three unique observation selectors.
 In `trace.json`, inspect each step's `observations` for changes between the
 initial and final state. Each sequence records time from input delivery.
 `reference-varies` means the two originals disagreed on state order.
+`unresolved-sampling` means that observations of a missing intermediate
+state fit entirely between samples on the other visit. The surrounding
+states must match. The gap must exceed 1.5 times that visit's median frame
+interval, with at least three positive intervals. A one-frame flash at
+normal cadence still counts as a difference. Inspect the `samplingGap`
+bounds and raw sequences before attributing an omission.
 `same-order` cannot establish matching timing, visibility or canvas pixels.
+An invalid screenshot interval keeps the run incomplete. Other valid times
+and independent geometry remain available in the report.
 A missing or ambiguous element or a value over 512 characters makes the
 observation incomplete.
+
+If one slow screenshot disrupts the next wheel or hover step, try
+`--input-gap-ms 500`. This schedules the next input no earlier than the
+previous event time plus `--duration-ms` and the requested gap. The gap
+defaults to zero and accepts 0 through 2000 ms. Use the same gap when
+comparing runs. Original screenshot deadlines and inter-input spacing
+checks still apply. A context cleanup error leaves the recording incomplete
+and preserves the visit files.
 
 If PNG encoding exceeds the timing window, retry with `--fast-png` in a
 new directory. This requests Chromium's experimental
@@ -829,7 +849,7 @@ official result. The same rows appear in the Markdown report and in
 | `VISUAL HOLD` | The scope, coverage, health or evidence does not support a grade. Check `reason` before comparing scores. |
 
 Grades exclude layout-only band widths. To count as two screens, both pages
-must span at least 1.5 viewport heights. If a page grows and extends the sweep,
+must cover at least 1.5 unique viewport heights. If a page grows and extends the sweep,
 QA checks the heights again at the last stop. An uncovered end gives `HOLD`.
 
 A nearly duplicated last screen can inflate a plain average. The grade
@@ -837,6 +857,15 @@ requires both the original mean and `coverageWeightedMeanSsim` to reach 0.99.
 The latter weights whole-frame scores by how many new vertical pixels each
 stop adds on the reference, using recorded snap positions and the page end.
 It does not calculate SSIM on cropped strips. The original scores remain intact.
+
+Inspect `verticalCoverage` for the reference and implementation separately.
+`coveredPx` counts the union of viewport intervals. Each entry in `gaps`
+is a missed vertical range in CSS pixels, from the start up to the end
+(exclusive). A shared scroll snap can skip a strip even when every recorded
+still matches. A visual pass does not grade that strip. For older reports
+without observed positions, coverage uses recorded snaps or assumes the
+planned position clamped to the page end. `assumedStops` counts those
+planned positions used without a measurement.
 
 At `worstOffset`, compare `worstScreen.domSsim` with the visible score and
 `worstScreen.referenceRepeatSsim` when available. One repeat cannot establish

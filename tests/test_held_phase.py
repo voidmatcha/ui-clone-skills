@@ -247,3 +247,17 @@ def test_count_selector_rejects_invalid_plans_before_capture(
     assert exc.value.code == 2
     assert "--count-selector needs --intro" in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_midpoint_first_does_not_hide_three_distinct_states() -> None:
+    states = [0, 1, 2, 3, 3]
+    rows, frames = trial(states, states)
+
+    def compare(left: Path, right: Path) -> dict[str, Any]:
+        a, b = frames[str(left)], frames[str(right)]
+        if {a, b} in ({0, 1}, {0, 2}):
+            return {**pair(False), "ssim": 0.975}
+        return pair(a == b)
+
+    assert diagnose(rows, True, compare)["status"] == "aligned-at-sampled-times"
+    assert run([0, 1, 0, 1, 1], [0, 1, 0, 1, 1])["status"] == "unresolved"

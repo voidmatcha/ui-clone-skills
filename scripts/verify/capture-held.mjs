@@ -53,22 +53,26 @@ const holdMedia = async () => {
   const all = [], walk = (root) => { for (const e of root.querySelectorAll('*')) { if (e.tagName === 'VIDEO') all.push(e); if (e.shadowRoot) walk(e.shadowRoot); } };
   walk(document);
   const films = all.filter((film) => inView(film) && hasSource(film));
-  const wanted = films.map((film) => (Number.isFinite(film.duration) ? Math.min(2, film.duration / 2) : null));
+  const playable = (film) => !film.error && film.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE;
+  const wanted = films.map(() => null);
   // A seek to the frame a film already shows presents nothing, so a film that an earlier row left there is moved away first.
-  await Promise.all(films.map(async (film, i) => {
-    if (wanted[i] === null || Math.abs(film.currentTime - wanted[i]) >= 0.05) return;
-    film.pause();
+  const prepare = async (film, i) => {
+    wanted[i] = Math.min(2, film.duration / 2);
+    if (Math.abs(film.currentTime - wanted[i]) >= 0.05) return;
     let shown = !film.requestVideoFrameCallback;
     const id = film.requestVideoFrameCallback?.(() => { shown = true; });
     film.currentTime = wanted[i] / 2;
     for (let n = 0; n < 20 && (film.seeking || !shown); n++) await pauseReal(50);
     if (id !== undefined) film.cancelVideoFrameCallback?.(id);
-  }));
+  };
   // A seek timestamp alone cannot identify the frame sent to the compositor.
   const frames = films.map(() => null);
   const epochs = films.map(() => ({ assigned: false, seeked: false, staleCallbacks: 0, callbacks: 0 }));
   const callbacks = films.map(() => undefined);
-  const listeners = films.map((film, i) => {
+  const listeners = films.map(() => null);
+  const seek = async (film, i) => {
+    await prepare(film, i);
+    if (!playable(film)) return;
     const state = epochs[i];
     let register = () => {};
     const onSeeked = () => {
@@ -79,8 +83,7 @@ const holdMedia = async () => {
       }
     };
     film.addEventListener('seeked', onSeeked);
-    film.pause();
-    if (wanted[i] === null) return onSeeked;
+    listeners[i] = onSeeked;
     register = (afterSeek = false) => {
       if (state.callbacks >= 100) return;
       state.callbacks++;
@@ -97,20 +100,28 @@ const holdMedia = async () => {
     register();
     film.currentTime = wanted[i];
     state.assigned = true;
-    return onSeeked;
-  });
-  const there = (film, i) => wanted[i] !== null && !film.seeking && film.readyState >= 2 && Math.abs(film.currentTime - wanted[i]) < 0.05;
-  for (let i = 0; i < 50 && !films.every((film, index) => there(film, index) &&
-      (!film.requestVideoFrameCallback || frames[index] !== null)); i++) await pauseReal(100);
+  };
+  const there = (film, i) => playable(film) && wanted[i] !== null && !film.seeking && film.readyState >= 2 && Math.abs(film.currentTime - wanted[i]) < 0.05;
+  const held = (film, i) => there(film, i) && (!film.requestVideoFrameCallback || frames[i] !== null);
+  films.forEach((film) => film.pause());
+  // Metadata may arrive while the page clock is held. Share the existing
+  // wait budget with seeks and never count a failed source as a held film.
+  for (let i = 0; i < 50; i++) {
+    await Promise.all(films.map((film, index) => {
+      if (playable(film) && wanted[index] === null && Number.isFinite(film.duration)) return seek(film, index);
+    }));
+    if (films.every((film, index) => !playable(film) || held(film, index))) break;
+    await pauseReal(100);
+  }
   await pauseReal(300);
   callbacks.forEach((id, i) => { if (id !== undefined) films[i].cancelVideoFrameCallback?.(id); });
-  listeners.forEach((listen, i) => films[i].removeEventListener('seeked', listen));
+  listeners.forEach((listen, i) => { if (listen) films[i].removeEventListener('seeked', listen); });
   // A picture that is fully transparent, such as the preview inside a button, changes no pixel.
   const visible = (e) => !e.checkVisibility || e.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   const late = (await pending()).filter(visible).map((e) => (e.currentSrc || e.getAttribute('src') || '').split('?')[0].slice(-80));
   return { imagesReady: !late.length, imagesPending: late.slice(0, 5),
     unheldCanvasVideos: window.__unheldCanvasVideos?.(films, inView) ?? 0,
-    films: films.map((film, i) => ({ presented: frames[i], wanted: wanted[i], at: film.currentTime, loaded: film.readyState > 0, seekEpoch: epochs[i], held: there(film, i) && (!film.requestVideoFrameCallback || frames[i] !== null), playable: !film.error && film.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE, canSeek: film.seekable.length > 0 && film.seekable.end(film.seekable.length - 1) > 0 })) };
+    films: films.map((film, i) => ({ presented: frames[i], wanted: wanted[i], at: film.currentTime, loaded: film.readyState > 0, seekEpoch: epochs[i], held: held(film, i), playable: playable(film), canSeek: film.seekable.length > 0 && film.seekable.end(film.seekable.length - 1) > 0 })) };
 };
 
 /** Runs in the page: play what the page wanted to play while its films were stopped. */

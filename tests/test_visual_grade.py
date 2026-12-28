@@ -189,3 +189,41 @@ def test_worst_rendered_screen_names_the_dom_and_reference_repeat_separately() -
     assert "reference repeat 0.84" in "\n".join(fidelity.visual_lines(fidelity.summarize(report)))
     del row["rendered"]["selfCalibration"]
     assert grade(report)["worstScreen"]["referenceRepeatSsim"] is None
+
+
+def test_shared_snap_exposes_unseen_strip_without_changing_recorded_scores() -> None:
+    report = sweep(1, 1, 1)
+    width = report["widths"]["1440"]
+    width["slices"][1]["scrollTakenOver"] = {"reference": 1390, "implementation": 1389}
+    before = copy.deepcopy(report)
+    result = grade(report)
+    assert result["status"] == "PASS" and result["meanSsim"] == 1
+    assert result["verticalCoverage"]["reference"] == {"coveredPx": 2210, "gaps": [[900, 1390]], "assumedStops": 2}
+    assert result["verticalCoverage"]["implementation"]["coveredPx"] == 2211
+    assert "900–1390" in "\n".join(fidelity.visual_lines(fidelity.summarize(report)))
+    assert report == before
+
+
+def test_snap_that_repeats_the_top_is_not_two_screens() -> None:
+    report = sweep(1, 1)
+    width = report["widths"]["1440"]
+    width["scrollObservations"] = [
+        {"side": side, "requestedOffset": i * 900, "observedOffset": landed}
+        for i, landed in enumerate([0, 5]) for side in ("reference", "implementation")
+    ]
+    assert grade(report)["status"] == "SINGLE_SCREEN"
+    assert grade(report)["verticalCoverage"]["reference"]["assumedStops"] == 0
+    width["scrollObservations"][-1]["observedOffset"] = None
+    assert grade(report)["status"] == "HOLD"
+
+
+def test_nonmonotonic_snap_contributes_only_new_pixels_in_capture_order() -> None:
+    report = sweep(1, .98, 1, 1)
+    width = report["widths"]["1440"]
+    for row, offset in zip(width["slices"], [0, 1600, 1200, 2700], strict=True):
+        row["scrollTakenOver"] = dict.fromkeys(("reference", "implementation"), offset)
+    result = grade(report)
+    assert result["verticalCoverage"]["reference"]["gaps"] == [[900, 1200], [2500, 2700]]
+    assert result["coverageWeightedMeanSsim"] == pytest.approx((2200 + .98 * 900) / 3100)
+    width["scrollObservations"] = [{"side": "reference", "requestedOffset": 900, "observedOffset": 900}]
+    assert grade(report)["status"] == "HOLD"

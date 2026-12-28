@@ -11,7 +11,9 @@ import json
 import math
 import subprocess
 import sys
+from bisect import bisect_left, bisect_right
 from pathlib import Path
+from statistics import median
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -94,11 +96,53 @@ def trajectories(steps: dict[str, Row], duration: int) -> Row:
     return fields
 
 
+def _sampling_gap(sequences: dict[str, list[Row]], clocks: dict[str, list[float]],
+                  left: str, right: str) -> Row | None:
+    """Could one unsampled interval account for the entire order mismatch?"""
+    full, sparse = sorted((left, right), key=lambda side: -len(sequences[side]))
+    runs, other = sequences[full], sequences[sparse]
+    excess = len(runs) - len(other)
+    if not excess:
+        return None
+    times = clocks[sparse]
+    intervals = [b - a for a, b in zip(times, times[1:], strict=False) if b > a]
+    if len(intervals) < 3:
+        return None
+    cadence = median(intervals)
+    starts = [run["ms"] for run in other]
+    values = [run["value"] for run in runs]
+    expected = [run["value"] for run in other]
+    # Try every possible omission. In A B A, hiding B merges both A runs.
+    for first in range(1, len(other) + 1):
+        if values[first - 1] != expected[first - 1]:
+            break
+        for merge in (0, 1):
+            stop = first + excess - merge
+            if stop <= first or stop >= len(runs) or values[stop:] != expected[first - merge:]:
+                continue
+            start, end = runs[first]["ms"], runs[stop]["ms"]
+            if start >= end:
+                continue
+            last = clocks[full][bisect_left(clocks[full], end) - 1]
+            index = bisect_left(times, start)
+            if not 0 < index < len(times) or times[index] <= last:
+                continue
+            # A gap after the sparse visit already advanced cannot explain a missing state.
+            lo, hi = times[index - 1], times[index]
+            # A flash sampled on one visit between two normal frames of another
+            # visit is still an observed difference, even on offset clocks.
+            if (hi - lo > 1.5 * cadence and bisect_right(starts, lo) == first
+                    and bisect_right(starts, hi) == first + 1 - merge):
+                return {"side": sparse, "fromMs": lo, "toMs": hi}
+    return None
+
+
 def _sequences(steps: dict[str, Row], selectors: list[str], duration: int) -> list[Row]:
     """Compress discrete DOM states on the validated input clock, without interpolation."""
     result: list[Row] = []
     for index, selector in enumerate(selectors):
         sequences: dict[str, list[Row]] = {}
+        clocks: dict[str, list[float]] = {}
         for side, step in steps.items():
             onset = step["events"][0]["t"]
             count = step["events"][0].get("framesBefore")
@@ -107,6 +151,7 @@ def _sequences(steps: dict[str, Row], selectors: list[str], duration: int) -> li
                 delivered = frame["t"] == onset and type(count) is int and 0 <= count <= i
                 if delivered or onset < frame["t"] <= onset + duration:
                     samples.append(frame)
+            clocks[side] = [max(0, frame["t"] - onset) for frame in samples]
             changes: list[Row] = []
             for frame in samples:
                 values = frame.get("signals")
@@ -119,13 +164,20 @@ def _sequences(steps: dict[str, Row], selectors: list[str], duration: int) -> li
                     changes.append({"ms": max(0, frame["t"] - onset), "value": value})
             sequences[side] = changes
         a, b, c = ([entry["value"] for entry in sequences[side]] for side in SIDES)
+        gap = None
         if a != b:
             order = "reference-varies"
+            gap = _sampling_gap(sequences, clocks, "a", "b")
         elif a != c:
             order = "different"
+            gap = (_sampling_gap(sequences, clocks, "a", "c")
+                   and _sampling_gap(sequences, clocks, "b", "c"))
         else:
             order = "unchanged" if len(a) == 1 else "same-order"
-        result.append({"selector": selector, "order": order, "sequences": sequences})
+        comparison = {"selector": selector, "order": order, "sequences": sequences}
+        if gap:
+            comparison.update(order="unresolved-sampling", samplingGap=gap)
+        result.append(comparison)
     return result
 
 
@@ -165,7 +217,16 @@ def _validate_step(plan: Row, index: int, rows: dict[str, Row]) -> list[str]:
     return issues
 
 
-def _screen(plan: Row, name: str, windows: dict[str, list[float]]) -> Row:
+def _interval(raw: Any, onset: float = 0) -> list[float] | None:
+    if not isinstance(raw, list) or len(raw) != 2:
+        return None
+    if not all(type(v) in (int, float) and math.isfinite(v) for v in raw):
+        return None
+    window = [v - onset for v in raw]
+    return window if all(math.isfinite(v) for v in window) else None
+
+
+def _screen(plan: Row, name: str, windows: dict[str, list[float] | None]) -> Row:
     result: Row = {"captureIntervalsMs": windows}
     try:
         result["pixels"] = compare_triplet(
@@ -280,6 +341,7 @@ def summarize(plan: Row, rows: dict[str, Row]) -> Row:
     steps: list[Row] = []
     report: Row = {
         "schemaVersion": 1,
+        "inputGapMs": plan.get("inputGapMs", 0),
         "pngEncoding": "cdp-optimize-for-speed" if plan.get("fastPng") else "playwright",
         "diagnosticOnly": True,
         "acceptanceEligible": False,
@@ -323,7 +385,11 @@ def summarize(plan: Row, rows: dict[str, Row]) -> Row:
         problems.append("reference destination changed")
     if problems:
         return report
-    report["idle"] = _screen(plan, "idle", {s: rows[s]["idle"] for s in SIDES})
+    idle = {s: _interval(rows[s].get("idle")) for s in SIDES}
+    for side, interval in idle.items():
+        if interval is None or not 0 <= interval[0] <= interval[1]:
+            problems.append(f"{side}: invalid idle screenshot interval")
+    report["idle"] = _screen(plan, "idle", idle)
     if "unavailable" in report["idle"]:
         problems.append("idle: " + report["idle"]["unavailable"])
     for i in range(count):
@@ -348,17 +414,19 @@ def summarize(plan: Row, rows: dict[str, Row]) -> Row:
             reasons.append(str(exc))
         for label, ms in (("active", plan["activeMs"]), ("end", plan["durationMs"])):
             windows = {
-                s: [t - g["events"][0]["t"] for t in g["shots"][label]] for s, g in group.items()
+                s: _interval(g["shots"].get(label), g["events"][0]["t"])
+                if isinstance(g.get("shots"), dict) else None
+                for s, g in group.items()
             }
             screen = _screen(plan, f"{i}-{label}", windows)
             step[label] = screen
             invalid = []
             timing = {}
-            for side, (start, end) in windows.items():
-                if not math.isfinite(start) or not math.isfinite(end):
+            for side, interval in windows.items():
+                if interval is None:
                     invalid.append(side)
-                    screen["captureIntervalsMs"][side] = None
                     continue
+                start, end = interval
                 timing[side] = {"startDelay": start - ms, "duration": end - start,
                                 "remaining": MAX_GAP_MS - (end - ms)}
                 if start < ms - 5 or end < start or end - ms > MAX_GAP_MS:
@@ -424,10 +492,14 @@ def parse_plan(argv: list[str] | None) -> Row:
     parser.add_argument("--width", type=int, default=1440)
     parser.add_argument("--height", type=int, default=900)
     parser.add_argument("--ready-ms", dest="readyMs", type=int, default=5000)
+    parser.add_argument("--input-gap-ms", dest="inputGapMs", type=int, default=0,
+                        help="Minimum idle budget after a step window before dispatching the next input (0..2000 ms)")
     parser.add_argument("--active-ms", dest="activeMs", type=int, default=160)
     parser.add_argument("--duration-ms", dest="durationMs", type=int, default=1600)
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
+    if not 0 <= args.inputGapMs <= 2000:
+        parser.error("Expected --input-gap-ms between 0 and 2000")
     if args.wheelTarget is not None and args.wheel is None:
         parser.error("--wheel-target requires --wheel")
     if len(args.observe) > 3 or len(set(map(str.strip, args.observe))) != len(args.observe):

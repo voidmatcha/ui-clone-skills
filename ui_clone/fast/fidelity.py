@@ -146,16 +146,51 @@ def _unit(counts: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _coverage_mean(rows: list[dict[str, Any]], height: float) -> float:
-    """Discount repeated viewport area. A score still describes the whole captured frame."""
-    covered_to = 0.0
+def _vertical_coverage(width: dict[str, Any], rows: list[dict[str, Any]], side: str,
+                       height: float) -> tuple[dict[str, Any], list[float]]:
+    """Subtract each viewport from the remaining strips, even when a stop moves back up."""
+    positions: dict[int, float] = {}
+    for item in _list(width.get("scrollObservations")):
+        if _dict(item).get("side") != side:
+            continue
+        offset, landed = item.get("requestedOffset"), item.get("observedOffset")
+        if not _integer(offset) or offset in positions or not _number(landed):
+            raise ValueError("invalid or duplicate scroll observation")
+        positions[offset] = landed
+    assumed = 0
+    gaps = [(0.0, height)]
     weights = []
+    limit = max(0, height - DEFAULT_VIEWPORT_HEIGHT)
     for row in rows:
-        observed = _dict(row.get("scrollTakenOver")).get("reference")
-        start = observed if _number(observed) else min(row["offset"], max(0, height - DEFAULT_VIEWPORT_HEIGHT))
-        end = min(height, start + DEFAULT_VIEWPORT_HEIGHT)
-        weights.append(max(0, end - max(start, covered_to)))
-        covered_to = max(end, covered_to)
+        offset = row["offset"]
+        snap = _dict(row.get("scrollTakenOver")).get(side)
+        if offset not in positions and "scrollTakenOver" not in row:
+            assumed += 1
+        start = positions.get(offset, snap if "scrollTakenOver" in row else min(offset, limit))
+        if not _number(start) or start < -2 or start > limit + 2:
+            raise ValueError("missing or invalid scroll position")
+        if "scrollTakenOver" in row and (not _number(snap) or abs(start - snap) > 2):
+            raise ValueError("conflicting scroll positions")
+        end = start + DEFAULT_VIEWPORT_HEIGHT
+        remaining = []
+        added = 0.0
+        for lo, hi in gaps:
+            if start >= hi or end <= lo:
+                remaining.append((lo, hi))
+                continue
+            added += min(hi, end) - max(lo, start)
+            if lo < start:
+                remaining.append((lo, start))
+            if end < hi:
+                remaining.append((end, hi))
+        weights.append(added)
+        gaps = remaining
+    return {"coveredPx": math.fsum(weights), "gaps": [[lo, hi] for lo, hi in gaps],
+            "assumedStops": assumed}, weights
+
+
+def _coverage_mean(rows: list[dict[str, Any]], weights: list[float]) -> float:
+    """Discount repeated viewport area. A score still describes the whole captured frame."""
     if len(set(weights)) == 1 and weights[0] > 0:
         return math.fsum(_rendered_slice(row)["ssim"] for row in rows) / len(rows)
     products = (_rendered_slice(row)["ssim"] * weight for row, weight in zip(rows, weights, strict=True))
@@ -208,6 +243,12 @@ def _recorded_visual(report: dict[str, Any], key: str, width: dict[str, Any], ch
         "domSsim": dom if "rendered" in worst and _number(dom) and -1 <= dom <= 1 else None,
         "referenceRepeatSsim": repeat if _number(repeat) and -1 <= repeat <= 1 else None,
     }
+    try:
+        ref, weights = _vertical_coverage(width, rows, "reference", ends[-2])
+        impl, _ = _vertical_coverage(width, rows, "implementation", ends[-1])
+        result["verticalCoverage"] = {"reference": ref, "implementation": impl}
+    except ValueError as exc:
+        return {**result, "reason": str(exc)}
     if (width.get("heightPass") is not True or checks["fail"]
             or not all(heights_match(a, b) for a, b in zip(ends[::2], ends[1::2], strict=True))
             or not all(passing_slice_agrees(row, require_metrics=True) for row in rows)):
@@ -220,12 +261,12 @@ def _recorded_visual(report: dict[str, Any], key: str, width: dict[str, Any], ch
                       and item.get("side") == side and item.get("requestedOffset") == rows[-1]["offset"]]
             if len(landed) != 1 or not _number(landed[0]) or landed[0] + DEFAULT_VIEWPORT_HEIGHT + 2 < height:
                 return {**result, "reason": "last capture missed the grown page end"}
-    result["coverageWeightedMeanSsim"] = _coverage_mean(rows, ends[-2])
+    result["coverageWeightedMeanSsim"] = _coverage_mean(rows, weights)
     if scores["mean"] < VISUAL_MEAN or scores["worst"] < VISUAL_WORST:
         return {**result, "status": "REVIEW", "reason": "SSIM below visual limits"}
     if result["coverageWeightedMeanSsim"] < VISUAL_MEAN:
         return {**result, "status": "REVIEW", "reason": "overlapping screens inflated the mean SSIM"}
-    if planned == 1 or min(ends[-2:]) < 1.5 * DEFAULT_VIEWPORT_HEIGHT:
+    if planned == 1 or min(ref["coveredPx"], impl["coveredPx"]) < 1.5 * DEFAULT_VIEWPORT_HEIGHT:
         return {**result, "status": "SINGLE_SCREEN", "reason": "less than half a viewport of new content"}
     return {**result, "status": "PASS", "reason": "all planned screens matched"}
 
@@ -391,6 +432,13 @@ def visual_lines(summary: dict[str, Any]) -> list[str]:
                 scores += f", DOM {worst['domSsim']}"
             if worst.get("referenceRepeatSsim") is not None:
                 scores += f", reference repeat {worst['referenceRepeatSsim']}"
+        for side, coverage in visual.get("verticalCoverage", {}).items():
+            gaps = coverage["gaps"]
+            if gaps:
+                lo, hi = gaps[0]
+                scores += f", {side} missed {lo:g}–{hi:g} px"
+                if len(gaps) > 1:
+                    scores += f" (+{len(gaps) - 1} more)"
         lines.append(f"- VISUAL {visual['status']} at {key} px — {visual['measured']}/{planned} settled screens"
                      f"{scores} ({visual['reason']}). Static comparison only.")
     return lines

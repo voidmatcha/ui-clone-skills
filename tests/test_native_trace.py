@@ -415,3 +415,88 @@ def test_native_capture_budget_includes_wakeup_and_write(tmp_path: Path) -> None
     assert result["steps"][0]["active"]["captureTimingMs"]["c"] == {
         "startDelay": 15, "duration": 85, "remaining": 0,
     }
+
+
+@pytest.mark.parametrize("broken", [None, [170], [170, None], [True, 210], "ab", [170, 180, 190]])
+def test_bad_receipt_preserves_other_frames(tmp_path: Path, broken: Any) -> None:
+    plan, rows = fixture(tmp_path)
+    rows["b"]["steps"][0]["shots"]["active"] = broken
+    report = trace.summarize(plan, rows)
+    step = report["steps"][0]
+    assert report["status"] == "incomplete"
+    assert step["active"]["invalidTimingSides"] == ["b"]
+    assert step["active"]["captureIntervalsMs"]["b"] is None
+    assert step["end"]["timingValid"] and "trajectory" in step
+    assert "changedPixelsFromPrevious" not in step["response"]["c"]
+    json.dumps(report, allow_nan=False)
+
+
+@pytest.mark.parametrize("side", ["b", "c"])
+def test_unsampled_short_state_does_not_prove_a_different_order(tmp_path: Path, side: str) -> None:
+    plan, rows = observed_plan(tmp_path)
+    for row in rows.values():
+        for frame in row["steps"][0]["frames"]:
+            if 100 <= frame["t"] < 150:
+                frame["signals"][1]["href"] = "/brief"
+    frames = rows[side]["steps"][0]["frames"]
+    for frame in frames[4:6]:
+        frame["signals"][1]["href"] = "/home"
+    order = "reference-varies" if side == "b" else "different"
+    assert trace.summarize(plan, rows)["steps"][0]["observations"][1]["order"] == order
+    del frames[4:6]
+    report = trace.summarize(plan, rows)
+    assert report["status"] == "recorded"
+    caption, project = report["steps"][0]["observations"]
+    assert caption["order"] == "unchanged"
+    assert project["order"] == "unresolved-sampling"
+    assert project["samplingGap"] == {"side": side, "fromMs": 80, "toMs": 140}
+
+
+@pytest.mark.parametrize("bad", [None, [2, 1], [0, float("nan")]])
+def test_idle_interval_cannot_silently_validate_pixels(tmp_path: Path, bad: Any) -> None:
+    plan, rows = fixture(tmp_path)
+    rows["a"]["idle"] = bad
+    report = trace.summarize(plan, rows)
+    assert report["status"] == "incomplete"
+    assert "a: invalid idle screenshot interval" in report["problems"]
+    assert "trajectory" in report["steps"][0]
+    assert "changedPixelsFromPrevious" not in report["steps"][0]["response"]["a"]
+    json.dumps(report, allow_nan=False)
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+def test_gap_must_be_between_the_right_states(tmp_path: Path, repeat: bool) -> None:
+    plan, rows = observed_plan(tmp_path)
+    for side, row in rows.items():
+        step = row["steps"][0]
+        for frame in [step["before"], *step["frames"]]:
+            t = frame["t"] - 10
+            if repeat:
+                value = "B" if t == 100 or 240 <= t < 340 else "C" if t >= 340 else "A"
+            elif side == "c":
+                value = "A" if t < 60 else "C"
+            else:
+                value = "A" if t < 100 else "B" if t < 160 else "C"
+            frame["signals"][1] = {"text": value}
+    del rows["c"]["steps"][0]["frames"][4:5 if repeat else 7]
+    project = trace.summarize(plan, rows)["steps"][0]["observations"][1]
+    assert project["order"] == ("unresolved-sampling" if repeat else "different")
+
+
+def test_regular_cadence_does_not_hide_a_one_frame_flash(tmp_path: Path) -> None:
+    plan, rows = observed_plan(tmp_path)
+    for frame in rows["c"]["steps"][0]["frames"]:
+        frame["t"] += 4
+    rows["c"]["steps"][0]["frames"][5]["signals"][0]["text"] = "flash"
+    caption = trace.summarize(plan, rows)["steps"][0]["observations"][0]
+    assert caption["order"] == "different"
+    assert "samplingGap" not in caption
+
+
+def test_optional_input_spacing_is_bounded_and_opt_in() -> None:
+    args = ["https://ref.test", "https://impl.test", "--selector", "#box", "--wheel=10,20", "--out", "probe"]
+    assert trace.parse_plan(args)["inputGapMs"] == 0
+    assert trace.parse_plan([*args, "--input-gap-ms", "500"])["inputGapMs"] == 500
+    for invalid in ("-1", "2001"):
+        with pytest.raises(SystemExit):
+            trace.parse_plan([*args, "--input-gap-ms", invalid])
