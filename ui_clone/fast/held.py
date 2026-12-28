@@ -25,7 +25,7 @@ from PIL import Image
 
 from ui_clone.fast import scroll_driver
 from ui_clone.fast.held_phase import diagnose as diagnose_phase
-from ui_clone.fast.held_phase import random_activity
+from ui_clone.fast.held_phase import initial_counts, random_activity, stream_activity
 from ui_clone.fast.qa_compare import (
     DEFAULT_SLICE_THRESHOLD,
     DEFAULT_SSIM_THRESHOLD,
@@ -315,6 +315,12 @@ def markdown(report: dict[str, Any]) -> str:
         lines.append(f"| {row['moment']} | {row['cause']}: {row['explanation']} | {pair['ssim']}, {pair['changedPixels']}{place} "
                      f"| reference {own['reference']['ssim']}, implementation {own['implementation']['ssim']} |")
         lines.extend(f"| | {problem} | | |" for problem in row["problems"])
+    for item in report.get("initialCounts", []):
+        lines += ["", f"Before advancing the clock, `{item['selector']}` had {item['status']} "
+                  f"({item['counts']}). Counts include hidden elements."]
+    streams = report.get("streamActivity")
+    if streams:
+        lines += ["", f"Active random streams — {streams['status']}. Matching counts cannot prove equal draws."]
     phase = report.get("phaseAlignment")
     if phase:
         lines += ["", f"Sampled intro phase: {phase['status']}. {phase['reason']}."]
@@ -368,10 +374,16 @@ def main(argv: list[str] | None = None, *, quiet: bool = False) -> int:
     parser.add_argument("--wheel", type=distances, default=[], metavar="PX",
                         help="comma-separated distances down the page to turn a real mouse wheel, for a page that scrolls by its own code")
     parser.add_argument("--click", help="selector pressed after the intro on both pages, such as a consent button")
+    parser.add_argument("--count-selector", action="append", default=[], metavar="CSS",
+                        help="count matches before advancing the clock for --intro (up to four selectors)")
     parser.add_argument("--same-random", action="store_true",
                         help="give both pages the same random numbers, to compare scrambled text, random staggers or endless motion; "
                              "code that draws in another order still gets other numbers")
     args = parser.parse_args(argv)
+    selectors = [css.strip() for css in args.count_selector]
+    if selectors and (not args.intro or len(selectors) > 4 or len(set(selectors)) != len(selectors)
+                      or any(not css or len(css) > 4096 for css in selectors)):
+        parser.error("--count-selector needs --intro and up to four distinct, nonempty CSS selectors")
     if args.out.exists():
         parser.error(f"{args.out} exists and may hold earlier evidence")
     try:
@@ -407,7 +419,7 @@ def main(argv: list[str] | None = None, *, quiet: bool = False) -> int:
     plan = {"visits": [{"name": name, "url": args.ref_url if name.startswith("ref") else args.impl_url} for name in VISITS],
             "scrollContainer": args.scroll_container, "axis": args.axis,
             "offsets": scrolls, "movingMs": moving_ms, "position": position, "pagePosition": scroll_driver.position_script(), "out": str(out),
-            "width": args.width, "height": args.height, "intro": args.intro, "hovers": args.hover, "presses": args.press, "wheels": args.wheel, "hoverMs": [100, 300, 1000], "introMs": args.intro_ms, "settleMs": args.settle_ms, "frameMs": 16, "click": args.click, "sameRandom": args.same_random}
+            "width": args.width, "height": args.height, "intro": args.intro, "hovers": args.hover, "presses": args.press, "wheels": args.wheel, "hoverMs": [100, 300, 1000], "introMs": args.intro_ms, "settleMs": args.settle_ms, "frameMs": 16, "click": args.click, "sameRandom": args.same_random, "countSelectors": selectors}
     try:
         done = subprocess.run(["node", str(SCRIPT)], input=json.dumps(plan), capture_output=True, text=True,
                               timeout=_budget_s(shots, args.intro_ms, args.settle_ms), check=False)
@@ -423,7 +435,8 @@ def main(argv: list[str] | None = None, *, quiet: bool = False) -> int:
             return 1
         print(f"held: the pages could not be captured: {done.stderr.strip()[-1500:]}", file=sys.stderr)
         return 1
-    visits = {visit["name"]: {shot["id"]: shot for shot in visit["shots"]} for visit in json.loads(done.stdout)}
+    recorded = json.loads(done.stdout)
+    visits = {visit["name"]: {shot["id"]: shot for shot in visit["shots"]} for visit in recorded}
     observed = list(dict.fromkeys(at for visit in visits.values() for at in visit))
     if not observed:
         print("held: no samples were captured", file=sys.stderr)
@@ -435,9 +448,13 @@ def main(argv: list[str] | None = None, *, quiet: bool = False) -> int:
     report = {"schemaVersion": 1, "diagnosticOnly": True, "acceptanceEligible": False, "refUrl": args.ref_url, "implUrl": args.impl_url,
               "scrollContainer": args.scroll_container, "axis": args.axis,
               "width": args.width, "height": args.height, "sameRandom": args.same_random, "movingMs": moving_ms, "slices": rows}
+    if selectors:
+        report["initialCounts"] = initial_counts(selectors, {v["name"]: v.get("initialCounts") for v in recorded})
     if args.same_random and args.intro:
         report["phaseAlignment"] = diagnose_phase(rows, args.same_random, compare)
         report["randomActivity"] = random_activity(rows)
+        if len(args.intro) >= 2:
+            report["streamActivity"] = stream_activity(rows)
     (out / "held.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     text = markdown(report)
     (out / "held.md").write_text(text, encoding="utf-8")

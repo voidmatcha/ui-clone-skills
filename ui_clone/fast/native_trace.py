@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -351,14 +352,23 @@ def summarize(plan: Row, rows: dict[str, Row]) -> Row:
             }
             screen = _screen(plan, f"{i}-{label}", windows)
             step[label] = screen
-            screen["timingValid"] = True
+            invalid = []
+            timing = {}
+            for side, (start, end) in windows.items():
+                if not math.isfinite(start) or not math.isfinite(end):
+                    invalid.append(side)
+                    screen["captureIntervalsMs"][side] = None
+                    continue
+                timing[side] = {"startDelay": start - ms, "duration": end - start,
+                                "remaining": MAX_GAP_MS - (end - ms)}
+                if start < ms - 5 or end < start or end - ms > MAX_GAP_MS:
+                    invalid.append(side)
+            screen["invalidTimingSides"] = invalid
+            screen["captureTimingMs"] = timing
+            screen["timingValid"] = not invalid
             if "unavailable" in screen:
                 reasons.append(label + ": " + screen["unavailable"])
-            if any(
-                start < ms - 5 or end < start or end - ms > MAX_GAP_MS
-                for start, end in windows.values()
-            ):
-                screen["timingValid"] = False
+            if invalid:
                 reasons.append(label + ": screenshot outside requested time window")
         if not problems and not reasons and (i == 0 or not steps[i - 1]["problems"]):
             for side in SIDES:

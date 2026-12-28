@@ -2,6 +2,10 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Compare starting element counts and active random streams across intro
+  visits. Identify late screenshots by visit and separate start delay from
+  capture duration.
+
 - Diagnose constant intro delays separately from random call counts across
   repeat visits. Trace wheel delivery and intermediate text, link and state
   changes on canvas controls. Offer faster lossless PNG encoding for late

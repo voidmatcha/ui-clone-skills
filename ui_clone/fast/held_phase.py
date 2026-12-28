@@ -173,3 +173,89 @@ def random_activity(rows: list[dict[str, Any]]) -> dict[str, Any]:
     elif first["reference"] != first["implementation"]:
         status = "different-start-counts"
     return {**base, "status": status, "timesMs": times, "firstCounts": first, "deltas": deltas}
+
+
+def initial_counts(selectors: list[str], visits: dict[str, Any]) -> list[dict[str, Any]]:
+    """Compare DOM populations before the first clock advance, without inferring visibility."""
+    result = []
+    for i, selector in enumerate(selectors):
+        counts = {}
+        for name in VISITS:
+            sample = visits.get(name)
+            if (
+                isinstance(sample, list)
+                and len(sample) == len(selectors)
+                and type(sample[i]) is int
+                and sample[i] >= 0
+            ):
+                counts[name] = sample[i]
+        status = "unavailable"
+        if len(counts) == 4:
+            a, b, c, d = (counts[name] for name in VISITS)
+            if a != b or c != d:
+                status = "unstable-repeats"
+            elif a != c:
+                status = "different"
+            else:
+                status = "same-count" if a else "absent"
+        result.append({"selector": selector, "status": status, "counts": counts})
+    return result
+
+
+def stream_activity(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compare active per-call-site counters as multisets, without logging stacks."""
+    base = {"diagnosticOnly": True, "acceptanceEligible": False, "status": "unavailable"}
+    timeline = {}
+    for row in rows:
+        match = re.fullmatch(r"intro (\d+) ms", str(row.get("moment", "")))
+        if match:
+            at = int(match[1])
+            if at in timeline or row.get("problems") != []:
+                return base
+            timeline[at] = row.get("visits") or {}
+    if len(timeline) < 2:
+        return base
+    times = sorted(timeline)
+    profiles = {}
+    for name in VISITS:
+        samples: list[list[int]] = []
+        for at in times:
+            shot = timeline[at].get(name) or {}
+            counters = shot.get("randomStreams")
+            if (
+                not isinstance(counters, list)
+                or len(counters) > 256
+                or any(type(n) is not int or n < 1 for n in counters)
+                or type(shot.get("randomCalls")) is not int
+                or sum(counters) != shot["randomCalls"]
+                or (samples and len(counters) < len(samples[-1]))
+            ):
+                return base
+            samples.append(counters)
+        active = []
+        for i in range(len(samples[-1])):
+            counts = [s[i] if i < len(s) else 0 for s in samples]
+            changes = [b - a for a, b in zip(counts, counts[1:], strict=False)]
+            if min(changes) < 0:
+                return base
+            if any(changes):
+                active.append((changes, counts[0]))
+        profiles[name] = sorted(active)
+    a, b, c, d = (profiles[name] for name in VISITS)
+    if a != b or c != d:
+        return {**base, "status": "unstable-repeats"}
+    if [delta for delta, _ in a] != [delta for delta, _ in c]:
+        status = "different-increments"
+    elif a != c:
+        status = "different-start-counts"
+    else:
+        status = "same-profile" if a else "no-activity"
+    return {
+        **base,
+        "status": status,
+        "timesMs": times,
+        "activeStreams": {
+            side: [{"firstCount": count, "deltas": delta} for delta, count in profiles[name]]
+            for side, name in (("reference", "ref-1"), ("implementation", "impl-1"))
+        },
+    }

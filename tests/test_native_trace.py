@@ -393,3 +393,25 @@ def test_faster_png_is_opt_in_and_keeps_the_capture_deadline(tmp_path: Path) -> 
     assert result["status"] == "incomplete"
     assert result["steps"][0]["active"]["timingValid"] is False
     assert not result["acceptanceEligible"]
+
+
+@pytest.mark.parametrize("end", [271, float("nan"), float("inf"), 169])
+def test_native_clock_flags_only_the_invalid_capture(tmp_path: Path, end: float) -> None:
+    plan, rows = fixture(tmp_path)
+    rows["b"]["steps"][0]["shots"]["active"][1] = end
+    result = trace.summarize(plan, rows)
+    assert result["status"] == "incomplete"
+    screen = result["steps"][0]["active"]
+    assert screen["invalidTimingSides"] == ["b"]
+    assert not screen["timingValid"]
+    assert result["steps"][0]["end"]["invalidTimingSides"] == []
+
+
+def test_native_capture_budget_includes_wakeup_and_write(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    rows["c"]["steps"][0]["shots"]["active"] = [185, 270]
+    result = trace.summarize(plan, rows)
+    assert result["status"] == "recorded"
+    assert result["steps"][0]["active"]["captureTimingMs"]["c"] == {
+        "startDelay": 15, "duration": 85, "remaining": 0,
+    }

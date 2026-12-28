@@ -604,7 +604,20 @@ changes no QA score, verdict or completion.
 To investigate a timing shift, use `held` with
 `--same-random --intro 100,300,500,700,900,1100`. In `held.json`,
 `randomActivity` compares the first call counts and subsequent increments.
-Matching counts cannot establish identical draws. With five to eight stable
+Matching totals can hide differences in which random stream consumed
+draws during setup. With two or more intro times, `streamActivity` compares
+the profiles of active call sites across both repeats. It records counts
+only, without stack traces. A profile includes the count at the first
+sample and the increments between samples. Identical profiles cannot prove
+identical random values or map one call site to another.
+
+If content varies between page loads, add `--count-selector '.tile'` to
+`held --intro`. Use up to four distinct selectors. `initialCounts` includes
+hidden matches before advancing the clock. Check that the starting grid is
+comparable before investigating timing. This count does not check visibility,
+positions or shape identity.
+
+With five to eight stable
 intro samples, `phaseAlignment` looks for one constant offset across all
 repeat pairings. At least 60% of samples and three visibly distinct states
 must overlap. Positive offsets mean the implementation reaches the sampled
@@ -633,7 +646,10 @@ new directory. This requests Chromium's experimental
 [`optimizeForSpeed`](https://chromedevtools.github.io/devtools-protocol/tot/Page/#method-captureScreenshot)
 for lossless viewport PNGs. Files may be larger. The same deadline covers
 capture, encoding, transfer and disk writes. Check `timingValid` and the
-recorded intervals even with this option.
+recorded intervals even with this option. In each active and end sample,
+`invalidTimingSides` identifies affected visits. `captureTimingMs` separates
+the delay before capture from the time spent capturing and writing the PNG.
+Negative remaining time means the visit exceeded the window.
 
 Use this supplemental diagnostic when a page transforms content at fixed
 `scrollY`, when a transparent control drives canvas pixels, or when two

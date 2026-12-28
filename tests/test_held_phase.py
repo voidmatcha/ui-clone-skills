@@ -177,3 +177,73 @@ def test_random_counts_do_not_infer_equal_sequences_or_bridge_clock_resets() -> 
         shot["randomCalls"] = 1
     assert random_activity(rows)["status"] == "unavailable"
     assert random_activity(rows[:1])["status"] == "unavailable"
+
+
+def test_equal_totals_hide_random_streams_consumed_during_setup() -> None:
+    from ui_clone.fast.held_phase import stream_activity
+
+    rows, _ = trial([0, 1, 2], [0, 1, 2])
+    for i, row in enumerate(rows):
+        for name, shot in row["visits"].items():
+            counts = [10, 2 + i, 3 + i] if name.startswith("ref") else [2, 10 + i, 3 + i]
+            shot.update(randomCalls=sum(counts), randomStreams=counts)
+    result = stream_activity(rows)
+    assert result["status"] == "different-start-counts"
+    assert result["acceptanceEligible"] is False
+    for row in rows:
+        for name, shot in row["visits"].items():
+            if name.startswith("impl"):
+                shot["randomStreams"] = row["visits"]["ref-1"]["randomStreams"][::-1]
+    assert stream_activity(rows)["status"] == "same-profile"
+    rows[2]["visits"]["ref-2"]["randomStreams"] = [10, 5, 4]
+    assert stream_activity(rows)["status"] == "unstable-repeats"
+    for side in ("ref-1", "ref-2"):
+        rows[2]["visits"][side]["randomStreams"] = [10, 5, 4]
+    assert stream_activity(rows)["status"] == "different-increments"
+
+
+def test_new_streams_are_appended_and_missing_counters_stay_unknown() -> None:
+    from ui_clone.fast.held_phase import stream_activity
+
+    rows, _ = trial([0, 1], [0, 1])
+    for i, row in enumerate(rows):
+        for shot in row["visits"].values():
+            shot.update(randomCalls=10 + i, randomStreams=[10, 1] if i else [10])
+    assert stream_activity(rows)["status"] == "same-profile"
+    for bad in (None, [11, False], [11, -1], [9, 2], [8], [], "missing"):
+        rows[-1]["visits"]["impl-2"]["randomStreams"] = bad
+        assert stream_activity(rows)["status"] == "unavailable"
+
+
+def test_initial_counts_separate_missing_candidates_and_varying_references() -> None:
+    from ui_clone.fast.held_phase import initial_counts
+
+    visits = {
+        name: [n, 0]
+        for name, n in zip(("ref-1", "ref-2", "impl-1", "impl-2"), (21, 21, 23, 23), strict=True)
+    }
+    result = initial_counts([".edge", ".absent"], visits)
+    assert [r["status"] for r in result] == ["different", "absent"]
+    visits["ref-1"][0] = 22
+    assert initial_counts([".edge", ".absent"], visits)[0]["status"] == "unstable-repeats"
+    del visits["ref-1"]
+    assert initial_counts([".edge", ".absent"], visits)[0]["status"] == "unavailable"
+
+
+@pytest.mark.parametrize("options", [
+    ["--count-selector", ".tile"],
+    ["--intro", "40", "--count-selector", " "],
+    ["--intro", "40", "--count-selector", ".tile", "--count-selector", " .tile "],
+    ["--intro", "40", *(arg for i in range(5) for arg in ("--count-selector", f".tile{i}"))],
+])
+def test_count_selector_rejects_invalid_plans_before_capture(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], options: list[str],
+) -> None:
+    from ui_clone.fast import held
+
+    out = tmp_path / "capture"
+    with pytest.raises(SystemExit) as exc:
+        held.main(["https://ref.test", "https://impl.test", "--out", str(out), *options])
+    assert exc.value.code == 2
+    assert "--count-selector needs --intro" in capsys.readouterr().err
+    assert not out.exists()

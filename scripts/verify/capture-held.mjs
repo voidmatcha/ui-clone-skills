@@ -126,7 +126,7 @@ try {
     const context = await browser.newContext({ viewport: { width: plan.width, height: plan.height } });
     try {
       const page = await context.newPage();
-      await page.addInitScript(([start, sameRandom]) => {
+      await page.addInitScript(([start, sameRandom, trackStreams]) => {
         Date.now = () => start; // the held clock counts every visit from the same date and time
         window.__realTimeout = window.setTimeout.bind(window);
         // A page often starts a paused film again at once. While a picture is taken it has to wait.
@@ -144,6 +144,9 @@ try {
           return pause.call(this);
         };
         const random = Math.random, streams = new Map();
+        // Preserve stream insertion order within a visit. No stack text leaves the page.
+        const counts = trackStreams && sameRandom ? new Map() : null;
+        if (counts) window.__heldCounts = () => counts.size <= 256 ? [...counts.values()] : null;
         // Every line of code that asks gets the same numbers from its own start, so
         // two pages agree even when they ask in another order.
         const same = () => {
@@ -153,6 +156,7 @@ try {
           Error.stackTraceLimit = depth;
           const state = ((streams.get(line) ?? 0) + 0x6d2b79f5) | 0;
           streams.set(line, state);
+          if (counts && counts.size <= 256) counts.set(line, (counts.get(line) ?? 0) + 1);
           let t = Math.imul(state ^ (state >>> 15), 1 | state);
           t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
           return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
@@ -161,7 +165,7 @@ try {
         const next = () => { window.__randomCalls++; return random(); };
         const nextSame = () => { window.__randomCalls++; return same(); };
         Math.random = sameRandom ? nextSame : next;
-      }, [start, plan.sameRandom === true]);
+      }, [start, plan.sameRandom === true, plan.intro.length >= 2]);
       await page.addInitScript(observeCanvasVideos);
       await page.addInitScript(installPageClock);
       const response = await page.goto(url, { waitUntil: 'load', timeout: 60000 });
@@ -175,6 +179,9 @@ try {
         return ready;
       };
       let fontsReady = await loaded();
+      const initialCounts = plan.countSelectors?.length
+        ? await page.evaluate(list => list.map(css => document.querySelectorAll(css).length), plan.countSelectors)
+        : undefined;
       const shots = [];
       let scrollScheduleTruncated = false;
       const shoot = async (id, extra = {}) => {
@@ -184,7 +191,10 @@ try {
         await page.screenshot({ path: file });
         shots.push({ id, file, scrollLimit, reached: plan.scrollContainer && (extra.scrollStep || extra.requested !== undefined)
           ? scrollLimit.actual : await page.evaluate(extra.scrollStep || extra.requested !== undefined ? plan.position : plan.pagePosition), fontsReady,
-          randomCalls: await page.evaluate(() => window.__randomCalls), scrollScheduleTruncated, ...media, ...extra });
+          ...await page.evaluate(intro => ({
+            randomCalls: window.__randomCalls,
+            ...(intro && typeof window.__heldCounts === 'function' ? {randomStreams: window.__heldCounts()} : {}),
+          }), id.startsWith('intro ')), scrollScheduleTruncated, ...media, ...extra });
         await page.evaluate(releaseMedia);
         progress(`${name}: ${id}`);
       };
@@ -285,7 +295,7 @@ try {
             hoverBox: inView && kind === 'hover' ? edges : null, hoverPoint: point, hoverReceipt: { ...point, trusted: delivered } });
         }
       }
-      return { name, url, shots };
+      return { name, url, shots, initialCounts };
     } finally { await close(name, context); }
   };
   const visits = await Promise.all(plan.visits.map(visit));
