@@ -407,3 +407,37 @@ def test_run_width_passes_intro_state_and_recapture_wait_to_every_slice(
         assert result["pass"] is False
         assert result["scrollIssueCode"] == "intro-not-ready"
         assert result["slices"][0]["status"] == "unmeasurable"
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_hidden_canvas_keeps_visible_evidence_without_a_dom_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, visible: bool,
+) -> None:
+    harness = Harness(monkeypatch, ref_frames=[content() if visible else flat(), flat(), flat()], impl=content())
+    monkeypatch.setattr(qa_slice, "live_canvas_rects", lambda *_: [(0, 0, *SIZE)])
+    row = qa.capture_and_compare_slice(
+        "ref", "impl", 900, width=1280, slice_dir=tmp_path, toggle=True, gpu_selectors=[], gpu_surfaces=[],
+        slice_threshold=qa.DEFAULT_SLICE_THRESHOLD, ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD, rendered_check=True,
+    )
+    assert row["reason"] == fu.REASON_REFERENCE_UNIFORM and row["ssim"] is None
+    assert row["status"] == "unmeasurable" and row["pass"] is False and "rendered" not in row
+    assert harness.shots == {"ref": 6, "impl": 2}
+    diag = row["visibleCompositeDiagnostic"]
+    assert diag["acceptanceEligible"] is False and "pass" not in diag
+    assert diag["ref"]["uniform"] is not visible
+    assert all(Path(diag[key]["path"]).is_file() for key in ("ref", "repeat", "impl"))
+    if visible:
+        assert diag["ssim"] == diag["referenceRepeatSsim"] == pytest.approx(1)
+    else:
+        assert diag["ssim"] is None
+    text = qa.build_markdown({"component": "c", "pass": False, "widths": {"1280": {
+        "width": 1280, "pass": False, "heightPass": True, "docHeightRef": 1800, "docHeightImpl": 1800,
+        "slices": [dict(row, offset=900)]}}})
+    assert "UNMEASURABLE" in text and "Visible composite" in text
+
+
+def test_missing_visible_frame_never_produces_a_diagnostic_score(tmp_path: Path) -> None:
+    path = tmp_path / "content.png"
+    content().save(path)
+    result = qa_slice._visible_diagnostic(path, tmp_path / "missing.png", path)
+    assert result["acceptanceEligible"] is False and result["ssim"] is None and result["reason"]

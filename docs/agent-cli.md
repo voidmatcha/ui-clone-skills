@@ -789,6 +789,19 @@ Grades exclude layout-only band widths. To count as two screens, both pages
 must span at least 1.5 viewport heights. If a page grows and extends the sweep,
 QA checks the heights again at the last stop. An uncovered end gives `HOLD`.
 
+A nearly duplicated last screen can inflate a plain average. The grade
+requires both the original mean and `coverageWeightedMeanSsim` to reach 0.99.
+The latter weights whole-frame scores by how many new vertical pixels each
+stop adds on the reference, using recorded snap positions and the page end.
+It does not calculate SSIM on cropped strips. The original scores remain intact.
+
+At `worstOffset`, compare `worstScreen.domSsim` with the visible score and
+`worstScreen.referenceRepeatSsim` when available. One repeat cannot establish
+the cause of variation. When hiding canvases leaves the reference DOM flat,
+`visibleCompositeDiagnostic` keeps the initial visible frames and their SSIM
+on the slice. The DOM stays unmeasurable and those scores never count toward
+the grade or completion.
+
 Supply `--impl-root` for a current grade. Missing, empty or changed source
 fingerprints give `HOLD`. The separate `recordedStatus` describes only the
 archived screen measurements and cannot verify the current implementation.

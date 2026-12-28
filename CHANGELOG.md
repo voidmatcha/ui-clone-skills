@@ -2,6 +2,11 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Retain the visible canvas comparison for diagnosis when hiding the canvas
+  leaves a flat reference. Keep that slice unmeasurable. Show the weakest
+  screen beside its DOM and reference repeat scores. Require the visual
+  average to hold after discounting overlap at the page end.
+
 - Show a separate VISUAL grade for settled screens at each width. A pass needs
   verified source inputs, complete coverage, at least two screens, mean SSIM
   of 0.99 or higher and no screen below 0.95. Keep the official QA and

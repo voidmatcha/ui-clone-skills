@@ -479,6 +479,12 @@ def build_markdown(report: dict[str, Any]) -> str:
                         f"  - slice offset={row.get('offset')}: UNMEASURABLE — {row.get('reason')}"
                         f"{uniform_frame_text(row)}"
                     )
+                    visible = row.get("visibleCompositeDiagnostic")
+                    if isinstance(visible, dict):
+                        detail = visible.get("reason") or (
+                            f"SSIM {visible.get('ssim')}, reference repeat {visible.get('referenceRepeatSsim')}"
+                        )
+                        lines.append(f"    - Visible composite before hiding canvases (diagnostic only): {detail}")
                 else:
                     lines.append(
                         f"  - slice offset={row.get('offset')}: UNMEASURABLE — reference unstable "

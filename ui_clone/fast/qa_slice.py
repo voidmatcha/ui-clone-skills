@@ -25,7 +25,12 @@ from ui_clone.fast.qa_browser import (
     set_gpu_hidden,
     wait_intro_settle,
 )
-from ui_clone.fast.qa_compare import compare_slice, gpu_rects_for_slice, pixel_diff_fraction
+from ui_clone.fast.qa_compare import (
+    _slice_ssim,
+    compare_slice,
+    gpu_rects_for_slice,
+    pixel_diff_fraction,
+)
 from ui_clone.fast.qa_page_state import (
     _image_observed_screenshot,
     _image_phase_receipt,
@@ -224,6 +229,26 @@ def _uniform_reference_row(receipt: dict[str, Any], ref_out: Path, impl_out: Pat
         "reason": frame_uniformity.REASON_REFERENCE_UNIFORM, "layer": receipt["layer"],
         "frameUniformity": receipt, "refPath": str(ref_out), "implPath": str(impl_out), "maskRects": [],
     }
+
+
+def _visible_diagnostic(ref: Path, repeat: Path, impl: Path) -> dict[str, Any]:
+    """Keep the GPU-visible round when only the hidden DOM failed the flat-frame guard."""
+    result: dict[str, Any] = {
+        "diagnosticOnly": True, "acceptanceEligible": False, "ssim": None, "referenceRepeatSsim": None,
+    }
+    sizes = set()
+    try:
+        for name, path in (("ref", ref), ("repeat", repeat), ("impl", impl)):
+            with Image.open(path) as image:
+                sizes.add(image.size)
+                result[name] = frame_uniformity.frame_stats(image, str(path))
+        if len(sizes) != 1:
+            return {**result, "reason": "size-mismatch"}
+        if result["ref"]["uniform"] or result["repeat"]["uniform"]:
+            return {**result, "reason": "visible reference or repeat is uniform"}
+        return {**result, "ssim": _slice_ssim(ref, impl), "referenceRepeatSsim": _slice_ssim(ref, repeat)}
+    except (OSError, ValueError) as exc:
+        return {**result, "reason": str(exc)}
 
 
 def capture_and_compare_slice(ref_session: str, impl_session: str, offset: int, **options: Any) -> dict[str, Any]:
@@ -458,7 +483,15 @@ def _capture_and_compare_slice(
             row = _uniform_reference_row(dom_uniform, dom_ref_out, dom_impl_out)
             row.update(animationNormalization=normalization, mediaPhase=dom_media_phase,
                        videoPhaseSync=sync_receipt, imagePhase=dom_image_phase)
-            for path in (ref_vis, refcal_vis, impl_vis, ref_dom, refcal_dom, impl_dom):
+            if canvases_on_screen:
+                row["visibleCompositeDiagnostic"] = {
+                    **_visible_diagnostic(ref_vis, refcal_vis, impl_vis),
+                    "mediaPhase": raw_media_phase, "imagePhase": raw_image_phase,
+                }
+            else:
+                for path in (ref_vis, refcal_vis, impl_vis):
+                    path.unlink(missing_ok=True)
+            for path in (ref_dom, refcal_dom, impl_dom):
                 path.unlink(missing_ok=True)
             return row
     if dom_redo and canvases_on_screen:

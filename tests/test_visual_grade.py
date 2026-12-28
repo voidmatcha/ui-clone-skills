@@ -158,3 +158,34 @@ def test_band_rows_are_not_printed_as_actionable_holds() -> None:
     report = sweep(1, 1)
     report["widths"]["1440"]["band"] = True
     assert not fidelity.visual_lines(fidelity.summarize(report))
+
+
+def test_one_pixel_tail_cannot_rescue_a_weak_mean() -> None:
+    report = sweep(.975, 1, 1)
+    width = report["widths"]["1440"]
+    width.update(docHeightRef=1801, docHeightImpl=1801)
+    result = grade(report)
+    assert result["meanSsim"] > .99 and result["status"] == "REVIEW"
+    assert result["coverageWeightedMeanSsim"] == pytest.approx((.975 * 900 + 901) / 1801)
+    width.update(docHeightRef=2700, docHeightImpl=2700)
+    assert grade(report)["status"] == "PASS"
+
+
+def test_overlap_check_never_promotes_a_failed_mean() -> None:
+    report = sweep(1, 1, .96)
+    report["widths"]["1440"].update(docHeightRef=1801, docHeightImpl=1801)
+    result = grade(report)
+    assert result["coverageWeightedMeanSsim"] > .99
+    assert result["meanSsim"] < .99 and result["status"] == "REVIEW"
+
+
+def test_worst_rendered_screen_names_the_dom_and_reference_repeat_separately() -> None:
+    report = sweep(.85, 1)
+    row = report["widths"]["1440"]["slices"][0]
+    row["rendered"]["selfCalibration"] = {"ssim": .84, "pass": True}
+    result = grade(report)
+    assert result["status"] == "REVIEW"
+    assert result["worstScreen"] == {"layer": "rendered", "domSsim": 1, "referenceRepeatSsim": .84}
+    assert "reference repeat 0.84" in "\n".join(fidelity.visual_lines(fidelity.summarize(report)))
+    del row["rendered"]["selfCalibration"]
+    assert grade(report)["worstScreen"]["referenceRepeatSsim"] is None

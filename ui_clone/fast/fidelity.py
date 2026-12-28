@@ -146,6 +146,22 @@ def _unit(counts: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _coverage_mean(rows: list[dict[str, Any]], height: float) -> float:
+    """Discount repeated viewport area. A score still describes the whole captured frame."""
+    covered_to = 0.0
+    weights = []
+    for row in rows:
+        observed = _dict(row.get("scrollTakenOver")).get("reference")
+        start = observed if _number(observed) else min(row["offset"], max(0, height - DEFAULT_VIEWPORT_HEIGHT))
+        end = min(height, start + DEFAULT_VIEWPORT_HEIGHT)
+        weights.append(max(0, end - max(start, covered_to)))
+        covered_to = max(end, covered_to)
+    if len(set(weights)) == 1 and weights[0] > 0:
+        return math.fsum(_rendered_slice(row)["ssim"] for row in rows) / len(rows)
+    products = (_rendered_slice(row)["ssim"] * weight for row, weight in zip(rows, weights, strict=True))
+    return math.fsum(products) / max(1, math.fsum(weights))
+
+
 def _recorded_visual(report: dict[str, Any], key: str, width: dict[str, Any], checks: dict[str, Any],
                      scores: dict[str, Any]) -> dict[str, Any]:
     """Grade a recorded sweep at one width. A visual result never feeds completion."""
@@ -164,7 +180,7 @@ def _recorded_visual(report: dict[str, Any], key: str, width: dict[str, Any], ch
     result: dict[str, Any] = {
         "status": "HOLD", "acceptanceEligible": False, "planned": planned, "measured": checks["measured"],
         "minMeanSsim": VISUAL_MEAN, "minWorstSsim": VISUAL_WORST,
-        "meanSsim": scores["mean"], "worstSsim": scores["worst"], "worstOffset": None,
+        "meanSsim": scores["mean"], "coverageWeightedMeanSsim": None, "worstSsim": scores["worst"], "worstOffset": None,
     }
     scope = _dict(report.get("scope"))
     if (not acceptance_scope_eligible(report) or scope.get("diagnosticOnly") or scope.get("error")
@@ -183,7 +199,15 @@ def _recorded_visual(report: dict[str, Any], key: str, width: dict[str, Any], ch
     if (checks["measured"] != planned or scores["missing"]
             or any(_dict(_rendered_slice(row).get("rgbComparison")).get("status") == "size-mismatch" for row in rows)):
         return {**result, "reason": "missing, stale or unmeasurable screens"}
-    result["worstOffset"] = min(rows, key=lambda row: _rendered_slice(row)["ssim"])["offset"]
+    worst = min(rows, key=lambda row: _rendered_slice(row)["ssim"])
+    result["worstOffset"] = worst["offset"]
+    repeat = _dict(_rendered_slice(worst).get("selfCalibration")).get("ssim")
+    dom = worst.get("ssim")
+    result["worstScreen"] = {
+        "layer": "rendered" if "rendered" in worst else worst.get("layer", "slice"),
+        "domSsim": dom if "rendered" in worst and _number(dom) and -1 <= dom <= 1 else None,
+        "referenceRepeatSsim": repeat if _number(repeat) and -1 <= repeat <= 1 else None,
+    }
     if (width.get("heightPass") is not True or checks["fail"]
             or not all(heights_match(a, b) for a, b in zip(ends[::2], ends[1::2], strict=True))
             or not all(passing_slice_agrees(row, require_metrics=True) for row in rows)):
@@ -196,8 +220,11 @@ def _recorded_visual(report: dict[str, Any], key: str, width: dict[str, Any], ch
                       and item.get("side") == side and item.get("requestedOffset") == rows[-1]["offset"]]
             if len(landed) != 1 or not _number(landed[0]) or landed[0] + DEFAULT_VIEWPORT_HEIGHT + 2 < height:
                 return {**result, "reason": "last capture missed the grown page end"}
+    result["coverageWeightedMeanSsim"] = _coverage_mean(rows, ends[-2])
     if scores["mean"] < VISUAL_MEAN or scores["worst"] < VISUAL_WORST:
         return {**result, "status": "REVIEW", "reason": "SSIM below visual limits"}
+    if result["coverageWeightedMeanSsim"] < VISUAL_MEAN:
+        return {**result, "status": "REVIEW", "reason": "overlapping screens inflated the mean SSIM"}
     if planned == 1 or min(ends[-2:]) < 1.5 * DEFAULT_VIEWPORT_HEIGHT:
         return {**result, "status": "SINGLE_SCREEN", "reason": "less than half a viewport of new content"}
     return {**result, "status": "PASS", "reason": "all planned screens matched"}
@@ -355,8 +382,15 @@ def visual_lines(summary: dict[str, Any]) -> list[str]:
         planned = visual["planned"] if visual["planned"] is not None else "?"
         scores = ""
         if visual["worstOffset"] is not None:
-            scores = (f", SSIM mean {visual['meanSsim']}, worst {visual['worstSsim']} "
+            weighted = visual.get("coverageWeightedMeanSsim")
+            extra = f", overlap-adjusted {weighted}" if weighted is not None and weighted != visual["meanSsim"] else ""
+            scores = (f", SSIM mean {visual['meanSsim']}{extra}, worst {visual['worstSsim']} "
                       f"at {visual['worstOffset']} px")
+            worst = _dict(visual.get("worstScreen"))
+            if worst.get("domSsim") is not None:
+                scores += f", DOM {worst['domSsim']}"
+            if worst.get("referenceRepeatSsim") is not None:
+                scores += f", reference repeat {worst['referenceRepeatSsim']}"
         lines.append(f"- VISUAL {visual['status']} at {key} px — {visual['measured']}/{planned} settled screens"
                      f"{scores} ({visual['reason']}). Static comparison only.")
     return lines
