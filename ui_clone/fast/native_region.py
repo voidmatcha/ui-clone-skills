@@ -10,7 +10,6 @@ import numpy as np
 from PIL import Image
 
 from .motion_pixels import compare_rgb
-from .native_scroll import pre_input_frame
 from .native_trace import _curve
 
 Row = dict[str, Any]
@@ -66,10 +65,24 @@ def _image(folder: Path, side: str, label: str, box: Box) -> np.ndarray:
         return np.asarray(image.crop(box).convert("RGB"))
 
 
+def _footprint(frame: Row, box: Box) -> np.ndarray:
+    """Clip to the subject at exposure, excluding empty space along the path."""
+    x, y, right, bottom = box
+    mask = np.zeros((bottom - y, right - x), dtype=bool)
+    if not _visible(frame):
+        return mask
+    x0 = max(0, math.floor(frame["left"]) - x)
+    y0 = max(0, math.floor(frame["top"]) - y)
+    x1 = max(0, math.ceil(frame["left"] + frame["width"]) - x)
+    y1 = max(0, math.ceil(frame["top"] + frame["height"]) - y)
+    mask[y0:y1, x0:x1] = True
+    return mask
+
+
 def _paint(
     folder: Path,
     fixed: Path,
-    steps: dict[str, Row],
+    probes: dict[str, Row],
     index: int,
     box: Box,
     detail: Row,
@@ -82,18 +95,37 @@ def _paint(
     changed = {s: 0 for s in "abc"}
     detail.update(rect=box, changedPixels={}, responseOverlap={}, visible={})
     missing = False
+    footprints: dict[str, np.ndarray] = {}
+    detail["probe"] = {}
     for phase, label in (("idle", prior), ("active", f"{index}-active"), ("end", f"{index}-end")):
         visible = {}
         images = {}
-        for side, step in steps.items():
-            if phase == "idle":
-                frame = pre_input_frame(step)
-                images[side] = idle[side]
-            else:
-                start = step["shots"][phase][0]
-                frame = min(step["frames"], key=lambda f: abs(f["t"] - start))
-                images[side] = _image(folder, side, label, box)
+        exposure = {}
+        detail["probe"][phase] = {}
+        for side in "abc":
+            images[side] = idle[side] if phase == "idle" else _image(folder, side, label, box)
+            frame = probes[side].get(label)
+            if (
+                not isinstance(frame, dict)
+                or type(frame.get("hits")) is not int
+                or not 0 <= frame["hits"] <= 5
+                or type(frame.get("paint")) is not bool
+            ):
+                return "incomplete"
+            detail["probe"][phase][side] = dict(
+                hits=frame["hits"], paint=frame["paint"], pointerEvents=frame.get("pointerEvents")
+            )
+            if _visible(frame) and not frame["hits"] and frame.get("pointerEvents") == "none":
+                return "reference-unresolved" if side in "ab" or folder == fixed else "candidate-unresolved"
+            if _visible(frame) and (not frame["hits"] or not frame["paint"]):
+                if side in "ab" or folder == fixed:
+                    return "reference-inactive"
+                missing = True
             visible[side] = _visible(frame)
+            if phase == "idle":
+                footprints[side] = _footprint(frame, box)
+            else:
+                exposure[side] = footprints[side] | _footprint(frame, box)
         detail["visible"][phase] = visible
         if visible["a"] != visible["b"]:
             return "reference-varies"
@@ -102,8 +134,9 @@ def _paint(
         if phase != "idle":
             masks = {s: np.any(images[s] != idle[s], axis=2) for s in "abc"}
             counts = {s: int(np.count_nonzero(masks[s])) for s in "abc"}
-            common = masks["a"] & masks["b"]
-            overlap = int(np.count_nonzero(common & masks["c"]))
+            local = {s: masks[s] & exposure[s] for s in "abc"}
+            common = local["a"] & local["b"]
+            overlap = int(np.count_nonzero(common & local["c"]))
             detail["responseOverlap"][phase] = dict(
                 reference=int(np.count_nonzero(common)), candidate=overlap
             )
@@ -155,7 +188,10 @@ def inspect_steps(
         box = regions[index]
         if box is None:
             return "reference-inactive", [], {}
-        state = _paint(folder, fixed, steps, index, box, detail, scores)
+        probes = {s: rows[s].get("probes", {}) for s in "abc"}
+        state = _paint(folder, fixed, probes, index, box, detail, scores)
+        if state == "incomplete":
+            return state, [], {}
         if state and state.startswith("reference-"):
             return state, [], {}
         rejected = rejected or state

@@ -1112,10 +1112,13 @@ Native ranking compares the selected axis and peak changes against three
 control curves. Each step freezes a rectangle around the visible source path.
 Idle, active and end crops contribute separate AE and SSIM losses. Inspect
 `regions` for visibility, changed pixels and overlap with both repeat responses.
-Motion elsewhere cannot replace that evidence. A missing response, a hidden
-subject when the original is visible, or unresolved source variation blocks
-promotion. Inspect the PNGs too. Shared background motion inside a target can
-still change the same pixels.
+Only changes inside the subject's old or current bounds count toward overlap.
+The full crop still determines AE and SSIM. Before each PNG, `probe` records
+how many of five points hit the subject or a descendant and screens for
+empty, unpainted containers. No hits, missing probes or an empty box block
+promotion. A noninteractive target with no hits remains unresolved.
+Review the PNGs too. Transparent overlays, animated backgrounds and partial
+occlusion can still fool hit testing.
 
 A jump of at least one viewport on the measured axis stops ranking. For a
 repeating wheel gallery, measure the full cycle independently, including gaps.
@@ -1128,6 +1131,13 @@ Keep the original target open.
 
 Physical ranking checks fixed-clock frame AE and
 SSIM, trajectory peaks and wheel onset, retaining the original frame hashes.
+When reference scroll jitter exceeds the existing limit, inspect
+`wheel.referenceScroll`. It compares the sequence of observed scroll offsets
+and brackets each change between consecutive samples. Check the first
+different position against trusted receipts. Separate windows indicate a
+timing difference, while overlapping windows cannot establish identical
+timing. A zero-width interval or one longer than 34 ms leaves a sample gap.
+These observations never rescale time, replace raw peaks or unblock ranking.
 A replacement must improve at least one metric without worsening any other.
 Stop at two consecutive misses or three proposals. Exit 0 indicates a plan
 listing, a measured control or a shortlist for review. Exit 2 leaves the

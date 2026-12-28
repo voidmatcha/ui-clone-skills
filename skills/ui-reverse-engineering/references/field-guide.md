@@ -32,7 +32,10 @@ and pixel evidence. Never invent scroll distance. For a wrapping track,
 measure its full period including gaps before setting `options.wrapPx`.
 If unknown, measure a continuously visible card separately. Check target
 visibility and pixel changes in `regions` at entry, mid-motion and return.
-A matching position alone cannot justify a repair.
+Check the per-shot hit counts and empty containers before attributing
+background motion to the subject. A matching position alone cannot justify
+a repair. For wheel jitter read `wheel.referenceScroll` to distinguish
+different sampled positions from uncertain timing before tuning easing.
 
 When a source repeat varies, investigate readiness, clock or input delivery
 before changing the clone. For a repeatable mismatch, rerun with the same

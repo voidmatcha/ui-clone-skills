@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<style>
+  article, aside { position: absolute; left: 30px; top: 40px; width: 80px; height: 60px; background: navy }
+  article { z-index: 1 }
+  body.covered article { z-index: 0 }
+  body.empty article { background: none }
+</style>
+<article></article><aside></aside>
+<script>
+(() => {
+  let step = 0;
+  addEventListener('wheel', event => {
+    event.preventDefault();
+    step++;
+    if (location.search === '?decoy') document.body.className = step === 1 ? 'covered' : 'empty';
+    for (const el of document.querySelectorAll('article, aside')) el.style.left = (30 + step * 60) + 'px';
+  }, {passive: false});
+})();
+</script>

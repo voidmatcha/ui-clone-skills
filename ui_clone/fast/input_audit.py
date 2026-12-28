@@ -172,6 +172,8 @@ def summarize(data: Record, spec: Record, out: Path) -> Record:
         result["advice"].append(
             "Repeated reference frames vary. Resolve instability before tuning."
         )
+    if "referenceScroll" in wheel:
+        result["advice"].append(wheel["referenceScroll"]["nextAction"])
     if wheel["status"] == "different":
         result["advice"].append(
             "Compare delivered wheel cadence, scroll positions, and reversal separately from reveal easing."

@@ -390,3 +390,64 @@ def test_late_gap_is_distinguished_from_input_delivery() -> None:
     assert gap["location"] == "later-response" and not gap["containsDelivery"]
     assert gap["observedThresholdCrossings"] == []
     assert result["reason"] == "sample-gap" and result["t50Ms"] is None
+
+
+@pytest.mark.parametrize(
+    ("variant", "expected"),
+    [
+        ("repeat", "overlapping-windows"),
+        ("late", "separate-windows"),
+        ("skipped", "different-positions"),
+        ("coarse", "sample-gap"),
+        ("duplicate", "sample-gap"),
+    ],
+)
+def test_wheel_reference_windows_explain_without_rescoring(variant: str, expected: str) -> None:
+    arms, options = fixture()
+    for side in "abc":
+        for i, sample in enumerate(arms[side]["samples"]):
+            y = sample["y"]
+            if 0 < i < 21:
+                # Two stepped changes, with no assumed motion between samples.
+                if side == "b" and variant == "late":
+                    y = 0 if i < 8 else 50 if i < 10 else 100
+                elif side == "b" and variant == "skipped":
+                    y = 0 if i < 10 else 100
+                else:
+                    y = 0 if i < 5 else 50 if i < 10 else 100
+            sample.update(top=sample["top"] + sample["y"] - y, y=y)
+    b = arms["b"]["samples"]
+    if variant == "coarse":
+        del b[1:5]
+    elif variant == "duplicate":
+        b[5]["ms"] = b[4]["ms"]
+    elif variant == "repeat":
+        b[5]["ms"] += 4
+    before = copy.deepcopy(arms)
+    result = compare_wheel(arms, options)
+    assert arms == before
+    assert result["status"] == "unmeasurable"
+    assert result["acceptanceEligible"] is False
+    report = result["referenceScroll"]
+    assert report["status"] == expected
+    assert report["changes"]["a"] == 42
+    if variant == "repeat":
+        assert result["referenceJitter"]["scroll"] == pytest.approx(50 * 4 / 14)
+        assert report["maxOffsetWindowsMs"] == {"a": [40, 50], "b": [40, 54]}
+    elif variant == "skipped":
+        assert report["firstMismatch"]["index"] == 0
+        assert report["firstMismatch"]["a"]["toPx"] == 50
+        assert report["firstMismatch"]["b"]["toPx"] == 100
+    elif variant == "late":
+        assert report["firstMismatch"]["b"]["windowMs"] == [70, 80]
+    # The candidate cannot determine the source diagnosis.
+    arms["c"]["samples"][5]["y"] += 90
+    assert compare_wheel(arms, options)["referenceScroll"] == report
+
+
+def test_wheel_does_not_infer_reference_windows_after_a_delivery_fault() -> None:
+    arms, options = fixture()
+    arms["b"]["events"][1]["trusted"] = False
+    result = compare_wheel(arms, options)
+    assert "referenceScroll" not in result
+    assert result["reason"] == "delivery-or-recording"

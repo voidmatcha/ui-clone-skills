@@ -2,6 +2,10 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Check for covered or empty motion targets at each screenshot and restrict
+  response overlap to the subject's bounds. Explain reference wheel jitter
+  with observed scroll positions and timing windows without changing scores.
+
 - Guard native repairs with source-defined target crops, visible responses
   and raw pixel comparisons. Detect gallery jumps before interpolation and
   support measured wheel periods. Dispatch wheel events on fixed deadlines

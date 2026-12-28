@@ -142,6 +142,7 @@ def test_bounded_loop(
 
     def capture(plan: dict[str, Any]) -> Any:
         calls.append(plan["candidate"])
+        assert plan["targetProbe"] is True
         assert plan["wheel"] == [280] and plan["pointer"] == [5, 50] and plan["durationMs"] == 2220
         name = plan["candidate"].split("//")[1].split(".")[0]
         end = {"base": 60, "removed": 0, "worse": 50, "better": 90, "badmiddle": 100}

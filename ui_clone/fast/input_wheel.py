@@ -408,6 +408,61 @@ def _leg_receipts(
     return receipts
 
 
+def _reference_scroll(arms: Record) -> Record:
+    """Explain an A/B peak from raw ordered changes without retiming either visit."""
+    changes: dict[str, list[Record]] = {}
+    for side in "ab":
+        samples = arms[side]["samples"]
+        changes[side] = [
+            dict(fromPx=a["y"], toPx=b["y"], windowMs=[a["ms"], b["ms"]])
+            for a, b in zip(samples, samples[1:])
+            if a["y"] != b["y"]
+        ]
+    report: Record = dict(
+        diagnosticOnly=True,
+        acceptanceEligible=False,
+        changes={s: len(rows) for s, rows in changes.items()},
+    )
+    a, b = changes["a"], changes["b"]
+    for i in range(max(len(a), len(b))):
+        first = a[i] if i < len(a) else None
+        repeat = b[i] if i < len(b) else None
+        if not first or not repeat or first["toPx"] != repeat["toPx"]:
+            return dict(
+                report,
+                status="different-positions",
+                firstMismatch=dict(index=i, a=first, b=repeat),
+                nextAction="Check the first differing scroll step against trusted wheel and scroll events. Do not infer an input was dropped.",
+            )
+
+    # A change is only bracketed between observations (previous, current].
+    # Touching windows do not share an instant. No interpolation or phase fit.
+    status = "overlapping-windows"
+    widest = -1.0
+    for i, (first, repeat) in enumerate(zip(a, b, strict=True)):
+        left, right = first["windowMs"], repeat["windowMs"]
+        if not all(0 < end - start <= 34 for start, end in (left, right)):
+            return dict(
+                report,
+                status="sample-gap",
+                firstMismatch=dict(index=i, a=first, b=repeat),
+                nextAction="Collect a denser reference trace. A scroll step has a missing or coarse time bracket.",
+            )
+        if max(left[0], right[0]) >= min(left[1], right[1]):
+            status = "separate-windows"
+            report.setdefault("firstMismatch", dict(index=i, a=first, b=repeat))
+        offset = abs(left[1] - right[1])
+        if offset > widest:
+            widest = offset
+            report.update(maxStepOffsetMs=offset, maxOffsetWindowsMs=dict(a=left, b=right))
+    advice = (
+        "Compare input receipts and scroll timing at the separated step before tuning the target."
+        if status == "separate-windows"
+        else "The same scroll steps have overlapping observation windows. Inspect sampling cadence and subject motion separately."
+    )
+    return dict(report, status=status, nextAction=advice)
+
+
 def compare_wheel(arms: Record, options: Record) -> Record:
     """Observe wheel differences without shifting or fitting candidate time."""
     result: Record = {
@@ -519,6 +574,8 @@ def compare_wheel(arms: Record, options: Record) -> Record:
         missing = [k for k, v in result["coverage"].items() if not v]
         if missing:
             result["issues"].append("Missing wheel gesture coverage " + ", ".join(missing))
+        if result["referenceJitter"]["scroll"] > LIMITS["scroll"]:
+            result["referenceScroll"] = _reference_scroll(arms)
         if jitter:
             result["issues"].append("Reference wheel trajectories or response timing vary")
         if result["legs"][0]["status"] == "no-motion":

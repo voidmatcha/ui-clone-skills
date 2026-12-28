@@ -82,6 +82,30 @@ function install({selector, hover, wheelTarget, observe = [], key, pointer}) {
       visibleBox: watched.isConnected && r.width > 0 && r.height > 0 &&
         r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth };
   };
+  // A hit is evidence of routing, not proof of paint. Keep these reads out
+  // of the animation loop and never modify the page to isolate the subject.
+  state.probe = () => {
+    const frame = read();
+    const css = getComputedStyle(watched);
+    const left = Math.max(0, frame.left), top = Math.max(0, frame.top);
+    const width = Math.min(innerWidth, frame.left + frame.width) - left;
+    const height = Math.min(innerHeight, frame.top + frame.height) - top;
+    let hits = 0;
+    if (frame.visibleBox) {
+      for (const [x,y] of [[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75]]) {
+        if (watched.contains(document.elementFromPoint(left + width*x, top + height*y))) hits++;
+      }
+    }
+    // Only rule out empty containers. Replaced elements, generated content
+    // and visual effects can contribute pixels without text or children.
+    const paint = !watched.matches('div,span,article,section,main,header,footer,aside,p,a,li') ||
+      !!watched.childElementCount || !!watched.textContent.trim() || !!watched.shadowRoot ||
+      css.backgroundColor !== 'rgba(0, 0, 0, 0)' || css.backgroundImage !== 'none' ||
+      css.boxShadow !== 'none' || css.outlineStyle !== 'none' || css.backdropFilter !== 'none' ||
+      ['Top','Bottom','Left','Right'].some(side => parseFloat(css['border'+side+'Width']) > 0) ||
+      ['::before','::after'].some(p => !['none','normal'].includes(getComputedStyle(watched,p).content));
+    return {...frame, hits, paint, pointerEvents:css.pointerEvents};
+  };
   const issue = message => { if (!state.problems.includes(message)) state.problems.push(message); };
   const tick = () => {
     if (!state.active) return;
@@ -181,7 +205,11 @@ async function visit(side,url) {
     const now = () => page.evaluate(() => performance.now());
     const cdp = plan.fastPng ? await context.newCDPSession(page) : null;
     const picture = async name => {
-      const start = await now();
+      const probe = plan.targetProbe
+        ? await page.evaluate(k => (() => window[k].probe())(), key)
+        : null;
+      if (probe) (row.probes ??= {})[name] = probe;
+      const start = probe?.t ?? await now();
       const file = path.join(plan.out,side+'-'+name+'.png');
       if (cdp) {
         // Keep the entire encode, transfer and write inside the measured window.

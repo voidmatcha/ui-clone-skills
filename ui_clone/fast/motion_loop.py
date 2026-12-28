@@ -159,7 +159,7 @@ def _protocol(args: argparse.Namespace, target: Row, routing: Row, ref: str) -> 
         ):
             raise ValueError("wrapPx requires a left or top period larger than the viewport axis")
         plan["wrapPx"] = options["wrapPx"]
-    return dict(plan, axis=args.axis)
+    return dict(plan, axis=args.axis, targetProbe=True)
 
 
 def _loop(args: argparse.Namespace, data: Row, digest: str) -> Row:
@@ -212,6 +212,9 @@ def _loop(args: argparse.Namespace, data: Row, digest: str) -> Row:
                     row[key] = dict(
                         status=arm.get("status", "missing"), issues=arm.get("issues", [])[:8]
                     )
+                if explanation := result.get("wheel", {}).get("referenceScroll"):
+                    row["wheel"]["referenceScroll"] = explanation
+                    row["nextAction"] = explanation["nextAction"]
                 if result.get("executionError"):
                     row["error"] = result.get("reason")
                 state, scores = _input_scores(result, control, i == 0)

@@ -53,7 +53,16 @@ def visit(folder: Path, variant: str) -> tuple[Row, dict[str, Row]]:
             shots={"active": [101, 110], "end": [201, 210]},
         )
         rows[side] = dict(
-            destination=plan["candidate" if side == "c" else "reference"], steps=[step]
+            destination=plan["candidate" if side == "c" else "reference"],
+            steps=[step],
+            probes={
+                label: dict(sample, hits=5, paint=True)
+                for label, sample in (
+                    ("idle", before),
+                    ("0-active", frames[4]),
+                    ("0-end", frames[-1]),
+                )
+            },
         )
         for label in ("idle", "0-active", "0-end"):
             image = Image.new("RGB", (120, 60), "white")
@@ -191,3 +200,37 @@ def test_only_reviewed_wheel_periods_are_used() -> None:
         ]
         == "blocked"
     )
+
+
+@pytest.mark.parametrize("block", ["covered", "empty", "missing", "off-target", "ignored", "ok"])
+def test_screen_probes_bind_pixels_to_subject(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, block: str
+) -> None:
+    control: Row = {}
+    for attempt in ("control", block):
+        plan, rows = visit(tmp_path / attempt, "ok")
+        probes = rows["c"]["probes"]
+        if attempt == "covered":
+            probes["0-active"]["hits"] = 0
+        elif attempt == "ignored":
+            probes["0-active"].update(hits=0, pointerEvents="none")
+        elif attempt == "empty":
+            probes["idle"]["paint"] = False
+        elif attempt == "missing":
+            del probes["0-end"]
+        elif attempt == "off-target":
+            for probe in probes.values():
+                probe.update(top=50, height=5)
+        monkeypatch.setattr(
+            motion_loop.native_trace,
+            "capture",
+            lambda _: ({"status": "recorded", "warnings": [], "steps": [{}]}, rows),
+        )
+        state, scores = motion_loop._native_scores(plan, control)
+        expected = "measured" if attempt in ("control", "ok") else "candidate-inactive"
+        if attempt == "missing":
+            expected = "incomplete"
+        elif attempt == "ignored":
+            expected = "candidate-unresolved"
+        assert state == expected
+        assert bool(scores) == (state == "measured")
