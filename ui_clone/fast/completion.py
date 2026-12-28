@@ -21,6 +21,7 @@ from ui_clone import build_stamp
 from ui_clone.completion import check_completion
 from ui_clone.fast import checker_limits, experience, motion_inventory
 from ui_clone.fast.recon import validate_component
+from ui_clone.impl_inputs import snapshot_impl_inputs
 
 
 def _rewrite(path: Path, text: str) -> None:
@@ -73,6 +74,14 @@ def refresh_report_files(ref_dir: Path, impl_root: Path | None = None, *,
         report["scope"]["completionTier"] = report["completion"]["tier"]
     report["motionReview"] = motion_inventory.review(ref_dir, report)
     report["gpuTrack"] = gpu_track.build_track(qa.load_recon(ref_dir), report)
+    # Acceptance can stop at a motion failure before it checks the source snapshot.
+    # A separate visual result must still refer to the implementation being reviewed.
+    excluded = inputs.get("excludedPaths", []) if isinstance(inputs, dict) else []
+    report["visualInputsCurrent"] = acceptance["accepted"] or bool(
+        isinstance(inputs, dict) and not inputs.get("error") and inputs.get("files")
+        and isinstance(excluded, list) and all(isinstance(path, str) for path in excluded)
+        and snapshot_impl_inputs(root, (Path(path) for path in excluded)) == inputs
+    )
     report["fidelity"] = fidelity.summarize(report)
     previous = report.pop("experience", None)
     if experience_sha256 is None and isinstance(previous, dict):

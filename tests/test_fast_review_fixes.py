@@ -334,6 +334,8 @@ def test_a_page_that_grows_while_scrolling_is_measured_to_its_new_end(
         slice_threshold=qa.DEFAULT_SLICE_THRESHOLD, ssim_threshold=qa.DEFAULT_SSIM_THRESHOLD,
     )
     assert [row["offset"] for row in report["slices"]] == expected
+    if expected[-1] == 2700:
+        assert report["finalDocHeights"] == {"ref": grown["r"], "impl": grown["i"]}
     if issue is None:
         assert report["scrollIssue"] is None and report["scrollStatus"] == "measured"
     else:

@@ -47,6 +47,15 @@ def _passing_checks(rows: Any, required: set[str]) -> bool:
     return required.issubset({row["name"] for row in rows})
 
 
+def health_checks_pass(health: Any) -> bool:
+    """Require the measured health rows as well as their summary."""
+    return (isinstance(health, dict) and health.get("pass") is True
+            and _passing_checks(health.get("checks"), {
+                "impl-reachable", "stale-build", "unresolved-imports",
+                "blank-viewport", "console-errors", "mobile-overflow",
+            }))
+
+
 def _measurement_problem(report: dict[str, Any]) -> str | None:
     """Require current run_qa evidence; legacy hooks keep their older contract.
 
@@ -66,12 +75,7 @@ def _measurement_problem(report: dict[str, Any]) -> str | None:
             or set(widths) != {str(width) for width in executed}
             or not {str(width) for width in required_widths}.issubset(widths)):
         return "measured width results are missing or do not match the declared final sweep"
-    health = report.get("health")
-    if (not isinstance(health, dict) or health.get("pass") is not True
-            or not _passing_checks(health.get("checks"), {
-                "impl-reachable", "stale-build", "unresolved-imports",
-                "blank-viewport", "console-errors", "mobile-overflow",
-            })):
+    if not health_checks_pass(report.get("health")):
         return "required health check measurements are missing, malformed, or failing"
     for field in ("gpu", "opaqueFrames"):
         value = report.get(field)

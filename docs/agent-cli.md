@@ -773,6 +773,31 @@ The refreshed `fidelity.criteria` contains independent results.
 | `timing` | Intro video, CSS hover metadata and saved input audits |
 | `coverage` | Required and missing rendered widths, unmeasurable scrolling and declared target count |
 
+Read `fidelity.criteria.screen.widths[width].visual` for a separate, automated
+assessment of the settled screens at that width. Fast QA prints it beside the
+official result. The same rows appear in the Markdown report and in
+`completion --criteria`.
+
+| Label | Interpretation |
+| --- | --- |
+| `VISUAL PASS` | At least two planned screens, all measured. Health, height and slice checks pass. Mean SSIM is at least 0.99 and the lowest SSIM is at least 0.95. |
+| `VISUAL SINGLE_SCREEN` | One screen matched or less than half a viewport of new content was available. Other gallery states remain unverified. |
+| `VISUAL REVIEW` | Inspect the lowest-scoring position (`worstOffset` in pixels) and any failed height or slice checks. |
+| `VISUAL HOLD` | The scope, coverage, health or evidence does not support a grade. Check `reason` before comparing scores. |
+
+Grades exclude layout-only band widths. To count as two screens, both pages
+must span at least 1.5 viewport heights. If a page grows and extends the sweep,
+QA checks the heights again at the last stop. An uncovered end gives `HOLD`.
+
+Supply `--impl-root` for a current grade. Missing, empty or changed source
+fingerprints give `HOLD`. The separate `recordedStatus` describes only the
+archived screen measurements and cannot verify the current implementation.
+
+The grade uses the rendered composite wherever present. It covers the
+recorded stills at that width only. SSIM is a proxy for visual similarity.
+It cannot establish human approval, motion fidelity or whole-site completion.
+The grade never changes thresholds for official QA, its exit code or its tier.
+
 For each count breakdown, `agreementAmongMeasured` divides passing samples by
 measured samples. `measuredFraction` divides measured samples by requested
 samples. An empty denominator yields null. One match and nine missing targets

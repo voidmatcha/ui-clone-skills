@@ -2,6 +2,10 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Show a separate VISUAL grade for settled screens at each width. A pass needs
+  verified source inputs, complete coverage, at least two screens, mean SSIM
+  of 0.99 or higher and no screen below 0.95. Keep the official QA and
+  completion results unchanged.
 - Report an unknown video time when a canvas in view receives a video outside
   the held players. This includes detached WebGL video textures. The held
   diagnostic keeps the pixel scores and leaves the QA verdict alone.

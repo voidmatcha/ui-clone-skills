@@ -30,10 +30,9 @@ Deliver the requested format (default `TEARDOWN.md`) with evidence and gaps. Sto
 **Site-wide analysis.** Run setup and recon with `--intent decode`.
 Return the trigger map and teardown.
 
-**Build or repair.** Stay within scope. Reuse matching evidence. Build once from
-measured values, compare with the commands in step 5, fix what differs and
-stop. Do not write your own comparison scripts for what those commands cover,
-repeat a passing check or wait for a quieter computer.
+**Build or repair.** Reuse matching evidence. Build once from scoped measurements,
+compare with step 5, fix differences and stop. Never duplicate those comparisons,
+repeat passing checks or wait for a quieter computer.
 
 Validate handoff `result.json` URL, scope and recon links before building.
 
@@ -67,10 +66,9 @@ a bounded retry and fresh QA.
 
 ## 3. Build the tracks
 
-Follow [dom-track.md](references/dom-track.md). Record measured rebuild or CSS preservation
-in `ROUTING.md`. When the page is too large to rebuild
-from measured values and you keep its captured markup and stylesheets, use
-[CSS preservation](references/css-preservation.md).
+Follow [dom-track.md](references/dom-track.md). Record measured rebuild or
+[CSS preservation](references/css-preservation.md) in `ROUTING.md`. Use the latter
+for oversized pages retaining captured markup and stylesheets.
 When handling WEBGL, WEBGPU or animated CANVAS2D, follow [gpu-track.md](references/gpu-track.md).
 
 ## 4. Composite
@@ -98,6 +96,7 @@ force final classes or ship screenshots as the page. Local CSS/assets are allowe
 
 Report evidence paths, routing, DOM strategy, React/Tailwind proof, QA and gaps.
 Keep screen, interactions, timing and coverage separate with `completion --criteria`.
+Report each width's `VISUAL` grade alongside QA. `VISUAL PASS` covers settled screens only.
 Inspect `gpuTrack`. Retain labeled captures. When sharing Tailnet previews follow
 [preview reachability](references/preview-reachability.md).
 

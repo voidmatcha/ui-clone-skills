@@ -735,3 +735,22 @@ def test_entry_required_only_where_recon_found_a_blocking_control(tmp_path: Path
     entry["access"]["impl"][-1] = "covered"
     _write(ref, report)
     assert not check_completion(ref, impl)["accepted"]
+
+
+def test_visual_pass_does_not_accept_missing_motion_or_survive_a_source_change(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from ui_clone.fast.completion import main
+
+    ref, impl, report = _evidence(tmp_path)
+    width = report["widths"]["1440"]
+    width.update(docHeightRef=1800, docHeightImpl=1800)
+    width["slices"].append(dict(width["slices"][0], offset=900))
+    _write(ref, report)
+    (ref / "motion.json").write_text(json.dumps({"loadLifecycle": {"hasTransientOverlay": True}}))
+    args = [ref.name, "--ref-root", str(ref.parent), "--impl-root", str(impl), "--criteria"]
+    assert main(args) == 1
+    text = capsys.readouterr().out
+    assert "VISUAL PASS" in text and "completion: INCOMPLETE" in text
+    (impl / "index.html").write_text("changed")
+    assert main(args) == 1
+    assert "VISUAL PASS" not in capsys.readouterr().out
+    assert "VISUAL PASS" not in (ref / "fast-qa.md").read_text()

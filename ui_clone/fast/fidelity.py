@@ -6,7 +6,15 @@ import math
 from typing import Any, TypeGuard
 
 from ui_clone.fast import entry_survey
-from ui_clone.fast.checker_limits import failed_reference_calibration
+from ui_clone.fast.checker_limits import (
+    acceptance_scope_eligible,
+    failed_reference_calibration,
+    passing_slice_agrees,
+)
+from ui_clone.fast.qa_browser import DEFAULT_VIEWPORT_HEIGHT
+
+VISUAL_MEAN = 0.99
+VISUAL_WORST = 0.95
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -138,7 +146,64 @@ def _unit(counts: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _criteria(report: dict[str, Any], motion_widths: dict[str, Any],
+def _recorded_visual(report: dict[str, Any], key: str, width: dict[str, Any], checks: dict[str, Any],
+                     scores: dict[str, Any]) -> dict[str, Any]:
+    """Grade a recorded sweep at one width. A visual result never feeds completion."""
+    from ui_clone.completion import health_checks_pass
+    from ui_clone.fast.qa import heights_match
+
+    rows = _list(width.get("slices"))
+    heights = [width.get("docHeightRef"), width.get("docHeightImpl")]
+    for field in ("grownDocHeights", "finalDocHeights"):
+        if width.get(field) is not None:
+            pair = _dict(width.get(field))
+            heights.extend([pair.get("ref"), pair.get("impl")])
+    # Mirror the producer's initial offsets and its one extension for a growing page.
+    ends = [h for h in heights if _number(h) and h > 0]
+    planned = (max(1, int(max(ends))) - 1) // DEFAULT_VIEWPORT_HEIGHT + 1 if len(ends) == len(heights) else None
+    result: dict[str, Any] = {
+        "status": "HOLD", "acceptanceEligible": False, "planned": planned, "measured": checks["measured"],
+        "minMeanSsim": VISUAL_MEAN, "minWorstSsim": VISUAL_WORST,
+        "meanSsim": scores["mean"], "worstSsim": scores["worst"], "worstOffset": None,
+    }
+    scope = _dict(report.get("scope"))
+    if (not acceptance_scope_eligible(report) or scope.get("diagnosticOnly") or scope.get("error")
+            or width.get("band") is not False or str(width.get("width")) != key
+            or width.get("width") not in scope["executedWidths"]):
+        return {**result, "reason": "requires a final rendered width"}
+    if not health_checks_pass(report.get("health")):
+        return {**result, "reason": "health checks incomplete or failed"}
+    if (width.get("scrollStatus") != "measured" or width.get("scrollIssue") or planned != len(rows)
+            or any(not _integer(_dict(row).get("offset")) or row["offset"] != i * DEFAULT_VIEWPORT_HEIGHT
+                   for i, row in enumerate(rows))):
+        return {**result, "reason": "incomplete scroll coverage"}
+    if (width.get("grownDocHeights") and rows[-1]["offset"] >= max(1, int(max(ends[:2])))
+            and not width.get("finalDocHeights")):
+        return {**result, "reason": "missing end of extended scroll sweep"}
+    if (checks["measured"] != planned or scores["missing"]
+            or any(_dict(_rendered_slice(row).get("rgbComparison")).get("status") == "size-mismatch" for row in rows)):
+        return {**result, "reason": "missing, stale or unmeasurable screens"}
+    result["worstOffset"] = min(rows, key=lambda row: _rendered_slice(row)["ssim"])["offset"]
+    if (width.get("heightPass") is not True or checks["fail"]
+            or not all(heights_match(a, b) for a, b in zip(ends[::2], ends[1::2], strict=True))
+            or not all(passing_slice_agrees(row, require_metrics=True) for row in rows)):
+        return {**result, "status": "REVIEW", "reason": "height or slice checks disagree"}
+    if width.get("grownDocHeights"):
+        # A stop can clamp to the old bottom even when growth adds no new offset.
+        last = _list(width.get("scrollObservations"))[-2:]
+        for side, height in zip(("reference", "implementation"), ends[-2:], strict=True):
+            landed = [item.get("observedOffset") for item in last if isinstance(item, dict)
+                      and item.get("side") == side and item.get("requestedOffset") == rows[-1]["offset"]]
+            if len(landed) != 1 or not _number(landed[0]) or landed[0] + DEFAULT_VIEWPORT_HEIGHT + 2 < height:
+                return {**result, "reason": "last capture missed the grown page end"}
+    if scores["mean"] < VISUAL_MEAN or scores["worst"] < VISUAL_WORST:
+        return {**result, "status": "REVIEW", "reason": "SSIM below visual limits"}
+    if planned == 1 or min(ends[-2:]) < 1.5 * DEFAULT_VIEWPORT_HEIGHT:
+        return {**result, "status": "SINGLE_SCREEN", "reason": "less than half a viewport of new content"}
+    return {**result, "status": "PASS", "reason": "all planned screens matched"}
+
+
+def _criteria(report: dict[str, Any], settled: dict[str, Any], motion_widths: dict[str, Any],
               family_rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Different units cannot be averaged. A scoped result never upgrades completion."""
     screens: dict[str, Any] = {}
@@ -166,6 +231,14 @@ def _criteria(report: dict[str, Any], motion_widths: dict[str, Any],
             outcomes.append(state if comparable and state in ("pass", "fail") else "unknown")
             exact.append("unknown" if not rgb["measured"] else "pass" if rgb["exact"] else "fail")
         screens[key] = {"sliceChecks": _unit(_counts(outcomes)), "rgbIdentity": _unit(_counts(exact))}
+        visual = _recorded_visual(report, key, data, screens[key]["sliceChecks"], settled[key]["ssim"])
+        visual["recordedStatus"] = visual["status"]
+        inputs = _dict(report.get("implementationInputs"))
+        if visual["status"] != "HOLD" and (report.get("visualInputsCurrent") is not True
+                or inputs.get("error") or not _dict(inputs.get("files"))):
+            visual.update(status="HOLD", reason="implementation inputs changed or could not be verified")
+        if data.get("band") is not True:
+            screens[key]["visual"] = visual
         checks = motion_widths[key]["checks"]
         interactions[key] = {}
         for name, label in (("transition-fires", "hover"), ("reveal-trigger", "reveal")):
@@ -263,7 +336,7 @@ def summarize(report: dict[str, Any]) -> dict[str, Any]:
     family_counts = {status: sum(row["status"] == status for row in family_rows)
                      for status in ("pass", "fail", "unknown", "stale", "notApplicable")}
     return {"schemaVersion": 1, "informationalOnly": True,
-            "criteria": _criteria(report, motion_widths, family_rows),
+            "criteria": _criteria(report, settled, motion_widths, family_rows),
             "settled": {"widths": settled},
             "motion": {"families": {"counts": family_counts, "rows": family_rows},
                        "widths": motion_widths}}
@@ -271,6 +344,22 @@ def summarize(report: dict[str, Any]) -> dict[str, Any]:
 
 def _decimal(value: Any) -> str:
     return repr(value) if value is not None else "unmeasured"
+
+
+def visual_lines(summary: dict[str, Any]) -> list[str]:
+    lines = []
+    for key, measures in summary["criteria"]["screen"]["widths"].items():
+        visual = measures.get("visual")
+        if visual is None:
+            continue
+        planned = visual["planned"] if visual["planned"] is not None else "?"
+        scores = ""
+        if visual["worstOffset"] is not None:
+            scores = (f", SSIM mean {visual['meanSsim']}, worst {visual['worstSsim']} "
+                      f"at {visual['worstOffset']} px")
+        lines.append(f"- VISUAL {visual['status']} at {key} px — {visual['measured']}/{planned} settled screens"
+                     f"{scores} ({visual['reason']}). Static comparison only.")
+    return lines
 
 
 def criteria_lines(summary: dict[str, Any]) -> list[str]:
@@ -286,6 +375,7 @@ def criteria_lines(summary: dict[str, Any]) -> list[str]:
     screen, timing, coverage = criteria["screen"], criteria["timing"], criteria["coverage"]
     lines = ["### Independent success criteria", "",
              "Agreement uses measured samples. Coverage includes skipped, stale and unresolved samples.", ""]
+    lines.extend(visual_lines(summary))
     for key, measures in screen["widths"].items():
         actions = criteria["interaction"]["widths"][key]
         lines.extend([

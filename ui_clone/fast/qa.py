@@ -582,6 +582,7 @@ def run_width(
     scroll_observations: list[dict[str, Any]] = []
     whole_page = offsets_override is None and not os.getenv(autoplay.ENV) and not measurement_issues and math.isfinite(total_h)
     grown_heights: dict[str, float] = {}
+    final_heights: dict[str, float] | None = None
     planned_end = offsets[-1] if offsets else None
     pointer_aligned = _align_pointer(ref_session, impl_session)
     last_landed = 0.0
@@ -711,6 +712,10 @@ def run_width(
                     break
                 # Once only: a feed without an end would never finish.
                 offsets.extend(range(offset + DEFAULT_VIEWPORT_HEIGHT, int(max(live.values())), DEFAULT_VIEWPORT_HEIGHT))
+
+    # Check the extended sweep once, without chasing a feed or changing the QA verdict.
+    if whole_page and not band and grown_heights and not scroll_issue and offsets[-1] != planned_end:
+        final_heights = {"ref": _doc_height(ref_session), "impl": _doc_height(impl_session)}
 
     if scroll_issue is None and offsets_override is None:
         scroll_issue_code, scroll_issue = repeated_slice_issue(slices, ref_h)
@@ -864,6 +869,7 @@ def run_width(
         "scrollObservations": scroll_observations,
         "reachableDiagnostics": reachable_diagnostics,
         "grownDocHeights": grown_heights or None,
+        "finalDocHeights": final_heights,
         "pointerAligned": pointer_aligned,
         "scrollCoverage": scroll_coverage,
         "sectionQuick": section_quick,
@@ -1031,6 +1037,7 @@ def run_qa(
         health = {**health, "checks": checks, "pass": False}
 
     def save_report() -> dict[str, Any]:
+        unchanged = False
         if implementation_inputs is not None:
             current_inputs = snapshot_impl_inputs(impl_root, (out_root,)) if impl_root is not None else None
             unchanged = not implementation_inputs.get("error") and current_inputs == implementation_inputs
@@ -1064,6 +1071,7 @@ def run_qa(
         report["checker"], graded_by = build_stamp.run_stamps(checker_stamp)
         if implementation_inputs is not None:
             report["implementationInputs"] = implementation_inputs
+        report["visualInputsCurrent"] = unchanged and bool(implementation_inputs and implementation_inputs.get("files"))
         report["domStrategy"] = detect_dom_strategy(impl_root)
         report["scope"] = {
             "mode": "final" if acceptance_eligible else "iteration",
@@ -1304,6 +1312,8 @@ def run_qa(
     if crash_error:
         print(f"qa: sweep crashed: {crash_error[0]}", file=sys.stderr)
         return 1
+    for line in fidelity.visual_lines(report["fidelity"]):
+        print(line)
     if report["noiseBound"]["rows"]:
         print(
             f"qa: {report['verdict']}: {report['noiseBound']['rows']} slice row(s) are noise-bound "
