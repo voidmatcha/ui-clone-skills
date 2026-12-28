@@ -419,6 +419,14 @@ identical text, unambiguously, and the group's reveal timing is the any-member-v
 sequence of its fragments. A group with no such counterpart stays one unresolved entry
 (`fragments`: its span count); a lone span stays an ordinary candidate; it becomes a limit only if every reason is a
 verified checker limit such as `text-differs-per-load` on both sides.
+
+For repeated labels, the layout fallback compares copies within the same section
+and article context. Counts, tags, sizes and relative positions must agree.
+If the reference never shows a transition, the layout match stays unresolved
+even when its neighbors pass. During native scroll sampling, every member
+must have an opacity and transform at each step, including the initial state.
+Missing samples cannot prove that an element appeared or stayed hidden.
+
 `fast-qa.json#machine` records load average, CPU count and concurrent Chromium
 processes at start and end (`peakLoadAvg1`, `peakBrowsers`) for diagnosing
 `UNMEASURABLE` scroll or video-phase rows; it never changes a grade.
@@ -941,8 +949,10 @@ observations cannot establish absence of a response.
 
 Fast QA tests the center of a target first. If another element covers the
 center, it looks for a reachable point on the target and uses the same relative
-point on the implementation. The pointer must reach the input, leave it and
-restore the baseline styles.
+point on the implementation. If the usual points miss a clipped target, QA
+tries the midpoint of the area inside the viewport and clipping ancestors.
+The browser must confirm a hit at that point on both pages. The pointer must
+reach the input, leave it and restore the baseline styles.
 
 For pointer-transparent subjects QA can pair a unique reachable ancestor
 with the original observed subject. A hidden target behind a closed

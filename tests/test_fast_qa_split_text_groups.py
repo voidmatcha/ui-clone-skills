@@ -295,3 +295,87 @@ def test_a_large_parent_is_judged_by_the_words_that_hide_not_by_its_other_text()
     # A clone without those words is still judged by everything it has there.
     resolved, _ = qa_reveal_match.match_split_text_groups({REF_PARENT: ref}, [parent, words[0], always_shown])
     assert [c["idx"] for c in resolved[0]["impl"]] == [1, 9]
+
+
+def test_repeated_reveals_ignore_a_matching_label_outside_the_section() -> None:
+    ref = _row(3, 66, text="project")
+    other = {**ref[0], "idx": 9, "sectionKey": "", "sectionHeading": ""}
+    impl = [other, *_row(3, 66, top=250, text="project")]
+    assert qa_reveal_match.match_repeats(ref, impl, {}) == {0: 0, 1: 1, 2: 2}
+    # An extra copy inside the section still makes the alignment ambiguous.
+    impl[0].update(SECTION)
+    assert qa_reveal_match.match_repeats(ref, impl, {}) == {}
+
+
+@pytest.mark.parametrize("field", ["sectionHeading", "sectionKey", "articleHeading"])
+def test_identical_rows_in_another_context_are_not_counterparts(field: str) -> None:
+    impl = [{**c, field: "other"} for c in _row(3, 66)]
+    assert qa_reveal_match.match_repeats(_row(3, 66), impl, {}) == {}
+
+
+def test_repeated_reveals_need_distinct_and_complete_boxes() -> None:
+    stacked = _row(3, 0)
+    assert qa_reveal_match.match_repeats(stacked, stacked, {}) == {}
+    ref = _row(3, 66)
+    extra = {**ref[0], "idx": 9, "w": None}
+    assert qa_reveal_match.match_repeats(ref, [*ref, extra], {}) == {}
+    collapsed = _row(3, 66, width=0)
+    assert qa_reveal_match.match_repeats(collapsed, collapsed, {}) == {}
+
+
+@pytest.mark.parametrize("bad", [
+    {"opacity": None, "transform": None}, {"opacity": True, "transform": "none"},
+    {"opacity": float("nan"), "transform": "none"}, {"opacity": 1, "transform": ""},
+])
+def test_invalid_state_cannot_prove_a_reveal(bad: dict[str, Any]) -> None:
+    hidden = {"opacity": 0, "transform": "none"}
+    shown = {"opacity": 1, "transform": "none"}
+    valid = [hidden, shown]
+    for incomplete in ([hidden, bad], [bad, shown], [hidden], []):
+        assert qa_reveal_match.reveal_verdict(valid, incomplete)[0] == "missing"
+        assert qa_reveal_match.reveal_verdict(incomplete, valid)[0] == "missing"
+        assert not qa_reveal_match.aggregate_group_samples([valid, incomplete])
+
+
+@pytest.mark.parametrize("when", ["load", "scroll", "always"])
+def test_missing_fragment_stays_unmeasurable(monkeypatch: pytest.MonkeyPatch, when: str) -> None:
+    class MissingFragment(_FakeQa):
+        def _eval_text(self, session: str, js: str) -> str:
+            raw = super()._eval_text(session, js)
+            if js == qa_reveal._REVEAL_SAMPLE_JS and when in ("always", "scroll" if self.offset[session] else "load"):
+                states = json.loads(raw)
+                del states["0"]
+                return json.dumps(states)
+            return raw
+
+    result = _pass(monkeypatch, MissingFragment(_ref_fragments(), _impl_paragraph()))
+    assert result["checked"] == 0
+    assert [entry["status"] for entry in result["unresolved"]] == ["missing"]
+    if when == "load":
+        samples = result["diagnostics"]["refSamples"]
+        assert len(samples["0"]) == len(samples["1"])
+        assert samples["0"][0]["opacity"] is None
+
+
+@pytest.mark.parametrize("static", [False, True])
+def test_section_repeat_needs_a_measured_transition(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, static: bool,
+) -> None:
+    class OneUnproven(_FakeQa):
+        def _eval_text(self, session: str, js: str) -> str:
+            raw = super()._eval_text(session, js)
+            if js == qa_reveal._REVEAL_SAMPLE_JS:
+                states = json.loads(raw)
+                states["0"]["opacity"] = 1.0
+                return json.dumps(states)
+            return raw
+
+    ref, impl = _row(3, 66), _row(3, 66, top=250)
+    impl.append({**impl[0], "idx": 9, "sectionKey": "", "sectionHeading": ""})
+    result = _pass(monkeypatch, _FakeQa(ref, impl, impl_visible_at_load=static))
+    assert result["checked"] == 3
+    assert [entry["status"] for entry in result["outcomes"]] == ["fail" if static else "pass"] * 3
+    row = qm._run_reveal_trigger("ref", "impl", None, tmp_path, OneUnproven(ref, impl))
+    assert row["checked"] == 2
+    assert row["pass"] is False and row["status"] == "unmeasurable"
+    assert [entry["status"] for entry in row["unresolved"]] == ["skip"]

@@ -188,11 +188,29 @@ def _hover_prepare_js(
           if(s.display==='none'||(n===el&&s.visibility!=='visible')||Number(s.opacity)<.15) return false;}
         const candidates=reference?.anchor ? [reference.anchor] :
           [[.5,.5],[.2,.5],[.8,.5],[.5,.2],[.5,.8],[.2,.2],[.8,.2],[.2,.8],[.8,.8]];
-        return candidates.find(([u,v])=>{
+        const hittable=([u,v])=>{
           const x=Math.floor(r.x+r.width*u), y=Math.floor(r.y+r.height*v);
           if(x<0||x>=innerWidth||y<0||y>=innerHeight)return false;
           const hit=document.elementFromPoint(x,y);return !!hit && (el===hit || el.contains(hit));
-        });
+        };
+        const point=candidates.find(hittable);
+        if(point || reference?.anchor)return point;
+        // A rail or viewport can expose less than the outer fifth of a button.
+        // Clipping bounds only suggest a point. The browser must confirm the hit.
+        let left=Math.max(0,r.x), right=Math.min(innerWidth,r.x+r.width);
+        let top=Math.max(0,r.y), bottom=Math.min(innerHeight,r.y+r.height);
+        if(right-left<2 || bottom-top<2)return null;
+        for(let p=el.parentElement;p && p!==document.scrollingElement;p=p.parentElement){
+          const s=getComputedStyle(p);
+          const x=s.overflowX && s.overflowX!=='visible', y=s.overflowY && s.overflowY!=='visible';
+          if(!(x||y) || !p.getBoundingClientRect)continue;
+          const clip=p.getBoundingClientRect();
+          if(x){left=Math.max(left,clip.x);right=Math.min(right,clip.x+clip.width);}
+          if(y){top=Math.max(top,clip.y);bottom=Math.min(bottom,clip.y+clip.height);}
+        }
+        if(right-left<2 || bottom-top<2 || (right-left===r.width && bottom-top===r.height))return null;
+        const middle=[((left+right)/2-r.x)/r.width,((top+bottom)/2-r.y)/r.height];
+        return hittable(middle) ? middle : null;
       };
       const visible = el => !!anchor(el);
       const passive = el => {

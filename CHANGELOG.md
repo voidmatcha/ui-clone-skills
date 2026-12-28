@@ -2,6 +2,13 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Check guard diagnostics directly so an early pipe close cannot report a
+  missing error message in the CI drift tests.
+
+- Probe the visible part of clipped hover targets and replay the same point.
+  Match repeated reveal labels within their section and article. Keep missing
+  scroll samples and unobserved transitions on layout matches unresolved.
+
 - Seek films that become ready during the held capture wait and skip the
   wait for failed sources. Add optional `native-trace --input-gap-ms` to
   isolate subsequent steps from screenshot delays.

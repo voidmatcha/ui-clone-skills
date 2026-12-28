@@ -6,6 +6,7 @@ Nothing here talks to a browser.
 from __future__ import annotations
 
 import itertools
+import math
 import re
 from typing import Any
 
@@ -376,15 +377,28 @@ def match_repeats(
 ) -> dict[int, int]:
     """Pair the copies of one text, as in a marquee, when they are laid out alike on both pages.
 
-    Order alone is no proof. Both pages must have the same number of copies with the same tag and sizes, and
-    the same steps from each copy to the next. The whole row may have moved.
+    Compare copies within one semantic context. Both pages must have the same number
+    of copies with the same tag, sizes and steps. The whole row may have moved.
     """
-    def copies(candidates: list[dict[str, Any]], taken: set[int]) -> dict[tuple[str, str], list[dict[str, Any]]]:
-        groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    def copies(candidates: list[dict[str, Any]], taken: set[int]) -> dict[tuple[str, ...], list[dict[str, Any]]]:
+        groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
         for candidate in sorted(candidates, key=lambda c: int(c["idx"])):
-            if int(candidate["idx"]) not in taken and all(type(candidate.get(k)) in (int, float) for k in ("x", "y", "w", "h")):
-                groups.setdefault((pair_text(candidate.get("text")), _candidate_tag(candidate)), []).append(candidate)
+            if int(candidate["idx"]) in taken:
+                continue
+            key = (pair_text(candidate.get("text")), _candidate_tag(candidate),
+                   normalize_text(candidate.get("sectionKey")), normalize_text(candidate.get("sectionHeading")),
+                   normalize_text(candidate.get("articleHeading")))
+            groups.setdefault(key, []).append(candidate)
         return groups
+
+    def distinct_boxes(row: list[dict[str, Any]]) -> bool:
+        # Dropping an unreadable copy before counting could make unequal inventories match.
+        for c in row:
+            if not all(type(c.get(k)) in (int, float) and math.isfinite(c[k]) for k in ("x", "y", "w", "h")):
+                return False
+            if c["w"] <= 0 or c["h"] <= 0:
+                return False
+        return len({(c["x"], c["y"]) for c in row}) == len(row)
 
     def layout(row: list[dict[str, Any]]) -> list[float]:
         return [float(c[size]) for c in row for size in ("w", "h")] + [
@@ -394,8 +408,8 @@ def match_repeats(
     found: dict[int, int] = {}
     for key, row in copies(ref_candidates, set(matches)).items():
         twin = theirs.get(key, [])
-        if key[0] and key[1] and len(row) == len(twin) > 1 and all(
-                abs(a - b) <= 2 for a, b in zip(layout(row), layout(twin), strict=True)):
+        if (key[0] and key[1] and len(row) == len(twin) > 1 and distinct_boxes(row) and distinct_boxes(twin)
+                and all(abs(a - b) <= 2 for a, b in zip(layout(row), layout(twin), strict=True))):
             found.update({int(a["idx"]): int(b["idx"]) for a, b in zip(row, twin, strict=True)})
     return found
 
@@ -435,18 +449,25 @@ def match_split_words(
     return found
 
 
+def _complete_sample(sample: dict[str, Any]) -> bool:
+    if not isinstance(sample, dict):
+        return False
+    opacity, transform = sample.get("opacity"), sample.get("transform")
+    return (isinstance(opacity, int | float) and not isinstance(opacity, bool) and 0 <= opacity <= 1
+            and isinstance(transform, str) and bool(transform.strip()))
+
+
 def aggregate_group_samples(sequences: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
     """One sample sequence for a group: visible at an offset when any member is visible there.
 
     A group is hidden at load only while every member is, and has revealed once any member has.
     """
-    length = max((len(seq) for seq in sequences), default=0)
+    if not sequences or any(len(seq) != len(sequences[0]) for seq in sequences):
+        return []
     merged: list[dict[str, Any]] = []
-    for position in range(length):
-        states = [seq[position] for seq in sequences if position < len(seq) and seq[position].get("opacity") is not None]
-        if not states:
-            merged.append({"opacity": None, "transform": None})
-            continue
+    for states in zip(*sequences, strict=True):
+        if not all(_complete_sample(state) for state in states):
+            return []
         visible = any(not _is_hidden_style(s.get("opacity"), s.get("transform")) for s in states)
         merged.append({"opacity": 1.0 if visible else 0.0, "transform": "none"})
     return merged
@@ -459,14 +480,15 @@ def reveal_verdict(
     {"opacity","transform"} samples taken at increasing scroll offsets
     (index 0 = at-load state).
 
-    Returns ("pass"|"fail"|"skip", reason). "skip" means the ref sample
+    Returns ("pass"|"fail"|"skip"|"missing", reason). "skip" means the ref sample
     itself never showed a hidden->visible transition inside our sampling
     budget — not a provable reveal pattern either way, so it is not counted
     against the clone (mirrors reveal-trigger-check.sh only judging
     candidates it can prove initiate hidden).
     """
-    if not ref_samples or not impl_samples:
-        return "skip", "insufficient samples"
+    if (not ref_samples or len(ref_samples) != len(impl_samples)
+            or not all(_complete_sample(s) for s in itertools.chain(ref_samples, impl_samples))):
+        return "missing", "incomplete or misaligned reveal state samples"
     ref_hidden_at_load = _is_hidden_style(ref_samples[0].get("opacity"), ref_samples[0].get("transform"))
     ref_becomes_visible = any(
         not _is_hidden_style(sample.get("opacity"), sample.get("transform")) for sample in ref_samples[1:]

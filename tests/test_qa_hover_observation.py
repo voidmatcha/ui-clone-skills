@@ -344,3 +344,52 @@ process.stdout.write(JSON.stringify(found)); await browser.close();"""
     plan = {"html": html, "scripts": [qa_hover._hover_prepare_js(name) for name in (".corner", ".panel", ".flat", ".rays", ".lit", ".shown", ".unseen")]}
     done = subprocess.run(["node", str(tmp_path / "probe.mjs")], input=json.dumps(plan), capture_output=True, text=True, timeout=60, check=True)
     assert json.loads(done.stdout) == ["not-applicable", "unmeasurable", "unmeasurable", "not-applicable", "unmeasurable", "ready", "unmeasurable"]
+
+
+@pytest.mark.skipif(not os.environ.get("UI_CLONE_CHROMIUM_PATH") or shutil.which("node") is None, reason="needs Chromium")
+def test_hover_reaches_clipped_strip_and_replays_only_the_verified_point(tmp_path: Path) -> None:
+    runtime = (Path(__file__).resolve().parents[1] / "scripts/extract/motion-runtime.mjs").as_uri()
+    program = f"import {{loadMotionRuntime}} from {json.dumps(runtime)};" + """
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+const {prepare, replay} = JSON.parse(readFileSync(0, 'utf8'));
+const browser = await loadMotionRuntime().chromium.launch({executablePath: process.env.UI_CLONE_CHROMIUM_PATH});
+try {
+  const page = await browser.newPage({viewport:{width:400,height:300}});
+  await page.setContent(`<style>
+    div{position:fixed;left:50px;top:80px;width:12px;height:40px;overflow:hidden}
+    button{display:block;width:100px;height:40px;background:black;border:0}
+    button:hover{background:red}
+  </style><div><button>open</button></div>`);
+  const ref=await page.evaluate(prepare);
+  assert.equal(ref.status,'ready');
+  const apply = () => page.evaluate(replay.replace('REFERENCE', JSON.stringify(ref)));
+  const impl=await apply();
+  assert.deepEqual(impl.anchor,ref.anchor);
+  const [u,v]=impl.anchor;
+  const target=page.locator('button');
+  const color=()=>target.evaluate(el=>getComputedStyle(el).backgroundColor);
+  const initial=await color();
+  await page.mouse.move(Math.floor(50+100*u),Math.floor(80+40*v));
+  assert.notEqual(await color(),initial);
+  await page.mouse.move(0,0);
+  assert.equal(await color(),initial);
+  assert.equal(await page.locator('div').evaluate(el=>el.scrollLeft),0);
+  // Cover just the reference point. Another reachable point must not substitute for it.
+  await page.addStyleTag({content:'div{width:100px} div::after{content:"";position:absolute;inset:0 88px 0 0;background:blue}'});
+  assert.equal((await apply()).status,'unmeasurable');
+  const ordinary=await page.evaluate(prepare);
+  assert.deepEqual(ordinary.anchor,[.5,.5]);
+  await page.addStyleTag({content:'div{overflow:visible;left:-88px}'});
+  const edge=await page.evaluate(prepare);
+  assert.equal(edge.status,'ready');
+  assert.ok(edge.anchor[0]>.88);
+} finally { await browser.close(); }
+"""
+    script = tmp_path / "hover.mjs"
+    script.write_text(program, encoding="utf-8")
+    prepare = qa_hover._hover_prepare_js("button")
+    replay = qa_hover._hover_prepare_js("button", {"placeholder": True}).replace('{"placeholder": true}', 'REFERENCE')
+    result = subprocess.run(["node", str(script)], input=json.dumps({"prepare": prepare, "replay": replay}),
+                            text=True, capture_output=True, timeout=30)
+    assert result.returncode == 0, result.stderr

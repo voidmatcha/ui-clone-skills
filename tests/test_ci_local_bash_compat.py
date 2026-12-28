@@ -424,3 +424,28 @@ def test_parity_term_stops_child_and_removes_worktree(tmp_path: Path) -> None:
             nested_pid = int(nested_pid_file.read_text(encoding="utf-8"))
             if _process_is_alive(nested_pid):
                 subprocess.run(["kill", str(nested_pid)], check=False, timeout=5)
+
+
+def test_parity_requires_a_failed_guard_and_a_literal_diagnostic(tmp_path: Path) -> None:
+    source = TEST_PARITY.read_text(encoding="utf-8")
+    start = source.index("assert_fails() {")
+    function = source[start:source.index("\n}", start) + 2]
+    probe = function + """
+PASS=0 FAIL=0
+assert_fails case "$1" "version mismatch [plugin]"
+echo "$PASS $FAIL"
+"""
+    guard = tmp_path / "guard.sh"
+    for message, status, expected in (
+        ("version mismatch [plugin]", 1, "1 0"),
+        ("version mismatch [plugin]", 0, "0 1"),
+        ("version mismatch p", 1, "0 1"),
+    ):
+        # Force early readers to close the pipe before the writer finishes.
+        filler = "printf '%1048576s\\n' x\n" if expected == "1 0" else ""
+        guard.write_text(f"echo '{message}' >&2\n{filler}exit {status}\n", encoding="utf-8")
+        proc = subprocess.run(
+            ["bash", "-uo", "pipefail", "-c", probe, "probe", str(guard)],
+            capture_output=True, text=True, timeout=15, check=True,
+        )
+        assert proc.stdout.splitlines()[-1] == expected

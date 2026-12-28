@@ -273,7 +273,8 @@ assert_fails() {
   local output
   local status=0
   output=$(bash "$guard" --quiet 2>&1) || status=$?
-  if [ "$status" -ne 0 ] && echo "$output" | grep -qF "$expected"; then
+  # An early grep -q exit can make the writer fail with SIGPIPE under pipefail.
+  if [[ "$status" -ne 0 && "$output" == *"$expected"* ]]; then
     echo "  [PASS] $name"
     PASS=$((PASS + 1))
   else

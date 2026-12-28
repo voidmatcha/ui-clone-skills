@@ -216,10 +216,13 @@ def _io_selectors_from_motion(motion: dict[str, Any] | None) -> list[str]:
 
 
 def _accumulate_sample(
-    samples: dict[str, list[dict[str, Any]]], data: dict[str, Any]
+    samples: dict[str, list[dict[str, Any]]], data: dict[str, Any], prior_count: int
 ) -> None:
     for idx in set(samples) | set(data):
-        samples.setdefault(idx, []).append(data.get(idx, {"opacity": None, "transform": None}))
+        # Preserve the load slot even when a node first appears after scrolling.
+        if idx not in samples:
+            samples[idx] = [{"opacity": None, "transform": None} for _ in range(prior_count)]
+        samples[idx].append(data.get(idx, {"opacity": None, "transform": None}))
 
 
 # One look REVEAL_SETTLE_S after a scroll cannot support "never reveals": a 0.9 s transition with a
@@ -237,8 +240,8 @@ def _one_sided_reveals(
     """Positions of the pairs where one side has revealed so far and the other has not, whichever side it is."""
     lagging: set[int] = set()
     for position, (ref_ids, impl_ids) in enumerate(pairs):
-        ref_seq = aggregate_group_samples([ref_samples[i] for i in ref_ids if ref_samples.get(i)])
-        impl_seq = aggregate_group_samples([impl_samples[i] for i in impl_ids if impl_samples.get(i)])
+        ref_seq = aggregate_group_samples([ref_samples.get(i, []) for i in ref_ids])
+        impl_seq = aggregate_group_samples([impl_samples.get(i, []) for i in impl_ids])
         if not ref_seq or not impl_seq:
             continue
         if any(_reveal_failure_category(reveal_verdict(first, second)[1]) == "never-reveals"
@@ -284,13 +287,16 @@ def _sample_reveal_states_pair(
     waited: set[int] = set()
     polls_left = REVEAL_LATE_POLLS_TOTAL
 
+    sample_count = 0
+
     def sample_both() -> None:
-        nonlocal ref_sample_failed
+        nonlocal ref_sample_failed, sample_count
         ref_data = qa._unwrap_eval_json(qa._eval_text(ref_session, ref_js))
         impl_data = qa._unwrap_eval_json(qa._eval_text(impl_session, impl_js))
         ref_sample_failed |= not isinstance(ref_data, dict)
-        _accumulate_sample(ref_samples, ref_data if isinstance(ref_data, dict) else {})
-        _accumulate_sample(impl_samples, impl_data if isinstance(impl_data, dict) else {})
+        _accumulate_sample(ref_samples, ref_data if isinstance(ref_data, dict) else {}, sample_count)
+        _accumulate_sample(impl_samples, impl_data if isinstance(impl_data, dict) else {}, sample_count)
+        sample_count += 1
 
     for offset in offsets:
         qa._scroll_to(ref_session, offset)
@@ -398,7 +404,8 @@ def _reveal_trigger_pass(
     # Split-text fragments (one span per character or word) never match one by one: the same letter repeats
     # across the paragraph. Compare each paragraph's text and reveal timing instead.
     groups, loose = group_split_fragments([c for c in ref_candidates if int(c["idx"]) not in matches])
-    matches.update(match_repeats(loose, impl_candidates, matches))
+    repeat_matches = match_repeats(loose, impl_candidates, matches)
+    matches.update(repeat_matches)
     loose = [c for c in loose if int(c["idx"]) not in matches]
     resolved_groups, group_unresolved = match_split_text_groups(groups, impl_candidates, inventory_complete=impl_complete)
     unresolved = [
@@ -524,6 +531,9 @@ def _reveal_trigger_pass(
             unresolved.append(dict(outcome))
             continue
         if status == "skip":
+            # A repeated layout alone cannot resolve an unobserved reveal.
+            if ref_idx in repeat_matches:
+                unresolved.append(dict(outcome))
             continue
         checked += 1
         if status == "fail":
@@ -545,8 +555,8 @@ def _reveal_trigger_pass(
                 status, reason = _traversal_group_verdict(
                     [ref_samples[i] for i in ref_ids], [impl_samples[i] for i in impl_ids])
         else:
-            ref_seq = aggregate_group_samples([ref_samples[i] for i in ref_ids if ref_samples.get(i)])
-            impl_seq = aggregate_group_samples([impl_samples[i] for i in impl_ids if impl_samples.get(i)])
+            ref_seq = aggregate_group_samples([ref_samples.get(i, []) for i in ref_ids])
+            impl_seq = aggregate_group_samples([impl_samples.get(i, []) for i in impl_ids])
             status, reason = ("missing", "missing reveal state samples") if not ref_seq or not impl_seq \
                 else reveal_verdict(ref_seq, impl_seq)
         outcome = {
