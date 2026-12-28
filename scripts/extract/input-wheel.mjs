@@ -114,6 +114,30 @@ export async function dispatchWheels(planned, result, send,
   } finally { await Promise.all(pending); }
 }
 
+// A lost or merged event can shift every subsequent index. Keep the raw
+// listener history, but do not infer any dispatch-to-frame correspondence.
+export function matchWheelReceipts(planned, deliveries, wheels) {
+  const requested = planned.length, dispatched = deliveries.length, received = wheels.length;
+  const issues = [];
+  if (dispatched !== requested || received !== requested) {
+    issues.push(`Wheel input counts differ (requested ${requested}, dispatched ${dispatched}, received ${received})`);
+  }
+  if (wheels.some((e,i) => e.trusted !== true || e.deltaMode !== 0 || e.deltaY !== planned[i]?.deltaY)) {
+    issues.push('Wheel delivery was untrusted, coalesced or altered');
+  }
+  if (wheels.some((e,i) => !Number.isFinite(e.ms) || (i && e.ms <= wheels[i-1].ms)
+      || e.ms - wheels[0].ms > 60000)) {
+    issues.push('Wheel receipt times cannot form a replay schedule');
+  }
+  const paired = issues.length === 0;
+  const first = wheels[0]?.priorFrameMs;
+  for (const [i,d] of deliveries.entries()) {
+    const frame = wheels[i]?.priorFrameMs;
+    d.frameMs = paired && Number.isFinite(frame) && Number.isFinite(first) ? frame-first : null;
+  }
+  return {requested, dispatched, received, paired, issues};
+}
+
 /** The caller owns fresh navigation, readiness and browser lifecycle. */
 export async function recordWheel(page, options, side, out, inputs = null) {
   const planned = inputs == null ? schedule(options) : inputs.map(row => ({...row}));
@@ -252,13 +276,9 @@ export async function recordWheel(page, options, side, out, inputs = null) {
       result.repeatedSampleIndices = observed.repeatedIndices;
       result.issues.push(...data.issues, ...observed.issues);
       const wheels=data.events.filter(e=>e.type==='wheel'),origin=wheels[0]?.ms;
-      // Frame timestamps are observed in the renderer, never inferred from send time.
-      for (const [i,d] of (result.deliveries??[]).entries()) {
-        const first=wheels[0]?.priorFrameMs, frame=wheels[i]?.priorFrameMs;
-        d.frameMs=Number.isFinite(frame)&&Number.isFinite(first)?frame-first:null;
-      }
-      result.stationaryWindowSubject = !result.issues.length && wheels.length === planned.length &&
-        wheels.every((e,i)=>e.trusted && e.deltaMode===0 && e.deltaY===planned[i].deltaY)
+      result.receiptMatch = matchWheelReceipts(planned, result.deliveries ?? [], wheels);
+      result.issues.push(...result.receiptMatch.issues);
+      result.stationaryWindowSubject = !result.issues.length
         ? stationarySubject(data.first, observed.samples, wheels[0]) : null;
       result.scrollEvents=data.scrollEvents.map(e=>onInputClock(e,origin));
       result.scrollEventsTruncated=data.scrollEventsTruncated;
@@ -270,9 +290,7 @@ export async function recordWheel(page, options, side, out, inputs = null) {
       result.samples=[{...data.first,ms:0},...observed.samples.filter(s=>s.ms>=(origin??0)).map(s=>({...s,ms:s.ms-(origin??0)}))];
       result.inputs=wheels.map(e=>({ms:e.ms-origin,deltaY:e.deltaY}));
       result.inputOriginMs=origin??null;
-      if(wheels.length!==planned.length)result.issues.push('Wheel receipt count differs from requested input count');
-      if(wheels.some((e,i)=>!e.trusted||e.deltaMode!==0||e.deltaY!==planned[i]?.deltaY))result.issues.push('Wheel delivery was untrusted, coalesced or altered');
-      result.maxDeliveryErrorMs=wheels.length===planned.length?Math.max(...wheels.map((e,i)=>Math.abs(e.ms-origin-planned[i].ms))):null;
+      result.maxDeliveryErrorMs=result.receiptMatch.paired?Math.max(...wheels.map((e,i)=>Math.abs(e.ms-origin-planned[i].ms))):null;
       if(result.maxDeliveryErrorMs>100)result.issues.push('Wheel delivery drift exceeds 100 ms');
       result.maxFrameGapMs=Math.max(0,...result.samples.slice(1).map((s,i)=>s.ms-result.samples[i].ms));
       if(result.maxFrameGapMs>100)result.issues.push('Wheel frame gap exceeds 100 ms');
@@ -291,7 +309,7 @@ export async function recordWheel(page, options, side, out, inputs = null) {
         return {name:i===0?'entry':direction<0?'reverse':'reentry',inputMs:input.ms,endMs,fromY:before.y,toY:to.y,
           direction,scrollObserved:samples.some(s=>(s.y-before.y)*direction>1)};
       });
-      result.coverage={trusted:wheels.every(e=>e.trusted),pause:result.inputs.some((e,i)=>i&&e.ms-result.inputs[i-1].ms>=150),
+      result.coverage={trusted:wheels.length>0&&wheels.every(e=>e.trusted),pause:result.inputs.some((e,i)=>i&&e.ms-result.inputs[i-1].ms>=150),
         reverse:result.legs.some(l=>l.direction<0&&l.scrollObserved),
         reentry:result.legs.some((l,i)=>i>0&&l.direction>0&&l.scrollObserved),endReached:end};
       if(result.legs.some(l=>!l.scrollObserved))result.issues.push('A requested wheel direction produced no observed scroll');

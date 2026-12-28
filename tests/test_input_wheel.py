@@ -40,6 +40,44 @@ def test_wheel_receipt_times_share_the_first_listener_origin() -> None:
     assert scroll == {"type": "scroll", "ms": -1, "y": 62}
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="Requires Node")
+def test_ambiguous_wheel_receipts_never_pair_dispatches_or_feed_replay() -> None:
+    code = """
+    import assert from 'node:assert/strict';
+    import {matchWheelReceipts} from './scripts/extract/input-wheel.mjs';
+    const planned = [25,50,100,150,100].map((deltaY,i)=>({ms:30*i,deltaY}));
+    const events = planned.map((e,i)=>({...e,ms:e.ms+60,trusted:true,deltaMode:0,priorFrameMs:40+i*33}));
+    function check(received, sent=planned) {
+      const deliveries = sent.map(row=>({...row}));
+      const original = JSON.stringify(received);
+      const match = matchWheelReceipts(planned, deliveries, received);
+      assert.equal(JSON.stringify(received),original);
+      assert.equal(match.received,received.length);
+      assert.equal(match.dispatched,deliveries.length);
+      assert.equal(match.requested,planned.length);
+      if(match.paired) {
+        assert.deepEqual(deliveries.map(d=>d.frameMs), [0,33,66,99,132]);
+        assert.deepEqual(match.issues,[]);
+      } else {
+        assert.ok(match.issues.length);
+        assert.ok(deliveries.every(d=>d.frameMs===null));
+      }
+      return match.paired;
+    }
+    assert.ok(check(events));
+    const merged = [...events.slice(0,2),{...events[2],deltaY:250},events[4]];
+    assert.ok(!check(merged));
+    assert.ok(!check([]));
+    assert.ok(!check(events,planned.slice(1)));
+    for(const defect of [{ms:90},{ms:89},{ms:NaN},{trusted:false},{deltaMode:1},{deltaY:250}]){
+      assert.ok(!check(events.map((e,i)=>i===2?{...e,...defect}:e)));
+    }
+    """
+    subprocess.run(
+        ["node", "--input-type=module", "-e", code], cwd=ROOT, timeout=10, check=True,
+    )
+
+
 @pytest.fixture(scope="module")
 def recordings(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     candidates = [
@@ -60,7 +98,7 @@ const {recordWheel}=await import(pathToFileURL(process.env.WHEEL_MODULE));
 const browser=await chromium.launch({executablePath:process.env.WHEEL_BROWSER});
 const results={},options={selector:'#target',width:800,height:600,startPx:0,endPx:500,durationMs:240,readyWaitMs:0};
 try{
- for(const variant of ['healthy','replay','blocked','replaced','still','hidden','isolated','nested','gallery','masked']){
+ for(const variant of ['healthy','replay','blocked','replaced','still','hidden','isolated','nested','gallery','masked','lost']){
   const page=await browser.newPage({viewport:{width:800,height:600}});
   await page.setContent(`<!doctype html><style>body{margin:0;height:2500px}#target{position:absolute;top:700px;width:220px;height:120px;background:blue;opacity:.1;transition:opacity 180ms linear}#target.active{opacity:1}</style><div id="target">Target</div>`);
   await page.evaluate(variant=>(()=>{
@@ -71,6 +109,10 @@ try{
       const spacer=document.createElement('div');spacer.style.height='2500px';pane.append(spacer,document.querySelector('#target'));document.body.append(pane);
     }
     if(variant==='blocked')addEventListener('wheel',e=>e.preventDefault(),{passive:false});
+    if(variant==='lost'){
+      let index=0;
+      addEventListener('wheel',e=>{if(++index===3)e.stopImmediatePropagation()},{capture:true,passive:true});
+    }
     if(variant==='gallery'||variant==='masked'){
       const wall=document.createElement('div'),target=document.querySelector('#target');
       wall.style.cssText='position:fixed;inset:0';
@@ -83,8 +125,13 @@ try{
     }
     if(variant==='replaced')addEventListener('wheel',()=>document.querySelector('#target')?.remove(),{once:true});
   })(),variant);
+  if(variant==='replay' && !results.healthy.receiptMatch?.paired){
+    results.replay={status:'missing',issues:results.healthy.issues};
+    await page.close();
+    continue;
+  }
   const inputs=variant==='replay'?results.healthy.inputs:['isolated','gallery','masked'].includes(variant)?[{ms:0,deltaY:500}]:null;
-  results[variant]=await recordWheel(page,options,'a',process.env.WHEEL_OUT+'/'+variant,inputs);
+  results[variant]=await recordWheel(page,options,variant==='replay'?'b':'a',process.env.WHEEL_OUT+'/'+variant,inputs);
   results[variant].observers=await page.evaluate(()=>(()=>Object.keys(window).filter(k=>k.startsWith('__uiCloneWheel_')).length)());
   if(variant==='healthy'){
     try{await recordWheel(page,options,'a',process.env.WHEEL_OUT+'/'+variant,null)}catch(error){results.overwrite=error.message}
@@ -148,9 +195,21 @@ def test_native_wheel_records_trusted_history_and_three_legs(recordings: dict[st
 def test_actual_reference_inputs_can_be_replayed(recordings: dict[str, Any]) -> None:
     row = recordings["replay"]
     assert row["status"] == "observed", row["issues"]
+    assert row["side"] == "b" and row["receiptMatch"]["paired"]
+    assert row["observers"] == 0
     assert row["plannedInputs"] == recordings["healthy"]["inputs"]
     assert [f["deltaY"] for f in row["inputs"]] == [f["deltaY"] for f in row["plannedInputs"]]
     assert row["maxDeliveryErrorMs"] <= 100
+
+
+def test_lost_input_keeps_raw_frames_without_shifted_pairs(recordings: dict[str, Any]) -> None:
+    row = recordings["lost"]
+    assert row["status"] == "unmeasurable" and not row["receiptMatch"]["paired"]
+    assert row["receiptMatch"]["requested"] == row["receiptMatch"]["dispatched"] == 21
+    assert 0 < row["receiptMatch"]["received"] == len(row["inputs"]) < 21
+    assert all(d["frameMs"] is None for d in row["deliveries"])
+    assert row["maxDeliveryErrorMs"] is None and row["observers"] == 0
+    assert any(e.get("priorFrameFromStartMs") is not None for e in row["events"])
 
 
 def test_blocked_wheel_and_replaced_target_stay_unmeasurable(recordings: dict[str, Any]) -> None:
@@ -164,7 +223,7 @@ def test_blocked_wheel_and_replaced_target_stay_unmeasurable(recordings: dict[st
     assert any("replaced" in item for item in replaced["issues"])
     assert all(
         recordings[k]["observers"] == 0
-        for k in ("healthy", "replay", "blocked", "replaced", "still")
+        for k in ("healthy", "blocked", "replaced", "still")
     )
 
 

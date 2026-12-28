@@ -1172,6 +1172,13 @@ only. A missing or inconsistent control record leaves the clock comparison
 unmeasurable. A match under clock control cannot replace native playback.
 Keep the original plan and raw evidence for both experiments.
 
+Check `wheel.a.receiptMatch` in `capture.json` before interpreting a replay.
+It counts requested, dispatched and received inputs. Missing, merged,
+untrusted or out-of-order receipts leave the original events intact but
+invalidate dispatch-to-frame pairs. The recorder skips wheel B and C when
+A cannot supply a valid input sequence. A paired sequence alone establishes
+neither a valid target response nor repeatable timing.
+
 QA and completion display `motionReview` separately. The denominator is the
 declared list. An absent or invalid plan leaves coverage unknown. The reviewer
 checks URL, options and recorded files, then replays the saved comparisons

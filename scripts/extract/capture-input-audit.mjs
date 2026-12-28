@@ -63,7 +63,7 @@ try {
   for (const group of ['clock','wheel']) {
     if (stop) break;
     for (const [side, url] of Object.entries({a:reference, b:reference, c:candidate})) {
-      if (group === 'wheel' && side !== 'a' && !capture.wheel.a?.inputs?.length) break;
+      if (group === 'wheel' && side !== 'a' && !capture.wheel.a?.receiptMatch?.paired) break;
       const trace = side === 'a' ? inputs : capture.wheel.a?.inputs;
       const row = await visit(group,side,url,trace);
       capture[group][side] = row;

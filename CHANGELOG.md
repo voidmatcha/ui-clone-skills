@@ -2,6 +2,9 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Retain raw wheel receipts when the browser drops or merges inputs. Show
+  counts, withhold ambiguous frame pairs and stop replay of a broken trace.
+
 - Keep partially covered motion targets and containers with only hidden
   children out of repair shortlists. Report the samples behind wheel drift
   and put preceding frame times on the same clock as wheel receipts.
