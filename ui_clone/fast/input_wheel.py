@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from typing import Any
 
 import numpy as np
@@ -408,7 +409,53 @@ def _leg_receipts(
     return receipts
 
 
-def _reference_scroll(arms: Record) -> Record:
+def _peak_evidence(arm: Record, ms: float, value: float) -> Record:
+    """Show the observations behind one grid value, without attributing causality."""
+    samples = arm["samples"]
+    times = [sample["ms"] for sample in samples]
+    left, right = bisect_left(times, ms), bisect_right(times, ms)
+    if left == right:
+        kind = "interpolated"
+        indices = [left - 1, right]
+    elif right - left == 1:
+        kind = "sample" if left else "baseline"
+        indices = [left]
+    else:
+        kind = "duplicate-time"
+        indices = [left, right - 1]
+
+    def surrounding(events: list[Record], key: str) -> Record:
+        before = after = None
+        for event in events:
+            if not _number(event.get("ms")) or not _number(event.get(key)):
+                continue
+            receipt = {"ms": event["ms"], key: event[key]}
+            if event["ms"] <= ms:
+                before = receipt
+            else:
+                after = receipt
+                break
+        return dict(before=before, after=after)
+
+    scroll = arm.get("scrollEvents")
+    document = [
+        event for event in (scroll if isinstance(scroll, list) else [])
+        if isinstance(event, dict)
+        and event.get("trusted") is True
+        and isinstance(event.get("owner"), dict)
+        and event["owner"].get("kind") == "document"
+    ]
+    return dict(
+        kind=kind,
+        gridPx=value,
+        samples=[dict(ms=times[i], y=samples[i]["y"]) for i in indices],
+        wheel=surrounding(arm["inputs"], "deltaY"),
+        scroll=surrounding(document, "windowY"),
+        scrollEventsTruncated=arm.get("scrollEventsTruncated") is True,
+    )
+
+
+def _reference_scroll(arms: Record, peak: Record) -> Record:
     """Explain an A/B peak from raw ordered changes without retiming either visit."""
     changes: dict[str, list[Record]] = {}
     for side in "ab":
@@ -422,6 +469,7 @@ def _reference_scroll(arms: Record) -> Record:
         diagnosticOnly=True,
         acceptanceEligible=False,
         changes={s: len(rows) for s, rows in changes.items()},
+        peak=peak,
     )
     a, b = changes["a"], changes["b"]
     for i in range(max(len(a), len(b))):
@@ -494,6 +542,7 @@ def compare_wheel(arms: Record, options: Record) -> Record:
         grid = sorted({f["ms"] for k in ARMS for f in arms[k]["samples"] if f["ms"] <= horizon})
         different = bool(response)
         jitter = False
+        scroll_peak: Record = {}
         for key in FIELDS:
             values = {
                 k: np.interp(
@@ -508,6 +557,12 @@ def compare_wheel(arms: Record, options: Record) -> Record:
                 errors = np.abs(values[a] - values[b])
                 idx = int(errors.argmax())
                 peaks[a + b] = {"max": float(errors[idx]), "ms": grid[idx]}
+                if key == "scroll" and a + b == "ab" and errors[idx] > LIMITS[key]:
+                    scroll_peak = dict(peaks["ab"])
+                    for side in "ab":
+                        scroll_peak[side] = _peak_evidence(
+                            arms[side], grid[idx], float(values[side][idx])
+                        )
             result["peaks"][key] = peaks
             result["referenceJitter"][key] = peaks["ab"]["max"]
             jitter |= peaks["ab"]["max"] > LIMITS[key]
@@ -575,7 +630,7 @@ def compare_wheel(arms: Record, options: Record) -> Record:
         if missing:
             result["issues"].append("Missing wheel gesture coverage " + ", ".join(missing))
         if result["referenceJitter"]["scroll"] > LIMITS["scroll"]:
-            result["referenceScroll"] = _reference_scroll(arms)
+            result["referenceScroll"] = _reference_scroll(arms, scroll_peak)
         if jitter:
             result["issues"].append("Reference wheel trajectories or response timing vary")
         if result["legs"][0]["status"] == "no-motion":

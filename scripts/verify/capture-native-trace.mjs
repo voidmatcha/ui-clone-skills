@@ -90,21 +90,31 @@ function install({selector, hover, wheelTarget, observe = [], key, pointer}) {
     const left = Math.max(0, frame.left), top = Math.max(0, frame.top);
     const width = Math.min(innerWidth, frame.left + frame.width) - left;
     const height = Math.min(innerHeight, frame.top + frame.height) - top;
-    let hits = 0;
+    let hits = 0, hitMask = 0;
     if (frame.visibleBox) {
-      for (const [x,y] of [[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75]]) {
-        if (watched.contains(document.elementFromPoint(left + width*x, top + height*y))) hits++;
+      const points = [[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75]];
+      for (const [index,[x,y]] of points.entries()) {
+        if (watched.contains(document.elementFromPoint(left + width*x, top + height*y))) {
+          hits++;
+          hitMask |= 1 << index;
+        }
       }
     }
     // Only rule out empty containers. Replaced elements, generated content
     // and visual effects can contribute pixels without text or children.
     const paint = !watched.matches('div,span,article,section,main,header,footer,aside,p,a,li') ||
-      !!watched.childElementCount || !!watched.textContent.trim() || !!watched.shadowRoot ||
+      !!watched.shadowRoot ||
       css.backgroundColor !== 'rgba(0, 0, 0, 0)' || css.backgroundImage !== 'none' ||
       css.boxShadow !== 'none' || css.outlineStyle !== 'none' || css.backdropFilter !== 'none' ||
       ['Top','Bottom','Left','Right'].some(side => parseFloat(css['border'+side+'Width']) > 0) ||
-      ['::before','::after'].some(p => !['none','normal'].includes(getComputedStyle(watched,p).content));
-    return {...frame, hits, paint, pointerEvents:css.pointerEvents};
+      ['::before','::after'].some(p => !['none','normal'].includes(getComputedStyle(watched,p).content)) ||
+      Array.prototype.some.call(watched.childNodes, child => {
+        if (child.nodeType === Node.TEXT_NODE) return !!child.textContent.trim();
+        if (child.nodeType !== Node.ELEMENT_NODE) return false;
+        const style = getComputedStyle(child);
+        return style.display !== 'none' && Number(style.opacity) > 0;
+      });
+    return {...frame, hits, hitMask, paint, pointerEvents:css.pointerEvents};
   };
   const issue = message => { if (!state.problems.includes(message)) state.problems.push(message); };
   const tick = () => {

@@ -33,16 +33,16 @@ VARIANTS = {
 def test_identical_screens_can_hide_an_unpainted_subject(http_server: str, tmp_path: Path) -> None:
     url = http_server + "target-paint.html"
     plan = native_trace.parse_plan([
-        url, url + "?decoy", "--selector", "article", "--wheel=120,120",
+        url, url + "?decoy", "--selector", "article", "--wheel=120,120,120",
         "--width", "300", "--height", "160", "--ready-ms", "200",
         "--duration-ms", "500", "--fast-png", "--out", str(tmp_path / "trace"),
     ])
     plan["targetProbe"] = True
     report, rows = native_trace.capture(plan)
     assert report["acceptanceEligible"] is False
-    for name in ("idle", "0-end", "1-end"):
+    for name in ("idle", "0-end", "1-end", "2-end"):
         original = rows["a"]["probes"][name]
-        assert original["hits"] == 5 and original["paint"] is True
+        assert original["hitMask"] == 31 and original["hits"] == 5 and original["paint"] is True
         left = tmp_path / "trace" / f"a-{name}.png"
         right = tmp_path / "trace" / f"c-{name}.png"
         with Image.open(left) as a, Image.open(right) as c:
@@ -50,6 +50,7 @@ def test_identical_screens_can_hide_an_unpainted_subject(http_server: str, tmp_p
     decoy = rows["c"]["probes"]
     assert decoy["0-end"]["hits"] == 0
     assert decoy["1-end"]["hits"] == 5 and decoy["1-end"]["paint"] is False
+    assert decoy["2-end"]["hits"] == 3 and decoy["2-end"]["hitMask"] == 0b10101
 
 
 @pytest.fixture(scope="module")

@@ -6,15 +6,16 @@
   article { z-index: 1 }
   body.covered article { z-index: 0 }
   body.empty article { background: none }
+  body.partial aside { z-index: 2; clip-path: inset(0 60% 0 0) }
 </style>
-<article></article><aside></aside>
+<article><span hidden>Hidden label</span><span style="opacity:0">Transparent</span></article><aside></aside>
 <script>
 (() => {
   let step = 0;
   addEventListener('wheel', event => {
     event.preventDefault();
     step++;
-    if (location.search === '?decoy') document.body.className = step === 1 ? 'covered' : 'empty';
+    if (location.search === '?decoy') document.body.className = ['covered','empty','partial'][step - 1];
     for (const el of document.querySelectorAll('article, aside')) el.style.left = (30 + step * 60) + 'px';
   }, {passive: false});
 })();

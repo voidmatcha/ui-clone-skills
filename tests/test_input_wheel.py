@@ -14,6 +14,32 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="Requires Node")
+def test_wheel_receipt_times_share_the_first_listener_origin() -> None:
+    code = """
+    import {onInputClock} from './scripts/extract/input-wheel.mjs';
+    const events = [
+      {type:'wheel',ms:50,eventMs:30,priorFrameMs:32,checkedAfterMs:2},
+      {type:'wheel',ms:88,eventMs:70,priorFrameMs:null},
+      {type:'scroll',ms:49,y:62},
+    ];
+    const translated = events.map(event => onInputClock(event,50));
+    console.log(JSON.stringify({events,translated}));
+    """
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", code], cwd=ROOT, capture_output=True, text=True,
+        timeout=10, check=True,
+    )
+    data = json.loads(result.stdout)
+    first, second, scroll = data["translated"]
+    assert data["events"][0]["priorFrameMs"] == 32
+    assert (first["ms"], first["eventMs"], first["priorFrameMs"]) == (0, -20, -18)
+    assert first["checkedAfterMs"] == 2
+    assert first["priorFrameFromStartMs"] == 32
+    assert second["ms"] == 38 and second["priorFrameMs"] is None
+    assert scroll == {"type": "scroll", "ms": -1, "y": 62}
+
+
 @pytest.fixture(scope="module")
 def recordings(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     candidates = [
@@ -103,7 +129,9 @@ def test_native_wheel_records_trusted_history_and_three_legs(recordings: dict[st
     assert received == sorted(set(received)) == [i["ms"] for i in row["inputs"]]
     # Distinct trusted receipts can share the same preceding renderer frame.
     frames = [d["frameMs"] for d in row["deliveries"]]
-    assert frames == [e["priorFrameMs"] - events[0]["priorFrameMs"] for e in events]
+    assert events[0]["priorFrameMs"] <= 0
+    assert frames == [e["priorFrameFromStartMs"] - events[0]["priorFrameFromStartMs"] for e in events]
+    assert all(e["priorFrameMs"] == e["priorFrameFromStartMs"] - row["inputOriginMs"] for e in events)
     assert frames[0] == 0 < frames[-1] and frames == sorted(frames)
     assert all(d["ackDurationMs"] >= 0 for d in row["deliveries"])
     assert all(isinstance(e["eventMs"], int | float) for e in row["events"] if e["type"] == "wheel")

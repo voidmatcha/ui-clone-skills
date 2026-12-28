@@ -1116,9 +1116,12 @@ Only changes inside the subject's old or current bounds count toward overlap.
 The full crop still determines AE and SSIM. Before each PNG, `probe` records
 how many of five points hit the subject or a descendant and screens for
 empty, unpainted containers. No hits, missing probes or an empty box block
-promotion. A noninteractive target with no hits remains unresolved.
-Review the PNGs too. Transparent overlays, animated backgrounds and partial
-occlusion can still fool hit testing.
+promotion. Hidden children alone cannot establish paint. Read `hitMask`
+from the low bit up for center, upper left, upper right, lower left and
+lower right. The source must repeat that pattern at the same phase. Losing
+some of those hits leaves a proposal unresolved even at equal hit counts.
+Check `lostHitMask` and the PNGs. Noninteractive targets, transparent
+overlays and occlusion between probes still require visual review.
 
 A jump of at least one viewport on the measured axis stops ranking. For a
 repeating wheel gallery, measure the full cycle independently, including gaps.
@@ -1137,6 +1140,10 @@ and brackets each change between consecutive samples. Check the first
 different position against trusted receipts. Separate windows indicate a
 timing difference, while overlapping windows cannot establish identical
 timing. A zero-width interval or one longer than 34 ms leaves a sample gap.
+Read `referenceScroll.peak` for the two values at the reported maximum.
+Each side retains the sample or interpolation endpoints and neighboring
+trusted inputs and document scroll events. A receipt near a peak does not
+establish what caused the movement. Check for missing or truncated events.
 These observations never rescale time, replace raw peaks or unblock ranking.
 A replacement must improve at least one metric without worsening any other.
 Stop at two consecutive misses or three proposals. Exit 0 indicates a plan

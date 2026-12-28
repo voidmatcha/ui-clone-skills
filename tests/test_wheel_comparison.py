@@ -423,6 +423,15 @@ def test_wheel_reference_windows_explain_without_rescoring(variant: str, expecte
         b[5]["ms"] = b[4]["ms"]
     elif variant == "repeat":
         b[5]["ms"] += 4
+        arms["b"].update(
+            scrollEvents=[
+                dict(ms=37, windowY=0, trusted=True, owner=dict(kind="document")),
+                dict(ms=48, windowY=0, trusted=True, owner=dict(kind="element")),
+                dict(ms=50, windowY=40, trusted=False, owner=dict(kind="document")),
+                dict(ms=53, windowY=50, trusted=True, owner=dict(kind="document")),
+            ],
+            scrollEventsTruncated=True,
+        )
     before = copy.deepcopy(arms)
     result = compare_wheel(arms, options)
     assert arms == before
@@ -434,6 +443,20 @@ def test_wheel_reference_windows_explain_without_rescoring(variant: str, expecte
     if variant == "repeat":
         assert result["referenceJitter"]["scroll"] == pytest.approx(50 * 4 / 14)
         assert report["maxOffsetWindowsMs"] == {"a": [40, 50], "b": [40, 54]}
+        peak = report["peak"]
+        assert peak["ms"] == 50 and peak["max"] == result["referenceJitter"]["scroll"]
+        assert peak["a"]["samples"] == [{"ms": 50, "y": 50}]
+        assert peak["a"]["kind"] == "sample"
+        assert peak["b"]["samples"] == [{"ms": 40, "y": 0}, {"ms": 54, "y": 50}]
+        assert peak["b"]["kind"] == "interpolated"
+        assert peak["b"]["gridPx"] == pytest.approx(50 * 10 / 14)
+        assert peak["b"]["wheel"]["before"] == {"ms": 0, "deltaY": 50}
+        assert peak["b"]["wheel"]["after"] == {"ms": 100, "deltaY": 50}
+        assert peak["a"]["scroll"] == {"before": None, "after": None}
+        assert peak["b"]["scroll"] == {
+            "before": {"ms": 37, "windowY": 0}, "after": {"ms": 53, "windowY": 50}
+        }
+        assert peak["b"]["scrollEventsTruncated"] is True
     elif variant == "skipped":
         assert report["firstMismatch"]["index"] == 0
         assert report["firstMismatch"]["a"]["toPx"] == 50

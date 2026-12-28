@@ -55,6 +55,12 @@ a late capture. A timely capture still needs a repeatable reference.
 
 ## Separate browser delivery from wheel response
 
+In wheel receipts with `priorFrameFromStartMs`, compare `priorFrameMs`,
+`ms` and `eventMs` on the first listener's clock. A preceding frame can
+have a negative time. Older recordings store `priorFrameMs` on the recorder
+clock. Subtract `inputOriginMs` once for those recordings only. Preserve
+missing frame times and keep the raw recordings unchanged.
+
 For one trusted pixel-mode input, the recorder keeps 165 ms of preroll
 in `eventClockSamples`. Each delivery has an optional `eventProgress`
 diagnostic. Read its delay from the browser event timestamp to the passive

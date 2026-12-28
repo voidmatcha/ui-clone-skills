@@ -54,6 +54,18 @@ export function compactWheelSamples(rows) {
   return {samples, repeatedIndices, issues};
 }
 
+// Translate timestamps only. Keep duration fields and the renderer's
+// original frame clock separate from the first trusted listener's clock.
+export function onInputClock(event, origin = 0) {
+  const row = {...event, ms:event.ms-origin};
+  if (Number.isFinite(event.eventMs)) row.eventMs = event.eventMs-origin;
+  if (event.type === 'wheel') {
+    row.priorFrameFromStartMs = event.priorFrameMs ?? null;
+    row.priorFrameMs = Number.isFinite(event.priorFrameMs) ? event.priorFrameMs-origin : null;
+  }
+  return row;
+}
+
 // Viewport geometry can change while the window stays put. Never convert
 // subject travel into document scroll or attribute the change to an input.
 function stationarySubject(first, samples, wheel) {
@@ -248,11 +260,10 @@ export async function recordWheel(page, options, side, out, inputs = null) {
       result.stationaryWindowSubject = !result.issues.length && wheels.length === planned.length &&
         wheels.every((e,i)=>e.trusted && e.deltaMode===0 && e.deltaY===planned[i].deltaY)
         ? stationarySubject(data.first, observed.samples, wheels[0]) : null;
-      result.scrollEvents=data.scrollEvents.map(e=>({...e,ms:e.ms-(origin??0),eventMs:e.eventMs-(origin??0)}));
+      result.scrollEvents=data.scrollEvents.map(e=>onInputClock(e,origin));
       result.scrollEventsTruncated=data.scrollEventsTruncated;
       result.scrollOwnerHints=data.ownerHints;
-      result.events=data.events.map(e=>({...e,ms:e.ms-(origin??0),
-        ...(e.type==='wheel'?{eventMs:e.eventMs-(origin??0)}:{})}));
+      result.events=data.events.map(e=>onInputClock(e,origin));
       if (planned.length === 1 && origin !== undefined) {
         result.eventClockSamples = observed.samples.map(({ms,y})=>({ms:ms-origin,y}));
       }

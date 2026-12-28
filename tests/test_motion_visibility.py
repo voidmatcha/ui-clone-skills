@@ -56,7 +56,7 @@ def visit(folder: Path, variant: str) -> tuple[Row, dict[str, Row]]:
             destination=plan["candidate" if side == "c" else "reference"],
             steps=[step],
             probes={
-                label: dict(sample, hits=5, paint=True)
+                label: dict(sample, hits=5, hitMask=31, paint=True)
                 for label, sample in (
                     ("idle", before),
                     ("0-active", frames[4]),
@@ -211,9 +211,9 @@ def test_screen_probes_bind_pixels_to_subject(
         plan, rows = visit(tmp_path / attempt, "ok")
         probes = rows["c"]["probes"]
         if attempt == "covered":
-            probes["0-active"]["hits"] = 0
+            probes["0-active"].update(hits=0, hitMask=0)
         elif attempt == "ignored":
-            probes["0-active"].update(hits=0, pointerEvents="none")
+            probes["0-active"].update(hits=0, hitMask=0, pointerEvents="none")
         elif attempt == "empty":
             probes["idle"]["paint"] = False
         elif attempt == "missing":
@@ -234,3 +234,35 @@ def test_screen_probes_bind_pixels_to_subject(
             expected = "candidate-unresolved"
         assert state == expected
         assert bool(scores) == (state == "measured")
+
+
+@pytest.mark.parametrize(
+    "source,repeat,candidate,expected",
+    [
+        (31, 31, 1, "candidate-unresolved"),
+        (7, 7, 25, "candidate-unresolved"),
+        (7, 7, 7, "measured"),
+        (7, 7, 31, "measured"),
+        (31, 7, 7, "reference-varies"),
+        (31, 31, None, "incomplete"),
+        (31, 31, 32, "incomplete"),
+        (31, 31, True, "incomplete"),
+    ],
+)
+def test_probe_ownership_is_bound_to_control(
+    tmp_path: Path,
+    source: int,
+    repeat: int,
+    candidate: int | None,
+    expected: str,
+) -> None:
+    from ui_clone.fast.native_region import inspect_steps
+
+    control: Row = {}
+    for name, masks in (("original", [source] * 3), ("trial", [repeat, repeat, candidate])):
+        plan, rows = visit(tmp_path / name, "ok")
+        for side, mask in zip("abc", masks, strict=True):
+            probe = rows[side]["probes"]["0-active"]
+            probe.update(hitMask=mask, hits=bin(mask or 1).count("1"))
+        state, _, _ = inspect_steps(plan, rows, control)
+        assert (state or "measured") == ("measured" if name == "original" else expected)

@@ -2,6 +2,10 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Keep partially covered motion targets and containers with only hidden
+  children out of repair shortlists. Report the samples behind wheel drift
+  and put preceding frame times on the same clock as wheel receipts.
+
 - Check for covered or empty motion targets at each screenshot and restrict
   response overlap to the subject's bounds. Explain reference wheel jitter
   with observed scroll positions and timing windows without changing scores.

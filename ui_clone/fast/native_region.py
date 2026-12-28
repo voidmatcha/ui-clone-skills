@@ -87,6 +87,7 @@ def _paint(
     box: Box,
     detail: Row,
     scores: Scores,
+    reference_hits: dict[str, int],
 ) -> str | None:
     # Use the same crop and source images for every proposal. Other parts of
     # the viewport can keep animating even when this subject never appears.
@@ -108,15 +109,24 @@ def _paint(
             if (
                 not isinstance(frame, dict)
                 or type(frame.get("hits")) is not int
-                or not 0 <= frame["hits"] <= 5
+                or type(frame.get("hitMask")) is not int
+                or not 0 <= frame["hitMask"] < 32
+                or frame["hitMask"].bit_count() != frame["hits"]
                 or type(frame.get("paint")) is not bool
             ):
                 return "incomplete"
             detail["probe"][phase][side] = dict(
-                hits=frame["hits"], paint=frame["paint"], pointerEvents=frame.get("pointerEvents")
+                hits=frame["hits"],
+                hitMask=frame["hitMask"],
+                paint=frame["paint"],
+                pointerEvents=frame.get("pointerEvents"),
             )
             if _visible(frame) and not frame["hits"] and frame.get("pointerEvents") == "none":
-                return "reference-unresolved" if side in "ab" or folder == fixed else "candidate-unresolved"
+                return (
+                    "reference-unresolved"
+                    if side in "ab" or folder == fixed
+                    else "candidate-unresolved"
+                )
             if _visible(frame) and (not frame["hits"] or not frame["paint"]):
                 if side in "ab" or folder == fixed:
                     return "reference-inactive"
@@ -129,12 +139,20 @@ def _paint(
         detail["visible"][phase] = visible
         if visible["a"] != visible["b"]:
             return "reference-varies"
+        # Comparing counts alone lets a different part of the target replace
+        # the one that received input on all three original visits.
+        masks = {s: probes[s][label]["hitMask"] if visible[s] else 0 for s in "abc"}
+        expected = reference_hits.setdefault(label, masks["a"])
+        if any(masks[s] != expected for s in ("abc" if folder == fixed else "ab")):
+            return "reference-varies"
+        if masks["c"] and expected & ~masks["c"]:
+            detail.setdefault("lostHitMask", {})[phase] = expected & ~masks["c"]
         if visible["a"] and not visible["c"]:
             missing = True
         if phase != "idle":
-            masks = {s: np.any(images[s] != idle[s], axis=2) for s in "abc"}
-            counts = {s: int(np.count_nonzero(masks[s])) for s in "abc"}
-            local = {s: masks[s] & exposure[s] for s in "abc"}
+            diff = {s: np.any(images[s] != idle[s], axis=2) for s in "abc"}
+            counts = {s: int(np.count_nonzero(diff[s])) for s in "abc"}
+            local = {s: diff[s] & exposure[s] for s in "abc"}
             common = local["a"] & local["b"]
             overlap = int(np.count_nonzero(common & local["c"]))
             detail["responseOverlap"][phase] = dict(
@@ -156,6 +174,8 @@ def _paint(
         return "reference-inactive"
     if missing or not changed["c"] or not shown["c"]:
         return "reference-inactive" if folder == fixed else "candidate-inactive"
+    if detail.get("lostHitMask"):
+        return "candidate-unresolved"
     return None
 
 
@@ -189,7 +209,16 @@ def inspect_steps(
         if box is None:
             return "reference-inactive", [], {}
         probes = {s: rows[s].get("probes", {}) for s in "abc"}
-        state = _paint(folder, fixed, probes, index, box, detail, scores)
+        state = _paint(
+            folder,
+            fixed,
+            probes,
+            index,
+            box,
+            detail,
+            scores,
+            control.setdefault("referenceHits", {}),
+        )
         if state == "incomplete":
             return state, [], {}
         if state and state.startswith("reference-"):
