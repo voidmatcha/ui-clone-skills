@@ -202,7 +202,10 @@ def test_only_reviewed_wheel_periods_are_used() -> None:
     )
 
 
-@pytest.mark.parametrize("block", ["covered", "empty", "missing", "off-target", "ignored", "ok"])
+@pytest.mark.parametrize(
+    "block",
+    ["covered", "empty", "missing", "off-target", "ignored", "ok", "limit", "canvas", "source"],
+)
 def test_screen_probes_bind_pixels_to_subject(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, block: str
 ) -> None:
@@ -216,6 +219,11 @@ def test_screen_probes_bind_pixels_to_subject(
             probes["0-active"].update(hits=0, hitMask=0, pointerEvents="none")
         elif attempt == "empty":
             probes["idle"]["paint"] = False
+        elif attempt == "limit":
+            probes["idle"]["paint"] = None
+        elif attempt in ("canvas", "source"):
+            side = "a" if attempt == "source" else "c"
+            rows[side]["probes"]["idle"].update(paint=False, overlappingCanvas=True)
         elif attempt == "missing":
             del probes["0-end"]
         elif attempt == "off-target":
@@ -228,10 +236,14 @@ def test_screen_probes_bind_pixels_to_subject(
         )
         state, scores = motion_loop._native_scores(plan, control)
         expected = "measured" if attempt in ("control", "ok") else "candidate-inactive"
-        if attempt == "missing":
+        if attempt in ("missing", "limit"):
             expected = "incomplete"
-        elif attempt == "ignored":
+        elif attempt in ("ignored", "canvas"):
             expected = "candidate-unresolved"
+        elif attempt == "source":
+            expected = "reference-unresolved"
+        if attempt == "limit":
+            assert control["lastRegions"][0]["paintLimit"] == {"phase": "idle", "side": "c"}
         assert state == expected
         assert bool(scores) == (state == "measured")
 

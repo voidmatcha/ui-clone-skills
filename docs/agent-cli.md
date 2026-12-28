@@ -1140,7 +1140,15 @@ Only changes inside the subject's old or current bounds count toward overlap.
 The full crop still determines AE and SSIM. Before each PNG, `probe` records
 how many of five points hit the subject or a descendant and screens for
 empty, unpainted containers. No hits, missing probes or an empty box block
-promotion. Hidden children alone cannot establish paint. Read `hitMask`
+promotion. The check follows ordinary wrappers, including descendants
+that restore visibility. Hidden children, transparent text and empty
+pseudo-elements alone cannot establish paint. If an apparently empty
+target overlaps a separate canvas, `overlappingCanvas` leaves the visit
+unresolved. Check the canvas and the input target separately. Overlap
+cannot establish which surface drew a card. A `paintLimit` marks an
+incomplete check after 128 descendant nodes or 32 canvases.
+
+Read `hitMask`
 from the low bit up for center, upper left, upper right, lower left and
 lower right. The source must repeat that pattern at the same phase. Losing
 some of those hits leaves a proposal unresolved even at equal hit counts.

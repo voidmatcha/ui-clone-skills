@@ -2,6 +2,10 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Screen nested wrappers, transparent text and generated content before
+  ranking native motion repairs. Flag a separate overlapping canvas when
+  the DOM target has no apparent paint.
+
 - Check native trace screenshot order and requested input gaps. Report
   which visits missed a deadline and how much time capture consumed.
 

@@ -76,6 +76,22 @@ def test_identical_screens_can_hide_an_unpainted_subject(http_server: str, tmp_p
     assert decoy["2-end"]["hits"] == 3 and decoy["2-end"]["hitMask"] == 0b10101
 
 
+def test_nested_and_generated_paint_and_bounded_inspection(http_server: str, tmp_path: Path) -> None:
+    url = http_server + "target-paint.html"
+    plan = native_trace.parse_plan([
+        url, url + "?nested", "--selector", "article", "--wheel=120,120,120,120",
+        "--width", "400", "--height", "160", "--ready-ms", "200",
+        "--duration-ms", "500", "--fast-png", "--out", str(tmp_path / "trace"),
+    ])
+    plan["targetProbe"] = True
+    _, rows = native_trace.capture(plan)
+    probes = rows["c"]["probes"]
+    assert probes["0-end"]["paint"] is True
+    assert probes["1-end"]["paint"] is True
+    assert probes["2-end"]["paint"] is None
+    assert probes["3-end"]["paint"] is False and probes["3-end"]["overlappingCanvas"]
+
+
 @pytest.fixture(scope="module")
 def ledger(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     directory = tmp_path_factory.mktemp("ledger")

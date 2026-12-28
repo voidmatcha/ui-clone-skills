@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "tests/integration/fixtures/target-paint.html"
+        ],
+        "createdAt": "2026-12-28T21:20:05.065Z",
+        "reason": "Codex: intentionally invisible text is the negative control for false paint attribution in test_identical_screens_can_hide_an_unpainted_subject"
+      }
+    ]
+  }
+}

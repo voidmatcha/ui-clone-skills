@@ -106,6 +106,11 @@ def _paint(
         for side in "abc":
             images[side] = idle[side] if phase == "idle" else _image(folder, side, label, box)
             frame = probes[side].get(label)
+            if isinstance(frame, dict) and (
+                frame.get("paint", False) is None or frame.get("overlappingCanvas", False) is None
+            ):
+                detail["paintLimit"] = dict(phase=phase, side=side)
+                return "incomplete"
             if (
                 not isinstance(frame, dict)
                 or type(frame.get("hits")) is not int
@@ -119,9 +124,13 @@ def _paint(
                 hits=frame["hits"],
                 hitMask=frame["hitMask"],
                 paint=frame["paint"],
+                overlappingCanvas=frame.get("overlappingCanvas", False),
                 pointerEvents=frame.get("pointerEvents"),
             )
-            if _visible(frame) and not frame["hits"] and frame.get("pointerEvents") == "none":
+            if _visible(frame) and (
+                (not frame["hits"] and frame.get("pointerEvents") == "none")
+                or (not frame["paint"] and frame.get("overlappingCanvas"))
+            ):
                 return (
                     "reference-unresolved"
                     if side in "ab" or folder == fixed

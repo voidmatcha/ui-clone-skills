@@ -5,10 +5,20 @@
   article, aside { position: absolute; left: 30px; top: 40px; width: 80px; height: 60px; background: navy }
   article { z-index: 1 }
   body.covered article { z-index: 0 }
-  body.empty article { background: none }
+  body.empty article, body.nested article, body.generated article, body.limit article, body.layer article {
+    background: rgba(55, 77, 99, 0);
+  }
+  body.empty article::after { content: "" }
+  body.generated article::after { content: ""; position: absolute; inset: 0; background: navy }
+  body.nested article > div { visibility: hidden }
+  body.nested article > div > span { visibility: visible; position: absolute; inset: 0; background: navy }
   body.partial aside { z-index: 2; clip-path: inset(0 60% 0 0) }
 </style>
-<article><span hidden>Hidden label</span><span style="opacity:0">Transparent</span></article><aside></aside>
+<article>
+  <span hidden>Hidden label</span><span style="opacity:0">Transparent</span>
+  <div><span hidden>Nested</span></div><span style="visibility:hidden">Invisible</span>
+  <span style="position:absolute;left:-999px">Outside</span><span style="color:transparent">Blank</span>
+</article><aside></aside>
 <script>
 (() => {
   if (location.search === '?wider') document.querySelector('article').style.width = '84px';
@@ -17,6 +27,20 @@
     event.preventDefault();
     step++;
     if (location.search === '?decoy') document.body.className = ['covered','empty','partial'][step - 1];
+    if (location.search === '?nested') {
+      document.body.className = ['nested','generated','limit','layer'][step - 1];
+      const article = document.querySelector('article');
+      article.replaceChildren();
+      if (step === 1) article.appendChild(document.createElement('div')).appendChild(document.createElement('span'));
+      if (step === 3) {
+        for (let i = 0; i < 140; i++) article.appendChild(document.createElement('span'));
+        article.append('Gallery');
+      }
+      if (step === 4) {
+        const canvas = document.body.appendChild(document.createElement('canvas'));
+        canvas.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+      }
+    }
     for (const el of document.querySelectorAll('article, aside')) el.style.left = (30 + step * 60) + 'px';
   }, {passive: false});
 })();

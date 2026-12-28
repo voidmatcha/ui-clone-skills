@@ -82,6 +82,60 @@ function install({selector, hover, hoverPoint, wheelTarget, observe = [], key, p
       visibleBox: watched.isConnected && r.width > 0 && r.height > 0 &&
         r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth };
   };
+  // A bounded check for ordinary empty wrappers. Preserve potential paint
+  // from replaced elements, shadow trees, generated boxes and visual effects.
+  const hasColor = value => !/^rgba\(.*?, 0\)$| \/ 0\)$/.test(value);
+  const decoration = style => hasColor(style.backgroundColor) || style.backgroundImage !== 'none' ||
+    style.boxShadow !== 'none' || style.outlineStyle !== 'none' || style.backdropFilter !== 'none' ||
+    ['Top','Bottom','Left','Right'].some(side => parseFloat(style['border'+side+'Width']) > 0 &&
+      hasColor(style['border'+side+'Color']));
+  const ink = style => hasColor(style.webkitTextFillColor || style.color) ||
+    style.textShadow !== 'none' || parseFloat(style.webkitTextStrokeWidth) > 0 ||
+    style.textDecorationLine !== 'none';
+  const generated = style => !['none','normal'].includes(style.content) &&
+    style.display !== 'none' && style.visibility === 'visible' && Number(style.opacity) > 0 &&
+    (decoration(style) || (style.content !== '""' && ink(style)));
+  const possiblePaint = (root, css, left, top, right, bottom) => {
+    let budget = 128;
+    const visit = (el, style) => {
+      if (style.display === 'none' || (style.display !== 'contents' && Number(style.opacity) === 0)) return false;
+      const r = el.getBoundingClientRect();
+      const inside = style.display === 'contents' || (r.width > 0 && r.height > 0 &&
+        r.bottom > top && r.top < bottom && r.right > left && r.left < right);
+      const visible = inside && style.visibility === 'visible';
+      if (visible && style.display !== 'contents' &&
+          (!el.matches('div,span,article,section,main,header,footer,aside,p,a,li') || decoration(style))) return true;
+      if (style.contentVisibility === 'hidden') return false;
+      if (el.shadowRoot || generated(getComputedStyle(el,'::before')) ||
+          generated(getComputedStyle(el,'::after'))) return true;
+      // Visibility can be restored below a hidden parent. Do not prune its subtree.
+      for (const child of el.childNodes) {
+        if (--budget < 0) return null;
+        if (child.nodeType === Node.TEXT_NODE && visible && child.textContent.trim() && ink(style)) return true;
+        if (child.nodeType === Node.ELEMENT_NODE) {
+          const result = visit(child, getComputedStyle(child));
+          if (result !== false) return result;
+        }
+      }
+      return false;
+    };
+    return visit(root, css);
+  };
+  // A gallery may paint cards on a separate surface. Overlap alone cannot
+  // link the surface to a particular card or establish a response.
+  const overlapsCanvas = (left, top, right, bottom) => {
+    const canvases = document.getElementsByTagName('canvas');
+    for (let i = 0; i < Math.min(32, canvases.length); i++) {
+      const el = canvases[i];
+      if (watched.contains(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || r.left >= right || r.right <= left ||
+          r.top >= bottom || r.bottom <= top) continue;
+      const style = getComputedStyle(el);
+      if (style.visibility === 'visible' && Number(style.opacity) > 0) return true;
+    }
+    return canvases.length > 32 ? null : false;
+  };
   // A hit is evidence of routing, not proof of paint. Keep these reads out
   // of the animation loop and never modify the page to isolate the subject.
   state.probe = () => {
@@ -100,21 +154,10 @@ function install({selector, hover, hoverPoint, wheelTarget, observe = [], key, p
         }
       }
     }
-    // Only rule out empty containers. Replaced elements, generated content
-    // and visual effects can contribute pixels without text or children.
-    const paint = !watched.matches('div,span,article,section,main,header,footer,aside,p,a,li') ||
-      !!watched.shadowRoot ||
-      css.backgroundColor !== 'rgba(0, 0, 0, 0)' || css.backgroundImage !== 'none' ||
-      css.boxShadow !== 'none' || css.outlineStyle !== 'none' || css.backdropFilter !== 'none' ||
-      ['Top','Bottom','Left','Right'].some(side => parseFloat(css['border'+side+'Width']) > 0) ||
-      ['::before','::after'].some(p => !['none','normal'].includes(getComputedStyle(watched,p).content)) ||
-      Array.prototype.some.call(watched.childNodes, child => {
-        if (child.nodeType === Node.TEXT_NODE) return !!child.textContent.trim();
-        if (child.nodeType !== Node.ELEMENT_NODE) return false;
-        const style = getComputedStyle(child);
-        return style.display !== 'none' && Number(style.opacity) > 0;
-      });
-    return {...frame, hits, hitMask, paint, pointerEvents:css.pointerEvents};
+    const paint = possiblePaint(watched, css, left, top, left + width, top + height);
+    const overlappingCanvas = paint === false && frame.visibleBox &&
+      overlapsCanvas(left, top, left + width, top + height);
+    return {...frame, hits, hitMask, paint, overlappingCanvas, pointerEvents:css.pointerEvents};
   };
   const issue = message => { if (!state.problems.includes(message)) state.problems.push(message); };
   const tick = () => {
