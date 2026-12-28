@@ -71,7 +71,7 @@ def test_real_plan_shapes_keep_denominator_and_distinguish_drivers(tmp_path: Pat
     assert not result["acceptanceEligible"]
 
 
-def run(path: Path, *urls: str) -> int:
+def run(path: Path, *urls: str, extra: tuple[str, ...] = ()) -> int:
     from ui_clone.fast import motion_loop
 
     return motion_loop.main(
@@ -82,6 +82,7 @@ def run(path: Path, *urls: str) -> int:
             "--plan-sha256",
             hashlib.sha256(path.read_bytes()).hexdigest(),
             *NATIVE,
+            *extra,
             "--out",
             str(path.parent / "run"),
             *(arg for url in urls for arg in ("--against", f"https://{url}.test/")),
@@ -269,6 +270,33 @@ def test_hover_return_and_capture_warning(tmp_path: Path, monkeypatch: pytest.Mo
     assert run(path, "base") == 2
     assert len(calls) == 1
     assert json.loads((tmp_path / "run/loop.json").read_text())["status"] == "incomplete"
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_hover_loop_reuses_first_control_point(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit: bool
+) -> None:
+    from ui_clone.fast import motion_loop
+
+    path = write(tmp_path, dict(
+        id="wheel", trigger="hover",
+        options=dict(selector=".item", durationMs=1200, width=600, height=300),
+    ))
+    points = []
+
+    def capture(plan: dict[str, Any]) -> Any:
+        points.append(plan.get("hoverPoint"))
+        rows = {s: dict(destination=plan["candidate" if s == "c" else "reference"],
+                        initial=dict(point=[102, 31])) for s in "abc"}
+        return {"status": "recorded", "warnings": []}, rows
+
+    monkeypatch.setattr(motion_loop.native_trace, "capture", capture)
+    monkeypatch.setattr(motion_loop, "inspect_steps", lambda *_: (None, [], {"loss": 1}))
+    extra = ("--hover-at", "102,31") if explicit else ()
+    assert run(path, "base", "proposal", extra=extra) == 0
+    assert points == [[102, 31] if explicit else None, [102, 31], [102, 31]]
+    result = json.loads((tmp_path / "run/loop.json").read_bytes())
+    assert result["hoverPoint"] == [102, 31]
 
 
 def test_duplicate_field_and_trace_collision(tmp_path: Path) -> None:

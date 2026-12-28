@@ -155,6 +155,12 @@ def test_hover_requires_entry_and_exit_on_input_clock(tmp_path: Path) -> None:
         exit_step["before"]["t"] = 505
         row["steps"].append(exit_step)
     assert not trace._validate_step(plan, 0, rows) and not trace._validate_step(plan, 1, rows)
+    rows["c"]["initial"]["point"] = [6, 4]
+    rows["c"]["steps"][0]["events"][0]["x"] = 6
+    assert "hover point" in trace._validate_step(plan, 0, rows)[0]
+    plan["hoverPoint"] = [6, 4]
+    assert len(trace._validate_step(plan, 0, rows)) == 2
+    assert not trace._validate_step(plan, 1, rows)
     rows["b"]["steps"][1]["events"][0]["hit"] = True
     assert "exit" in trace._validate_step(plan, 1, rows)[0]
 
@@ -166,6 +172,10 @@ def test_hover_requires_entry_and_exit_on_input_clock(tmp_path: Path) -> None:
         ["--wheel=0"],
         ["--wheel=1,2", "--hover", "#a"],
         ["--wheel=22", "--pointer", "1440,0"],
+        ["--wheel=22", "--hover-at", "1,2"],
+        ["--hover", "#a", "--hover-at", "12,900"],
+        ["--hover", "#a", "--hover-at", "1.5,2"],
+        ["--hover", "#a", "--hover-at", "0,0"],
         ["--hover", "  "],
         ["--wheel=1", "--active-ms", "1900"],
     ],

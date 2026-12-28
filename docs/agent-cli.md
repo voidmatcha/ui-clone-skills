@@ -687,7 +687,11 @@ to observe independently of the hover target. No setup or click is performed.
 Give one to eight signed vertical wheel deltas or one hover entry and return.
 Use `--pointer x,y` to choose the resting point. For below-fold controls,
 `--align-hover` centers the control on each visit and checks document and
-nested offsets before comparison. Review `warnings` for page errors and
+nested offsets before comparison. Entry uses the first source center on
+every visit. For a partially visible target, review a visible point after
+alignment and supply `--hover-at x,y` in viewport pixels. Inspect
+`hoverPoint` in `trace.json`. A covered point or a different input owner
+leaves the trace incomplete. Review `warnings` for page errors and
 candidate identity differences. They also say when WebGL is drawn in software,
 where a page may show a fallback without its 3D canvas. Confirm the intended counterpart first. Adjust `--width` and `--height`
 (default 1440 and 900), `--ready-ms` (5000), `--active-ms` (160) and
@@ -1092,7 +1096,10 @@ use the exact options above and optional top-level `inputs` (ordered `ms`,
 For a locked gallery use a target like
 `{"id":"wheel","trigger":"wheel","selector":"article.active","deltas":[280,-280]}`.
 For entry and exit use `{"id":"card","trigger":"hover","selector":".card"}`
-with optional `--align-hover`. Add measured native settings, for example
+with optional `--align-hover` and `--hover-at x,y`. The loop keeps the
+entry point from the first control across all builds. Inspect `hoverPoint`
+in `loop.json` and check the return to `--pointer` separately.
+Add measured native settings, for example
 `--axis left --pointer 5,50 --active-ms 220 --ready-ms 9000 --width 1440 --height 900 --duration-ms 2220`.
 Choose top, left, width, height, opacity or scroll. Options in the plan pin
 width, height, durationMs and readyWaitMs. A legacy scroll-input containing

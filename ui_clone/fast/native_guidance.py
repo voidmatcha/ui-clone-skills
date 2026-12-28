@@ -211,7 +211,7 @@ def native_guidance(
                         "nextStep": (
                             "Verify the wheel schedule and readiness. Compare scrollY with box motion. If endpoints agree, inspect onset, easing and damping at the worst intermediate error."
                             if wheel
-                            else "Verify the unique center hit and return. For below-fold owners review --align-hover. For transparent DOM over a canvas, inspect the unmasked frame and pointer handler. Check overlay coverage before editing CSS."
+                            else "Verify the source hover point and return. For below-fold owners review --align-hover. If the center is covered, review a visible --hover-at x,y on both pages. For transparent DOM over a canvas, inspect the unmasked frame and pointer handler. Check overlay coverage before editing CSS."
                         ),
                     }
                 )

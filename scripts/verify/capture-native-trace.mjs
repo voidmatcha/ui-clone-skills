@@ -11,7 +11,7 @@ const { chromium, playwrightVersion } = loadMotionRuntime();
 const browser = await chromium.launch({ executablePath: process.env.UI_CLONE_CHROMIUM_PATH ||
   undefined, ...(process.env.UI_CLONE_CHROMIUM_PATH ? {} : { channel: process.env.UI_CLONE_BROWSER_CHANNEL || 'chrome' }) });
 
-function install({selector, hover, wheelTarget, observe = [], key, pointer}) {
+function install({selector, hover, hoverPoint, wheelTarget, observe = [], key, pointer}) {
   const one = css => {
     const nodes = document.querySelectorAll(css);
     if (nodes.length !== 1) throw Error('Expected exactly one match for ' + css);
@@ -155,9 +155,9 @@ function install({selector, hover, wheelTarget, observe = [], key, pointer}) {
   let point;
   if (subject) {
     const r = subject.getBoundingClientRect();
-    const x = Math.floor(r.left + r.width/2), y = Math.floor(r.top + r.height/2);
+    const [x,y] = hoverPoint ?? [Math.floor(r.left + r.width/2), Math.floor(r.top + r.height/2)];
     if (r.width < 2 || r.height < 2 || !subject.contains(document.elementFromPoint(x,y)))
-      throw Error('Hover center outside target or covered. Review the actual input owner.');
+      throw Error(`Hover point (${x},${y}) outside target or covered. Review the input owner and --hover-at.`);
     if (subject.matches(':hover')) throw Error('Hover target active before entry');
     point = [x,y];
   }
@@ -190,6 +190,10 @@ async function closeAfterCapture(name, resource) {
   }
 }
 
+// Resolve an automatic hover point once. Re-centering on a shifted build
+// would test a different pointer gesture.
+let hoverPoint = plan.hoverPoint;
+
 async function visit(side,url) {
   const context = await browser.newContext({viewport:{width:plan.width,height:plan.height}, deviceScaleFactor:1});
   const row = {url, steps:[], problems:[], pageErrors:[]};
@@ -210,8 +214,10 @@ async function visit(side,url) {
     }
     await page.waitForTimeout(300);
     row.destination = page.url();
-    row.initial = await page.evaluate(install,{selector:plan.selector, hover:plan.hover,
+    if (plan.hover && side !== 'a' && !hoverPoint) throw Error('Missing source hover point');
+    row.initial = await page.evaluate(install,{selector:plan.selector, hover:plan.hover, hoverPoint,
       wheelTarget:plan.wheelTarget, observe:plan.observe, key, pointer:plan.pointer});
+    if (plan.hover && side === 'a') hoverPoint = row.initial.point;
     const now = () => page.evaluate(() => performance.now());
     const cdp = plan.fastPng ? await context.newCDPSession(page) : null;
     const picture = async name => {

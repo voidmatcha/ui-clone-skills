@@ -196,6 +196,8 @@ def _validate_step(plan: Row, index: int, rows: dict[str, Row]) -> list[str]:
             issues.append(f"{side}: no recent pre-input sample")
         if plan["hover"]:
             point = row["initial"]["point"] if index == 0 else plan["pointer"]
+            if index == 0 and point != (plan.get("hoverPoint") or rows["a"]["initial"]["point"]):
+                issues.append(f"{side}: hover point differs from the source gesture")
             if event["type"] != "pointermove" or event["hit"] != (index == 0):
                 issues.append(f"{side}: hover entry or exit not delivered to intended target")
         else:
@@ -352,6 +354,8 @@ def summarize(plan: Row, rows: dict[str, Row]) -> Row:
         "limits": "Separate visits. Geometry is interpolated on a 20 ms event clock. PNG capture intervals do not prove presentation time or continuous GPU motion.",
     }
     count = 2 if plan["hover"] else len(plan["wheel"])
+    if plan["hover"]:
+        report["hoverPoint"] = plan.get("hoverPoint") or rows["a"].get("initial", {}).get("point")
     for s in SIDES:
         if len(rows[s]["steps"]) != count:
             problems.append(f"{s}: expected {count} complete input steps")
@@ -478,6 +482,8 @@ def parse_plan(argv: list[str] | None) -> Row:
     parser.add_argument(
         "--pointer", help="Initial viewport x,y, default center for wheel or 0,0 for hover"
     )
+    parser.add_argument("--hover-at", dest="hoverPoint",
+                        help="Reviewed hover entry x,y after alignment. Defaults to the first source center")
     parser.add_argument("--fast-png", action="store_true", dest="fastPng",
                         help="Request faster lossless PNG encoding in Chromium without changing capture deadlines")
     parser.add_argument("--wheel-target", dest="wheelTarget", help="Unique CSS receiver required in the wheel event path")
@@ -506,6 +512,8 @@ def parse_plan(argv: list[str] | None) -> Row:
         parser.error("Use at most three distinct observation selectors")
     if args.alignHover and not args.hover:
         parser.error("--align-hover requires --hover")
+    if args.hoverPoint is not None and not args.hover:
+        parser.error("--hover-at requires --hover")
     for url in (args.reference, args.candidate):
         try:
             parsed = urlsplit(url)
@@ -550,6 +558,14 @@ def parse_plan(argv: list[str] | None) -> Row:
         args.pointer = [x, y]
     except ValueError:
         parser.error("Expected in-viewport x,y and 1..8 nonzero wheel deltas up to 50000 px each")
+    if args.hoverPoint is not None:
+        try:
+            x, y = map(int, args.hoverPoint.split(","))
+        except ValueError:
+            parser.error("Expected an integer x,y for --hover-at")
+        if not (0 <= x < args.width and 0 <= y < args.height) or [x, y] == args.pointer:
+            parser.error("--hover-at must be in the viewport and distinct from --pointer")
+        args.hoverPoint = [x, y]
     args.out = str(Path(args.out).resolve())
     return vars(args)
 

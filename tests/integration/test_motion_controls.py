@@ -30,6 +30,29 @@ VARIANTS = {
 }
 
 
+@pytest.mark.parametrize("point", [None, "45,55"])
+def test_hover_uses_one_position_across_different_target_widths(
+    http_server: str, tmp_path: Path, point: str | None
+) -> None:
+    url = http_server + "target-paint.html"
+    plan = native_trace.parse_plan([
+        url, url + "?wider", "--selector", "article", "--hover", "article",
+        "--width", "300", "--height", "160", "--ready-ms", "200",
+        "--duration-ms", "500", "--fast-png", "--out", str(tmp_path / "trace"),
+        *(["--hover-at", point] if point else []),
+    ])
+    expected = [45, 55] if point else [70, 70]
+    report, rows = native_trace.capture(plan)
+    assert report["hoverPoint"] == expected
+    for row in rows.values():
+        assert not row["problems"] and len(row["steps"]) == 2
+        assert row["initial"]["point"] == expected
+        for step, xy in zip(row["steps"], [expected, [0, 0]], strict=True):
+            event, = step["events"]
+            assert event["trusted"] and [event["x"], event["y"]] == xy
+    assert rows["c"]["initial"]["start"]["width"] == 84
+
+
 def test_identical_screens_can_hide_an_unpainted_subject(http_server: str, tmp_path: Path) -> None:
     url = http_server + "target-paint.html"
     plan = native_trace.parse_plan([

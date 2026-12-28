@@ -2,6 +2,10 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Replay the same hover entry point across source and clone visits and
+  repair attempts. Use `--hover-at x,y` for a reviewed visible point when
+  the target center is clipped or covered.
+
 - Retain raw wheel receipts when the browser drops or merges inputs. Show
   counts, withhold ambiguous frame pairs and stop replay of a broken trace.
 

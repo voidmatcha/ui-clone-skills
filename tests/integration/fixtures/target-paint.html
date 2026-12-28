@@ -11,6 +11,7 @@
 <article><span hidden>Hidden label</span><span style="opacity:0">Transparent</span></article><aside></aside>
 <script>
 (() => {
+  if (location.search === '?wider') document.querySelector('article').style.width = '84px';
   let step = 0;
   addEventListener('wheel', event => {
     event.preventDefault();

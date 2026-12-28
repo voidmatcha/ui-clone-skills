@@ -24,6 +24,8 @@ Scores = dict[str, float]
 
 
 def native_curves(plan: Row, control: Row) -> tuple[str | None, Curves, Scores]:
+    if plan.get("hover") and "hoverPoint" in control:
+        plan = dict(plan, hoverPoint=control["hoverPoint"])
     report, rows = native_trace.capture(plan)
     if report["status"] != "recorded" or report["warnings"]:
         problems = [*report.get("problems", []), *report["warnings"]]
@@ -34,6 +36,8 @@ def native_curves(plan: Row, control: Row) -> tuple[str | None, Curves, Scores]:
         expected = plan["candidate" if side == "c" else "reference"]
         if rows[side]["destination"] != expected:
             raise ValueError("Use the reviewed final URL for each visit")
+    if plan.get("hover"):
+        control.setdefault("hoverPoint", rows["a"]["initial"]["point"])
     return inspect_steps(plan, rows, control)
 
 
@@ -107,6 +111,7 @@ def _protocol(args: argparse.Namespace, target: Row, routing: Row, ref: str) -> 
     native = (
         args.axis,
         args.pointer,
+        args.hover_at,
         args.active_ms,
         args.ready_ms,
         args.duration_ms,
@@ -132,8 +137,12 @@ def _protocol(args: argparse.Namespace, target: Row, routing: Row, ref: str) -> 
     ]
     if driver == "native-hover":
         argv.append("--hover=" + routing["selector"])
+        if args.hover_at is not None:
+            argv.append("--hover-at=" + args.hover_at)
         if args.align_hover:
             argv.append("--align-hover")
+    elif args.hover_at is not None:
+        raise ValueError("--hover-at needs a hover target")
     elif args.align_hover:
         raise ValueError("--align-hover needs a hover target")
     else:
@@ -220,6 +229,8 @@ def _loop(args: argparse.Namespace, data: Row, digest: str) -> Row:
                 state, scores = _input_scores(result, control, i == 0)
             else:
                 state, scores = _native_scores(dict(trial, out=str(folder.resolve())), control)
+                if "hoverPoint" in control:
+                    report["hoverPoint"] = control["hoverPoint"]
                 row["regions"] = control.get("lastRegions", [])
                 if state.endswith("-wrap"):
                     row["nextAction"] = (
@@ -277,6 +288,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--axis", choices=native_trace.FIELDS)
     parser.add_argument("--pointer")
+    parser.add_argument("--hover-at", help="Hover entry x,y after any alignment, fixed across builds")
     parser.add_argument("--align-hover", action="store_true")
     for flag in ("width", "height", "active-ms", "ready-ms", "duration-ms"):
         parser.add_argument("--" + flag, type=int)
