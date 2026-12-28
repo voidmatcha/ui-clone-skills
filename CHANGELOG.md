@@ -2,6 +2,11 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Guard native repairs with source-defined target crops, visible responses
+  and raw pixel comparisons. Detect gallery jumps before interpolation and
+  support measured wheel periods. Dispatch wheel events on fixed deadlines
+  while retaining the original browser delivery checks.
+
 - Preflight reviewed motion targets by ID and file digest. Use `motion-loop`
   to check the original before comparing isolated repairs on physical scroll,
   native wheel and hover. Keep unsupported actions and missing evidence open.

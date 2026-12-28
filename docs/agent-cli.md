@@ -1106,11 +1106,27 @@ directory measures two source visits and one isolated build. Use final URLs.
 The command writes `protocol.json` before navigation. Read `loop.json` for the
 target, digest, attempted URLs, errors and selected index (1 is the baseline).
 Each proposal names its incumbent, any regressed samples and the number of
-improved measurements. Check clock and wheel issues separately. Native ranking compares every step and sampled
-position on the chosen axis against the same three control curves. It also
-guards the peak error in successive changes. Inspect active and settled PNGs
-separately. A stationary reference, lost receipts, or reference spread as large
-as its motion blocks ranking. Physical ranking checks fixed-clock frame AE and
+improved measurements. Check clock and wheel issues separately.
+
+Native ranking compares the selected axis and peak changes against three
+control curves. Each step freezes a rectangle around the visible source path.
+Idle, active and end crops contribute separate AE and SSIM losses. Inspect
+`regions` for visibility, changed pixels and overlap with both repeat responses.
+Motion elsewhere cannot replace that evidence. A missing response, a hidden
+subject when the original is visible, or unresolved source variation blocks
+promotion. Inspect the PNGs too. Shared background motion inside a target can
+still change the same pixels.
+
+A jump of at least one viewport on the measured axis stops ranking. For a
+repeating wheel gallery, measure the full cycle independently, including gaps.
+Pin it as `options.wrapPx` in a new reviewed plan for `left` or `top`. Only
+periods larger than the viewport on that axis are supported. The loop removes
+a single confirmed period per jump before interpolation. It retains the raw
+trace and requires matching jump directions and visible evidence. If the
+period is unknown, probe a continuously visible card in a separate plan.
+Keep the original target open.
+
+Physical ranking checks fixed-clock frame AE and
 SSIM, trajectory peaks and wheel onset, retaining the original frame hashes.
 A replacement must improve at least one metric without worsening any other.
 Stop at two consecutive misses or three proposals. Exit 0 indicates a plan

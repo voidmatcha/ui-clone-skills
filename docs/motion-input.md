@@ -43,7 +43,14 @@ candidate visit run in isolated contexts for each experiment.
   array of records like `{"ms":0,"deltaY":100}` with increasing elapsed
   times starting at zero. Inspect delivery and reference jitter separately.
   The recorder estimates the display interval before sending inputs.
-  Each delivery records the scheduled frame and acknowledgement delay.
+  Dispatch uses absolute deadlines on the host clock so a slow frame or a
+  pending acknowledgement cannot delay scheduling the next event. For B and
+  C, submit subsequent events half a measured frame before the target listener
+  timestamp, capped at half the first input gap. Each delivery retains the
+  unchanged target and the command lead in `leadMs`. Inspect
+  `dispatchMs` and `ackDurationMs` separately from `frameMs`, the last renderer
+  frame before receipt relative to the first such frame. The original
+  listener timestamps still determine delivery drift and trajectory error.
   Each wheel receipt includes `cancelable`. A later task reads
   `defaultPrevented` and records the delay from the listener in
   `checkedAfterMs`. Null means the check did not finish. An earlier

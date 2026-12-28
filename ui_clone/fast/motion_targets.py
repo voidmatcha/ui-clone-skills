@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -122,6 +123,11 @@ def route(target: Row) -> Row:
             }
         allowed = {"selector", "width", "height", "durationMs", "readyWaitMs"}
         fields = {"id", "trigger", "selector", "options"}
+        if trigger != "hover" and "wrapPx" in options:
+            period = options["wrapPx"]
+            if type(period) not in (int, float) or not math.isfinite(period) or period <= 0:
+                raise ValueError("review the positive gallery period in CSS pixels")
+            allowed.add("wrapPx")
         deltas = None
         if trigger == "scroll-input":
             # Only one immediate vertical impulse maps losslessly to a native action.
@@ -146,7 +152,9 @@ def route(target: Row) -> Row:
             or target.keys() - fields
             or ("selector" in target and target["selector"] != selector)
             or any(
-                type(v) is not int for k, v in options.items() if k not in {"selector", "inputs"}
+                type(v) is not int
+                for k, v in options.items()
+                if k not in {"selector", "inputs", "wrapPx"}
             )
         ):
             raise ValueError("ambiguous or unsupported native fields")

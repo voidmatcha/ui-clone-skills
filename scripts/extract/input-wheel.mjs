@@ -75,6 +75,33 @@ function stationarySubject(first, samples, wheel) {
   };
 }
 
+// Keep renderer stalls and compositor acknowledgements out of the dispatch clock.
+// The page listener independently records the actual trusted delivery times.
+export async function dispatchWheels(planned, result, send,
+  now = () => performance.now(), sleep = ms => new Promise(resolve => setTimeout(resolve,ms))) {
+  // Replay targets are listener timestamps on frame boundaries. Submit inside
+  // the preceding frame so timer wakeup jitter does not miss that boundary.
+  // Use the same lead on B and C. Never change the requested or observed times.
+  const replay = result.side === 'b' || result.side === 'c';
+  const lead = replay && planned.length > 1 ? Math.min(result.frameIntervalMs/2, planned[1].ms/2) : 0;
+  const pending = [];
+  const origin = now();
+  try {
+    for (const row of planned) {
+      const leadMs = row.ms ? lead : 0;
+      const deadline = origin + row.ms - leadMs;
+      while (now() < deadline) await sleep(Math.ceil(deadline - now()));
+      if (result.issues.length) break;
+      const sent = now();
+      const receipt = {...row, leadMs, dispatchMs:sent-origin};
+      result.deliveries.push(receipt);
+      pending.push(send(row.deltaY).then(() => {
+        receipt.ackDurationMs = now()-sent;
+      }, error => { result.issues.push(error.message); }));
+    }
+  } finally { await Promise.all(pending); }
+}
+
 /** The caller owns fresh navigation, readiness and browser lifecycle. */
 export async function recordWheel(page, options, side, out, inputs = null) {
   const planned = inputs == null ? schedule(options) : inputs.map(row => ({...row}));
@@ -145,6 +172,7 @@ export async function recordWheel(page, options, side, out, inputs = null) {
       state.wheel = event => {
         if (!state.active) return;
         const receipt = {type:'wheel',ms:performance.now()-state.started,eventMs:event.timeStamp-state.started,
+          priorFrameMs:state.lastFrameMs??null,
           deltaY:event.deltaY,deltaX:event.deltaX,deltaMode:event.deltaMode,trusted:event.isTrusted,
           cancelable:event.cancelable,defaultPrevented:null,checkedAfterMs:null};
         state.events.push(receipt);
@@ -170,8 +198,9 @@ export async function recordWheel(page, options, side, out, inputs = null) {
       };
       addEventListener('wheel',state.wheel,{capture:true,passive:true});
       addEventListener('scroll',state.scroll,{capture:true,passive:true});
-      function sample(){
+      function sample(t){
         if(!state.active)return;
+        state.lastFrameMs=t-state.started;
         try{
           const frame=read();state.samples.push(frame);
           if(!state.firstChange&&['opacity','documentTop','left','width','height','transform'].some(k=>frame[k]!==state.first[k])){
@@ -186,43 +215,14 @@ export async function recordWheel(page, options, side, out, inputs = null) {
       window[key]=state;
       return {tag:target.localName,role:target.getAttribute('role'),text:target.textContent.trim().replace(/\s+/g,' '),label:target.getAttribute('aria-label'),alt:target.getAttribute('alt')};
     })(),{key,options});
-    // Dispatch on the nearest available animation frame. Never queue the next
-    // deadline behind the previous compositor acknowledgement.
-    // Preserve a real baseline before the first trusted wheel timestamp.
-    // The response grid below remains on the original listener clock.
+    // Establish a pre-input frame, then send each input at its absolute deadline.
     if (planned.length === 1) await wait(165);
+    await page.evaluate(() => (() => new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('Wheel animation frame clock stalled')),500);
+      requestAnimationFrame(()=>{clearTimeout(timer);resolve();});
+    }))());
     result.deliveries=[];
-    const pending=[];
-    try {
-      for(const row of planned){
-        const tick=await page.evaluate(({key,at,interval}) => (() => new Promise((resolve,reject)=>{
-          const state=window[key];
-          const remaining=state.origin===undefined ? 0 : Math.max(0,at+state.origin-performance.now());
-          let callback;
-          const timer=setTimeout(()=>{
-            cancelAnimationFrame(callback);
-            reject(Error('Wheel animation frame clock stalled'));
-          },remaining+500);
-          function issue(t) {
-            state.origin??=t;
-            if(t-state.origin+interval/2<at){
-              callback=requestAnimationFrame(issue);
-              return;
-            }
-            clearTimeout(timer);
-            resolve({beforeMs:performance.now()-state.started,frameMs:t-state.origin});
-          }
-          callback=requestAnimationFrame(issue);
-        }))(),{key,at:row.ms,interval:result.frameIntervalMs});
-        if(result.issues.length)break;
-        const sent=performance.now();
-        const receipt={...row,...tick};
-        result.deliveries.push(receipt);
-        pending.push(page.mouse.wheel(0,row.deltaY).then(()=>{
-          receipt.ackDurationMs=performance.now()-sent;
-        },error=>{result.issues.push(error.message);}));
-      }
-    } finally { await Promise.all(pending); }
+    await dispatchWheels(planned,result,dy=>page.mouse.wheel(0,dy));
     await wait(options.durationMs+300);
   } catch(error) { result.issues.push(String(error.message||error)); }
   finally {
@@ -240,6 +240,11 @@ export async function recordWheel(page, options, side, out, inputs = null) {
       result.repeatedSampleIndices = observed.repeatedIndices;
       result.issues.push(...data.issues, ...observed.issues);
       const wheels=data.events.filter(e=>e.type==='wheel'),origin=wheels[0]?.ms;
+      // Frame timestamps are observed in the renderer, never inferred from send time.
+      for (const [i,d] of (result.deliveries??[]).entries()) {
+        const first=wheels[0]?.priorFrameMs, frame=wheels[i]?.priorFrameMs;
+        d.frameMs=Number.isFinite(frame)&&Number.isFinite(first)?frame-first:null;
+      }
       result.stationaryWindowSubject = !result.issues.length && wheels.length === planned.length &&
         wheels.every((e,i)=>e.trusted && e.deltaMode===0 && e.deltaY===planned[i].deltaY)
         ? stationarySubject(data.first, observed.samples, wheels[0]) : null;

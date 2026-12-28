@@ -68,8 +68,15 @@ function install({selector, hover, wheelTarget, observe = [], key, pointer}) {
   const read = () => {
     const r = watched.getBoundingClientRect();
     const css = getComputedStyle(watched);
+    let effectiveOpacity = 1;
+    let displayed = css.visibility === 'visible';
+    for (let el=watched; el; el=el.parentElement || el.getRootNode().host) {
+      const style = getComputedStyle(el);
+      effectiveOpacity *= Number(style.opacity);
+      displayed &&= style.display !== 'none' && style.contentVisibility !== 'hidden';
+    }
     return { t: performance.now(), top: r.top, left: r.left, width: r.width, height: r.height,
-      scroll: scrollY, opacity: Number(css.opacity), transform: css.transform, color: css.color,
+      scroll: scrollY, effectiveOpacity, displayed, opacity: Number(css.opacity), transform: css.transform, color: css.color,
       drivers: drivers.map(driverRead), driversTruncated,
       ...(observe.length ? {signals: observe.map(signal)} : {}),
       visibleBox: watched.isConnected && r.width > 0 && r.height > 0 &&

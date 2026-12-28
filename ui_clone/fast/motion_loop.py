@@ -17,12 +17,13 @@ import numpy as np
 from . import input_audit, motion, native_trace
 from .command_inputs import validate_url
 from .motion_targets import read_plan, route
+from .native_region import Curves, inspect_steps
 
 Row = dict[str, Any]
 Scores = dict[str, float]
 
 
-def native_curves(plan: Row) -> list[list[list[float]]]:
+def native_curves(plan: Row, control: Row) -> tuple[str | None, Curves, Scores]:
     report, rows = native_trace.capture(plan)
     if report["status"] != "recorded" or report["warnings"]:
         problems = [*report.get("problems", []), *report["warnings"]]
@@ -33,21 +34,16 @@ def native_curves(plan: Row) -> list[list[list[float]]]:
         expected = plan["candidate" if side == "c" else "reference"]
         if rows[side]["destination"] != expected:
             raise ValueError("Use the reviewed final URL for each visit")
-    return [
-        [
-            native_trace._curve(rows[s]["steps"][i], plan["durationMs"], plan["axis"])[1].tolist()
-            for s in "abc"
-        ]
-        for i in range(len(report["steps"]))
-    ]
+    return inspect_steps(plan, rows, control)
 
 
 def _native_scores(plan: Row, control: Row) -> tuple[str, Scores]:
-    steps = native_curves(plan)
+    state, steps, scores = native_curves(plan, control)
+    if state:
+        return state, {}
     first = "curves" not in control
     if first:
         control["curves"] = steps
-    scores = {}
     inactive = False
     for i, (step, original) in enumerate(zip(steps, control["curves"], strict=True)):
         # Keep one fixed set of comparison curves. No fitting to candidate timing.
@@ -156,6 +152,13 @@ def _protocol(args: argparse.Namespace, target: Row, routing: Row, ref: str) -> 
         plan = native_trace.parse_plan(argv)
     except SystemExit as exc:
         raise ValueError("invalid native settings") from exc
+    if "wrapPx" in options:
+        if (
+            args.axis not in ("left", "top")
+            or options["wrapPx"] <= plan["width" if args.axis == "left" else "height"]
+        ):
+            raise ValueError("wrapPx requires a left or top period larger than the viewport axis")
+        plan["wrapPx"] = options["wrapPx"]
     return dict(plan, axis=args.axis)
 
 
@@ -214,6 +217,11 @@ def _loop(args: argparse.Namespace, data: Row, digest: str) -> Row:
                 state, scores = _input_scores(result, control, i == 0)
             else:
                 state, scores = _native_scores(dict(trial, out=str(folder.resolve())), control)
+                row["regions"] = control.get("lastRegions", [])
+                if state.endswith("-wrap"):
+                    row["nextAction"] = (
+                        "Retain the raw jump. Review the gallery period (wrapPx) or probe a continuously visible card in a separate plan."
+                    )
         except (
             OSError,
             subprocess.SubprocessError,

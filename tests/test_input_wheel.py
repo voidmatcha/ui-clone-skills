@@ -96,8 +96,15 @@ def test_native_wheel_records_trusted_history_and_three_legs(recordings: dict[st
     assert len(row["inputs"]) == len(row["plannedInputs"]) == 21
     assert 0 < row["frameIntervalMs"] <= 100
     assert len(row["deliveries"]) == 21
-    times = [d["frameMs"] for d in row["deliveries"]]
-    assert times[0] == 0 and times == sorted(set(times))
+    sent = [d["dispatchMs"] for d in row["deliveries"]]
+    assert sent == sorted(set(sent))
+    events = [e for e in row["events"] if e["type"] == "wheel"]
+    received = [e["ms"] for e in events]
+    assert received == sorted(set(received)) == [i["ms"] for i in row["inputs"]]
+    # Distinct trusted receipts can share the same preceding renderer frame.
+    frames = [d["frameMs"] for d in row["deliveries"]]
+    assert frames == [e["priorFrameMs"] - events[0]["priorFrameMs"] for e in events]
+    assert frames[0] == 0 < frames[-1] and frames == sorted(frames)
     assert all(d["ackDurationMs"] >= 0 for d in row["deliveries"])
     assert all(isinstance(e["eventMs"], int | float) for e in row["events"] if e["type"] == "wheel")
     assert row["inputs"][0]["ms"] == 0

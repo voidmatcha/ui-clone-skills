@@ -28,7 +28,11 @@ Check the preflight URL, digest and driver. Use `motion-loop PLAN --target ID
 or hover supply the observed axis, pointer, active time and missing dimensions
 and times (see `docs/agent-cli.md`). Use actual document travel for input-audit.
 A locked gallery needs native wheel evidence. A stationary canvas needs draw
-and pixel evidence. Never invent scroll distance.
+and pixel evidence. Never invent scroll distance. For a wrapping track,
+measure its full period including gaps before setting `options.wrapPx`.
+If unknown, measure a continuously visible card separately. Check target
+visibility and pixel changes in `regions` at entry, mid-motion and return.
+A matching position alone cannot justify a repair.
 
 When a source repeat varies, investigate readiness, clock or input delivery
 before changing the clone. For a repeatable mismatch, rerun with the same

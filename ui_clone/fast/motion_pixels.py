@@ -33,27 +33,29 @@ def _pairs(pixels: dict[str, np.ndarray]) -> dict[str, Any]:
     for side in ("a", "b"):
         if np.all(pixels[side] == pixels[side][0, 0]):
             raise ValueError(f"reference {side}: constant image provides no visual evidence")
-    result: dict[str, Any] = {}
-    for first, second in (("a", "b"), ("a", "c"), ("b", "c")):
-        left, right = pixels[first], pixels[second]
-        changed = np.any(left != right, axis=-1)
-        ae = int(np.count_nonzero(changed))
-        if not ae:
-            result[first + second] = {"ae": 0, "ssim": 1.0, "bbox": None}
-            continue
-        ys, xs = np.nonzero(changed)
-        score = structural_similarity(left, right, channel_axis=-1, data_range=255)
-        if not isinstance(score, float | np.floating):
-            raise ValueError("Expected a scalar SSIM without an image or gradient")
-        ssim = float(score)
-        if not math.isfinite(ssim):
-            raise ValueError("SSIM returned a non-finite value")
-        result[first + second] = {
-            "ae": ae,
-            "ssim": ssim,
-            "bbox": [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1],
-        }
-    return result
+    return {
+        a + b: compare_rgb(pixels[a], pixels[b]) for a, b in (("a", "b"), ("a", "c"), ("b", "c"))
+    }
+
+
+def compare_rgb(left: np.ndarray, right: np.ndarray) -> dict[str, Any]:
+    """Measure a matched RGB pair. Callers establish scene or target evidence separately."""
+    changed = np.any(left != right, axis=-1)
+    ae = int(np.count_nonzero(changed))
+    if not ae:
+        return {"ae": 0, "ssim": 1.0, "bbox": None}
+    ys, xs = np.nonzero(changed)
+    score = structural_similarity(left, right, channel_axis=-1, data_range=255)
+    if not isinstance(score, float | np.floating):
+        raise ValueError("Expected a scalar SSIM without an image or gradient")
+    ssim = float(score)
+    if not math.isfinite(ssim):
+        raise ValueError("SSIM returned a non-finite value")
+    return {
+        "ae": ae,
+        "ssim": ssim,
+        "bbox": [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1],
+    }
 
 
 def compare_triplet(

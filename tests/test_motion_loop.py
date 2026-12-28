@@ -153,7 +153,9 @@ def test_bounded_loop(
             ]
         ]
 
-    monkeypatch.setattr(motion_loop, "native_curves", capture)
+    monkeypatch.setattr(
+        motion_loop, "native_curves", lambda plan, control: (None, capture(plan), {})
+    )
     assert run(write(tmp_path, WHEEL), *attempts) == (2 if selected is None else 0)
     report = json.loads((tmp_path / "run/loop.json").read_text())
     assert report["status"] == expected and report["selected"] == selected
