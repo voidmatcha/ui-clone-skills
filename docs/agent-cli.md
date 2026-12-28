@@ -721,6 +721,19 @@ implementation C from trusted input delivery. The recorder retains original
 in a/b/c.json and unmasked PNGs. In `trace.json` inspect AB variation before
 AC and BC. Check start, interior and end errors, estimated speed and
 first crossings on a 20 ms grid. Intervals over 100 ms block interpolation.
+Check `trajectory.<field>.betweenGrid` when a brief movement falls between
+ticks. At a recorded frame time the estimated distances from C to both
+sources can exceed the largest candidate error on the grid (`gridMax`).
+The report keeps the strongest such observation. Each visit shows its
+interpolated value, surrounding frame times and endpoint values. A zero
+anchor uses the last pre-input observation at `beforeMs`.
+
+`bracketGap` measures separation between C's endpoint range and the
+combined source range. The extra inspection hint requires this gap to
+exceed both `gridMax` and the largest source difference across frame
+times and grid ticks (`repeatMax`). Check frame cadence and gallery wraps
+before attributing a difference. Repair ranking still uses the original grid.
+
 PNG brackets describe capture times. They cannot prove actual presentation.
 For sparse traces, `lastObserved` and `lastObservedMs` describe a specific
 observed frame. Do not compare these as equal-time endpoints. A late frame,

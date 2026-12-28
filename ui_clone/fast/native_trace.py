@@ -31,7 +31,7 @@ MAX_GAP_MS = 100  # Same sampling ceiling as input-wheel. Never fill long gaps.
 Row = dict[str, Any]
 
 
-def _curve(step: Row, duration: int, field: str) -> tuple[np.ndarray, np.ndarray]:
+def _samples(step: Row, duration: int, field: str) -> tuple[np.ndarray, np.ndarray]:
     onset = step["events"][0]["t"]
     before = pre_input_frame(step)
     frames = [frame for frame in step["frames"] if frame["t"] > onset]
@@ -44,9 +44,59 @@ def _curve(step: Row, duration: int, field: str) -> tuple[np.ndarray, np.ndarray
     stop = int(np.searchsorted(times, duration)) + 1
     if np.any(np.diff(times[:stop]) <= 0) or np.max(np.diff(times[:stop])) > MAX_GAP_MS:
         raise ValueError("non-monotonic samples or frame gap over 100 ms")
-    grid = np.arange(0, duration, 20)
-    grid = np.append(grid, duration)
-    return grid, np.interp(grid, times[:stop], values[:stop])
+    return times[:stop], values[:stop]
+
+
+def _grid(duration: int) -> np.ndarray:
+    return np.append(np.arange(0, duration, 20), duration)
+
+
+def _curve(step: Row, duration: int, field: str) -> tuple[np.ndarray, np.ndarray]:
+    grid = _grid(duration)
+    return grid, np.interp(grid, *_samples(step, duration, field))
+
+
+def _between_grid(
+    steps: dict[str, Row],
+    samples: dict[str, tuple[np.ndarray, np.ndarray]],
+    grid: np.ndarray,
+    grid_max: float,
+) -> Row | None:
+    """Look for simultaneous differences at frame times omitted by the regular grid."""
+    times = np.unique(np.concatenate([grid, *(samples[s][0] for s in SIDES)]))
+    times = times[times <= grid[-1]]
+    values = {s: np.interp(times, *samples[s]) for s in SIDES}
+    a, b, c = (values[s] for s in SIDES)
+    gap = np.minimum(np.abs(a - c), np.abs(b - c))
+    index = int(np.argmax(gap))
+    if gap[index] <= grid_max:
+        return None
+    at = float(times[index])
+    evidence: Row = {}
+    for side in SIDES:
+        clock, raw = samples[side]
+        right = int(np.searchsorted(clock, at))
+        left = right if clock[right] == at else right - 1
+        evidence[side] = {
+            "value": float(values[side][index]),
+            "bracketMs": [float(clock[left]), float(clock[right])],
+            "bracketValues": [float(raw[left]), float(raw[right])],
+        }
+        if left == 0:
+            step = steps[side]
+            evidence[side]["beforeMs"] = pre_input_frame(step)["t"] - step["events"][0]["t"]
+    # Different frame cadence can make identical jumps look far apart.
+    # Compare the observed endpoints before suggesting a repair.
+    source = evidence["a"]["bracketValues"] + evidence["b"]["bracketValues"]
+    candidate = evidence["c"]["bracketValues"]
+    return {
+        "atMs": at,
+        "samples": evidence,
+        "bracketGap": max(0.0, min(candidate) - max(source), min(source) - max(candidate)),
+        "gridMax": grid_max,
+        "repeatMax": float(np.max(np.abs(a - b))),
+        "bothCandidateErrorsAtLeast": float(gap[index]),
+    }
 
 
 def _timing(grid: np.ndarray, curve: np.ndarray) -> Row:
@@ -74,14 +124,17 @@ def _timing(grid: np.ndarray, curve: np.ndarray) -> Row:
 def trajectories(steps: dict[str, Row], duration: int) -> Row:
     """Compare positions at equal time since trusted delivery. Never phase-shift to improve a score."""
     fields: Row = {}
+    grid = _grid(duration)
     for field in FIELDS:
-        curves = {}
-        for side in SIDES:
-            grid, curves[side] = _curve(steps[side], duration, field)
+        samples = {s: _samples(steps[s], duration, field) for s in SIDES}
+        curves = {s: np.interp(grid, *samples[s]) for s in SIDES}
         pairs: Row = {}
+        grid_max = 0.0
         for pair in PAIRS:
             x, y = pair[0], pair[1]
             error = np.abs(curves[x] - curves[y])
+            if y == "c":
+                grid_max = max(grid_max, float(error.max()))
             worst = int(np.argmax(error[1:-1])) + 1
             pairs[x + y] = {
                 "startError": float(error[0]),
@@ -93,6 +146,8 @@ def trajectories(steps: dict[str, Row], duration: int) -> Row:
                 ),
             }
         fields[field] = {"pairs": pairs, "timing": {s: _timing(grid, curves[s]) for s in SIDES}}
+        if peak := _between_grid(steps, samples, grid, grid_max):
+            fields[field]["betweenGrid"] = peak
     return fields
 
 
@@ -282,6 +337,13 @@ def _inspect(step: Row) -> list[Row]:
     hints: list[Row] = []
     for field, data in step["trajectory"].items():
         pairs = data["pairs"]
+        peak = data.get("betweenGrid")
+        if peak and peak["bracketGap"] > max(peak["repeatMax"], peak["gridMax"]):
+            hints.append({
+                "field": field,
+                "betweenGridMs": peak["atMs"],
+                "inspect": "Check the frame brackets between grid samples. Verify timing on a repeat before attributing a brief excursion.",
+            })
         repeat = pairs["ab"]["worstInteriorError"]
         gap = min(pairs[p]["worstInteriorError"] for p in ("ac", "bc"))
         if gap <= repeat:

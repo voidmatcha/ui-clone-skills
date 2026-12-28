@@ -2,6 +2,10 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Surface brief native motion differences between 20 ms samples. Show
+  the observed frames, interpolation and source variation separately
+  without changing repair scores or QA verdicts.
+
 - Screen nested wrappers, transparent text and generated content before
   ranking native motion repairs. Flag a separate overlapping canvas when
   the DOM target has no apparent paint.

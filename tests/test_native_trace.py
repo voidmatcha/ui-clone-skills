@@ -573,3 +573,74 @@ def test_timing_diagnosis_keeps_original_pixels_and_deadline(
     assert screen["timingFailures"] == {"c": reason}
     assert screen["pixels"]["pairs"]["ac"]["ae"] == 1
     assert screen["captureTimingMs"]["c"]["remaining"] == 270 - bounds[1]
+
+
+@pytest.mark.parametrize("source_jump", [False, True])
+def test_between_grid_excursion_uses_both_repeats_and_exposes_brackets(
+    tmp_path: Path, source_jump: bool
+) -> None:
+    plan, rows = fixture(tmp_path)
+    for side in trace.SIDES:
+        frames = rows[side]["steps"][0]["frames"]
+        # All three visits agree at every regular 20 ms tick on the left axis.
+        if side == "c":
+            frames.insert(1, {**frames[0], "t": 42.5, "left": 85})
+        if side == "b" and source_jump:
+            frames.insert(4, {**frames[3], "t": 100, "left": -90})
+    result = trace.summarize(plan, rows)
+    step = result["steps"][0]
+    left = step["trajectory"]["left"]
+    assert left["pairs"]["ac"]["worstInteriorError"] == 0
+    peak = left["betweenGrid"]
+    assert peak["atMs"] == 32.5
+    assert peak["gridMax"] == 0 and peak["bothCandidateErrorsAtLeast"] == 85
+    assert peak["repeatMax"] == (90 if source_jump else 0)
+    assert peak["bracketGap"] == 85
+    assert peak["samples"]["a"] == {"value": 0, "bracketMs": [20, 40], "bracketValues": [0, 0]}
+    assert peak["samples"]["c"] == {
+        "value": 85, "bracketMs": [32.5, 32.5], "bracketValues": [85, 85]
+    }
+    hints = [h for h in step["hints"] if h.get("field") == "left"]
+    assert len(hints) == (0 if source_jump else 1)
+    assert result["status"] == "recorded" and result["acceptanceEligible"] is False
+    json.dumps(result, allow_nan=False)
+
+
+def test_between_grid_excludes_late_frames_and_shows_the_pre_input_anchor(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    frames = rows["c"]["steps"][0]["frames"]
+    frames.insert(0, {**frames[0], "t": 15, "width": 40})
+    frames[-1]["left"] = 999  # Outside the measured duration.
+    trajectory = trace.summarize(plan, rows)["steps"][0]["trajectory"]
+    assert "betweenGrid" not in trajectory["left"]
+    assert "betweenGrid" not in trajectory["opacity"]
+    peak = trajectory["width"]["betweenGrid"]
+    assert peak["atMs"] == 5
+    assert peak["samples"]["a"] == {
+        "value": 0, "bracketMs": [0, 20], "bracketValues": [0, 0], "beforeMs": -8
+    }
+
+
+def test_between_grid_does_not_combine_mismatches_at_unrelated_times(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    for side, index in (("a", 1), ("b", 4)):
+        frames = rows[side]["steps"][0]["frames"]
+        frames.insert(index, {**frames[index], "t": frames[index]["t"] - 10, "width": 50})
+    trajectory = trace.summarize(plan, rows)["steps"][0]["trajectory"]
+    assert "betweenGrid" not in trajectory["width"]
+
+
+def test_same_jump_with_different_frame_times_is_not_a_repair_hint(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    for side in trace.SIDES:
+        frames = rows[side]["steps"][0]["frames"]
+        for frame in frames:
+            frame["left"] = 100
+        if side == "c":
+            frames.insert(0, {**frames[0], "t": 11})
+    step = trace.summarize(plan, rows)["steps"][0]
+    peak = step["trajectory"]["left"]["betweenGrid"]
+    assert peak["bothCandidateErrorsAtLeast"] == 95
+    assert not any(h.get("field") == "left" for h in step["hints"])
+    assert peak["bracketGap"] == 0
+    assert peak["samples"]["a"]["bracketValues"] == [0, 100]
