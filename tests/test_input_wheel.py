@@ -131,10 +131,15 @@ try{
     continue;
   }
   const inputs=variant==='replay'?results.healthy.inputs:['isolated','gallery','masked'].includes(variant)?[{ms:0,deltaY:500}]:null;
-  results[variant]=await recordWheel(page,options,variant==='replay'?'b':'a',process.env.WHEEL_OUT+'/'+variant,inputs);
+  // Require 21 distinct trusted receipts on ordinary playback. At 30 ms
+  // spacing a short renderer stall can merge adjacent events. Keep that
+  // dense schedule for the independent lost-receipt control.
+  const ordinary=['healthy','replay','blocked','still','hidden'].includes(variant);
+  const settings=ordinary?{...options,durationMs:720}:options;
+  results[variant]=await recordWheel(page,settings,variant==='replay'?'b':'a',process.env.WHEEL_OUT+'/'+variant,inputs);
   results[variant].observers=await page.evaluate(()=>(()=>Object.keys(window).filter(k=>k.startsWith('__uiCloneWheel_')).length)());
   if(variant==='healthy'){
-    try{await recordWheel(page,options,'a',process.env.WHEEL_OUT+'/'+variant,null)}catch(error){results.overwrite=error.message}
+    try{await recordWheel(page,settings,'a',process.env.WHEEL_OUT+'/'+variant,null)}catch(error){results.overwrite=error.message}
   }
   await page.close();
  }
@@ -162,11 +167,23 @@ process.stdout.write(JSON.stringify(results));
     return cast(dict[str, Any], json.loads(result.stdout))
 
 
+def _delivery_evidence(row: dict[str, Any]) -> dict[str, Any]:
+    """Expose the native clocks on CI failures without dumping the full recording."""
+    return {
+        "issues": row["issues"],
+        "frameGapMs": row.get("maxFrameGapMs"),
+        "plannedMs": [e["ms"] for e in row.get("plannedInputs", [])],
+        "dispatchMs": [round(e["dispatchMs"], 1) for e in row.get("deliveries", [])],
+        "received": [(round(e["ms"], 1), e["deltaY"]) for e in row.get("inputs", [])],
+    }
+
+
 def test_native_wheel_records_trusted_history_and_three_legs(recordings: dict[str, Any]) -> None:
     row = recordings["healthy"]
-    assert row["status"] == "observed", row["issues"]
+    assert row["status"] == "observed", _delivery_evidence(row)
     assert row["diagnosticOnly"] and row["driver"] == "native-wheel"
     assert len(row["inputs"]) == len(row["plannedInputs"]) == 21
+    assert [p["ms"] for p in row["plannedInputs"][:7]] == list(range(0, 361, 60))
     assert 0 < row["frameIntervalMs"] <= 100
     assert len(row["deliveries"]) == 21
     sent = [d["dispatchMs"] for d in row["deliveries"]]
@@ -194,7 +211,7 @@ def test_native_wheel_records_trusted_history_and_three_legs(recordings: dict[st
 
 def test_actual_reference_inputs_can_be_replayed(recordings: dict[str, Any]) -> None:
     row = recordings["replay"]
-    assert row["status"] == "observed", row["issues"]
+    assert row["status"] == "observed", _delivery_evidence(row)
     assert row["side"] == "b" and row["receiptMatch"]["paired"]
     assert row["observers"] == 0
     assert row["plannedInputs"] == recordings["healthy"]["inputs"]
@@ -204,6 +221,7 @@ def test_actual_reference_inputs_can_be_replayed(recordings: dict[str, Any]) -> 
 
 def test_lost_input_keeps_raw_frames_without_shifted_pairs(recordings: dict[str, Any]) -> None:
     row = recordings["lost"]
+    assert [p["ms"] for p in row["plannedInputs"][:7]] == list(range(0, 181, 30))
     assert row["status"] == "unmeasurable" and not row["receiptMatch"]["paired"]
     assert row["receiptMatch"]["requested"] == row["receiptMatch"]["dispatched"] == 21
     assert 0 < row["receiptMatch"]["received"] == len(row["inputs"]) < 21

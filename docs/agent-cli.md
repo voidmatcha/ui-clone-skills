@@ -1196,6 +1196,10 @@ untrusted or out-of-order receipts leave the original events intact but
 invalidate dispatch-to-frame pairs. The recorder skips wheel B and C when
 A cannot supply a valid input sequence. A paired sequence alone establishes
 neither a valid target response nor repeatable timing.
+During reanalysis the comparator checks the dispatch log against the plan
+and compares receipt counts with the raw events. When pairing fails, look
+for the affected visit under `wheel.delivery`. Its counts do not establish
+delivery timing. Older recordings may lack dispatch evidence.
 
 QA and completion display `motionReview` separately. The denominator is the
 declared list. An absent or invalid plan leaves coverage unknown. The reviewer

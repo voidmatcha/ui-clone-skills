@@ -47,17 +47,65 @@ def _input(rows: Any) -> list[Record]:
             or abs(row["deltaY"]) > 1000000
             or (i and row["ms"] <= rows[i - 1]["ms"])
         ):
-            raise ValueError("Invalid wheel input timestamps or deltas")
+            raise ValueError(f"Invalid wheel input timestamps or deltas at index {i}")
         result.append({"ms": row["ms"], "deltaY": row["deltaY"]})
     if result[0]["ms"] != 0:
         raise ValueError("First wheel input must be at zero")
     return result
 
 
+def _receipt_history(arm: Record, counts: Record) -> tuple[list[Record], list[Record], list[Record]]:
+    """Retain independent counts even if the first invalid receipt stops scoring."""
+    events = [e for e in arm.get("events", []) if e.get("type") == "wheel"]
+    sent = arm.get("deliveries")
+    plan, recorded = arm.get("plannedInputs"), arm.get("inputs")
+    counts.update(
+        requested=len(plan) if isinstance(plan, list) else None,
+        dispatched=len(sent) if isinstance(sent, list) else None,
+        received=len(events),
+    )
+    planned = _input(plan)
+    if len(events) != len(planned) or (
+        "deliveries" in arm and counts["dispatched"] != len(planned)
+    ):
+        raise ValueError(
+            f"wheel counts differ (requested {len(planned)}, dispatched {counts['dispatched']}, "
+            f"received {len(events)})"
+        )
+    actual = _input(recorded)
+    if len(planned) != len(actual) or any(
+        a["deltaY"] != b["deltaY"] for a, b in zip(planned, actual)
+    ):
+        raise ValueError("wheel receipt sequence differs")
+    if any(
+        e.get("trusted") is not True
+        or e.get("deltaMode") != 0
+        or e.get("ms") != row["ms"]
+        or e.get("deltaY") != row["deltaY"]
+        for e, row in zip(events, actual, strict=True)
+    ):
+        raise ValueError("missing or inconsistent trusted wheel receipts")
+    # Historical recordings may lack dispatch logs. New summaries require
+    # the raw history and cannot supply missing or contradictory evidence.
+    if "deliveries" in arm or "receiptMatch" in arm:
+        if _input(sent) != planned:
+            raise ValueError("wheel dispatch history differs from plan")
+    if "receiptMatch" in arm:
+        summary = arm["receiptMatch"]
+        if (
+            not isinstance(summary, dict)
+            or summary.get("paired") is not True
+            or summary.get("issues") != []
+            or any(type(summary.get(k)) is not int or summary[k] != n for k, n in counts.items())
+        ):
+            raise ValueError("wheel receipt summary contradicts raw evidence")
+    return planned, actual, events
+
+
 def _validate(arms: Record, options: Record, delivery: Record) -> list[str]:
     if set(arms) != set(ARMS):
         raise ValueError("Three wheel recordings are required")
-    reference = _input(arms["a"].get("inputs"))
+    reference: list[Record] = []
     if not arms["a"].get("identity"):
         raise ValueError("Missing wheel subject identity")
     response = []
@@ -68,23 +116,15 @@ def _validate(arms: Record, options: Record, delivery: Record) -> list[str]:
             raise ValueError(f"{side} invalid wheel recording")
         if arm.get("identity") != arms["a"]["identity"]:
             raise ValueError(f"{side} wheel subject identity differs")
-        actual = _input(arm.get("inputs"))
-        planned = _input(arm.get("plannedInputs"))
-        if side != "a" and planned != reference:
+        delivery[side] = {}
+        try:
+            planned, actual, wheels = _receipt_history(arm, delivery[side])
+        except ValueError as exc:
+            raise ValueError(f"{side} {exc}") from exc
+        if side == "a":
+            reference = actual
+        elif planned != reference:
             raise ValueError(f"{side} did not replay the actual reference inputs")
-        if len(planned) != len(actual) or any(
-            a["deltaY"] != b["deltaY"] for a, b in zip(planned, actual)
-        ):
-            raise ValueError(f"{side} wheel receipt sequence differs")
-        wheels = [e for e in arm.get("events", []) if e.get("type") == "wheel"]
-        if len(wheels) != len(actual) or any(
-            e.get("trusted") is not True
-            or e.get("deltaMode") != 0
-            or e.get("ms") != row["ms"]
-            or e.get("deltaY") != row["deltaY"]
-            for e, row in zip(wheels, actual)
-        ):
-            raise ValueError(f"{side} missing or inconsistent trusted wheel receipts")
         error = max(abs(a["ms"] - b["ms"]) for a, b in zip(planned, actual))
         delivery[side] = {"maxErrorMs": error, "inputs": len(actual)}
         if len(wheels) == 1 and isinstance(arm.get("eventClockSamples"), list):

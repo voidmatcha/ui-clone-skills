@@ -67,6 +67,46 @@ def test_same_trajectories_keep_no_motion_on_return_separate() -> None:
     assert result["diagnosticOnly"] and not result["acceptanceEligible"]
 
 
+@pytest.mark.parametrize(
+    "defect",
+    ["dropped", "delta", "plan", "missing", "summary", "unpaired", "clock", "merged"],
+)
+def test_dispatch_history_must_support_receipt_pairing(defect: str) -> None:
+    arms, options = fixture()
+    arm = arms["b"]
+    arm["deliveries"] = copy.deepcopy(arm["plannedInputs"])
+    arm["receiptMatch"] = dict(requested=6, dispatched=6, received=6, paired=True, issues=[])
+    assert compare_wheel(arms, options)["status"] == "observed"
+    if defect == "dropped":
+        del arm["deliveries"][2]
+    elif defect == "delta":
+        arm["deliveries"][2]["deltaY"] += 1
+    elif defect == "plan":
+        arm["deliveries"][2]["ms"] += 1
+    elif defect == "missing":
+        del arm["deliveries"]
+    elif defect == "summary":
+        arm["receiptMatch"]["received"] = 5
+    elif defect == "unpaired":
+        arm["receiptMatch"]["paired"] = False
+    elif defect == "clock":
+        arm["inputs"][2]["ms"] = arm["events"][2]["ms"] = 100
+    elif defect == "merged":
+        del arm["inputs"][2], arm["events"][2]
+    before = copy.deepcopy(arms)
+    result = compare_wheel(arms, options)
+    assert arms == before
+    assert result["status"] == "unmeasurable" and not result["peaks"]
+    assert result["issues"][0].startswith("b ")
+    if defect in ("dropped", "merged", "clock"):
+        counts = result["delivery"]["b"]
+        assert counts["requested"] == 6 and counts["dispatched"] == (5 if defect == "dropped" else 6)
+        assert counts["received"] == (5 if defect == "merged" else 6)
+        assert "maxErrorMs" not in counts
+    if defect == "clock":
+        assert "index 2" in result["issues"][0]
+
+
 def test_wheel_travel_intervals_are_local_to_each_leg() -> None:
     arms, options = fixture()
     result = compare_wheel(arms, options)

@@ -2,6 +2,10 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Check saved wheel dispatches and receipt counts against the raw input
+  plan during reanalysis. Name the affected visit and retain counts when
+  timing cannot be measured.
+
 - Flag competing text transitions and disjoint dwell intervals for review
   even when rendered text passes. Keep sample indices and timing evidence
   in the text artifact without changing QA verdicts.
