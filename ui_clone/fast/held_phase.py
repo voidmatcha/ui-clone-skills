@@ -1,0 +1,175 @@
+"""Conservative sampled timeline alignment for held-clock diagnostics."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+Compare = Callable[[Path, Path], dict[str, Any]]
+VISITS = ("ref-1", "ref-2", "impl-1", "impl-2")
+
+
+def _finite(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _match(pair: dict[str, Any]) -> bool:
+    return (
+        _finite(pair.get("ssim"))
+        and _finite(pair.get("diffFraction"))
+        and 0.99 <= pair["ssim"] <= 1
+        and 0 <= pair["diffFraction"] <= 0.005
+    )
+
+
+def diagnose(rows: list[dict[str, Any]], same_random: bool, compare: Compare) -> dict[str, Any]:
+    """Require one unique constant time offset across stable, visibly changing samples.
+
+    The sign of the offset is implementation time minus reference time. Positive
+    values mean the implementation reached the sampled states later. A result
+    describes only the recorded times and never changes their causes or grades.
+    """
+    base = {"diagnosticOnly": True, "acceptanceEligible": False, "status": "unresolved"}
+    if not same_random:
+        return {**base, "reason": "same random numbers were not requested"}
+    timeline: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        moment = re.fullmatch(r"intro (\d+) ms", str(row.get("moment", "")))
+        if not moment:
+            continue
+        at = int(moment[1])
+        if at in timeline:
+            return {**base, "reason": "duplicate intro moment"}
+        timeline[at] = row
+    if not 5 <= len(timeline) <= 8:
+        return {**base, "reason": "requires five through eight intro moments"}
+    for row in timeline.values():
+        visits = row.get("visits") or {}
+        same = row.get("samePage") or {}
+        if (
+            row.get("problems") != []
+            or not all((visits.get(name) or {}).get("file") for name in VISITS)
+            or not all(_match(same.get(side) or {}) for side in ("reference", "implementation"))
+        ):
+            return {
+                **base,
+                "reason": "an intro moment has unreliable repeat visits or capture conditions",
+            }
+    times = sorted(timeline)
+    cache: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def measure(left: int, lname: str, right: int, rname: str) -> dict[str, Any]:
+        a = str(timeline[left]["visits"][lname]["file"])
+        b = str(timeline[right]["visits"][rname]["file"])
+        key = (a, b) if a <= b else (b, a)
+        if key not in cache:
+            cache[key] = compare(Path(a), Path(b))
+        return cache[key]
+
+    try:
+        # Repeated pictures or a two-state cycle cannot identify a unique phase.
+        def distinct_states(sample: list[int], side: str) -> bool:
+            distinct: list[int] = []
+            for at in sample:
+                changes = [measure(at, side, other, side) for other in distinct]
+                if all(
+                    _finite(item.get("ssim"))
+                    and _finite(item.get("diffFraction"))
+                    and -1 <= item["ssim"] < 0.97
+                    and 0.02 < item["diffFraction"] <= 1
+                    and _finite(item.get("changedPixels"))
+                    and item["changedPixels"] > 0
+                    for item in changes
+                ):
+                    distinct.append(at)
+                    if len(distinct) >= 3:
+                        return True
+            return False
+
+        if not all(distinct_states(times, side) for side in ("ref-1", "impl-1")):
+            return {**base, "reason": "fewer than three visibly distinct states on each side"}
+        offsets = sorted({right - left for left in times for right in times})
+        candidates = []
+        for delta in offsets:
+            pairs = [(at, at + delta) for at in times if at + delta in timeline]
+            if len(pairs) < max(3, math.ceil(0.6 * len(times))):
+                continue
+            if not (
+                distinct_states([left for left, _right in pairs], "ref-1")
+                and distinct_states([right for _left, right in pairs], "impl-1")
+            ):
+                continue
+            if all(
+                _match(measure(left, lname, right, rname))
+                for left, right in pairs
+                for lname in VISITS[:2]
+                for rname in VISITS[2:]
+            ):
+                candidates.append((delta, pairs))
+    except (OSError, ValueError, TypeError) as exc:
+        return {**base, "reason": "could not compare timeline images", "error": str(exc)}
+    if not candidates:
+        return {**base, "reason": "no constant offset explains all overlapping sampled moments"}
+    if len(candidates) != 1:
+        return {
+            **base,
+            "status": "ambiguous",
+            "reason": "several constant offsets fit the sampled moments",
+            "candidateOffsetsMs": [offset for offset, _pairs in candidates],
+        }
+    delta, pairs = candidates[0]
+    return {
+        **base,
+        "status": "constant-offset" if delta else "aligned-at-sampled-times",
+        "implementationOffsetMs": delta,
+        "matchedSamples": len(pairs),
+        "totalSamples": len(times),
+        "matchedMoments": [
+            {"referenceMs": left, "implementationMs": right} for left, right in pairs
+        ],
+        "reason": "one constant offset fits every overlapping sampled moment across both repeat visits",
+    }
+
+
+def random_activity(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compare sampled call counts. Neither counts nor deltas identify random values."""
+    base = {"diagnosticOnly": True, "acceptanceEligible": False, "status": "unavailable"}
+    samples: dict[int, list[int]] = {}
+    for row in rows:
+        match = re.fullmatch(r"intro (\d+) ms", str(row.get("moment", "")))
+        if not match:
+            continue
+        at = int(match[1])
+        visits = row.get("visits") or {}
+        if at in samples or row.get("problems") != []:
+            return base
+        counts: list[int] = []
+        for name in VISITS:
+            count = (visits.get(name) or {}).get("randomCalls")
+            if type(count) is not int or count < 0:
+                return base
+            counts.append(count)
+        samples[at] = counts
+    if len(samples) < 2:
+        return base
+    times = sorted(samples)
+    if any(a != b or c != d for a, b, c, d in samples.values()):
+        return {**base, "status": "unstable-repeats"}
+    first = {}
+    deltas = {}
+    for side, index in (("reference", 0), ("implementation", 2)):
+        counters = [samples[t][index] for t in times]
+        first[side] = counters[0]
+        increments = [b - a for a, b in zip(counters, counters[1:], strict=False)]
+        if min(increments) < 0:
+            return base
+        deltas[side] = increments
+    status = "equal-counts"
+    if deltas["reference"] != deltas["implementation"]:
+        status = "different-increments"
+    elif first["reference"] != first["implementation"]:
+        status = "different-start-counts"
+    return {**base, "status": status, "timesMs": times, "firstCounts": first, "deltas": deltas}

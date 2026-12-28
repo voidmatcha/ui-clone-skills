@@ -296,3 +296,100 @@ def test_software_webgl_is_named_without_changing_the_result(tmp_path: Path, web
     assert (report["status"], report["problems"]) == before[:2]
     assert report["webgl"] == webgl
     assert len(report["warnings"]) - before[2] == int(warned)
+
+
+def observed_plan(tmp_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    plan, rows = fixture(tmp_path)
+    plan.update(observe=[".caption", ".project"], wheelTarget=".deck")
+    for row in rows.values():
+        row["initial"]["wheelIdentity"] = {"tag": "SECTION", "role": "region"}
+        step = row["steps"][0]
+        step["events"][0]["hit"] = True
+        for frame in [step["before"], *step["frames"]]:
+            name = "home" if frame["t"] < 100 else "first" if frame["t"] < 250 else "next"
+            frame["signals"] = [{"text": "Play tape"}, {"href": "/" + name}]
+    return plan, rows
+
+
+def test_canvas_sequence_finds_wrong_middle_project_even_with_same_end(tmp_path: Path) -> None:
+    plan, rows = observed_plan(tmp_path)
+    rows["c"]["steps"][0]["frames"][6]["signals"][1]["href"] = "/other"
+    report = trace.summarize(plan, rows)
+    assert report["status"] == "recorded"
+    assert not report["acceptanceEligible"]
+    caption, project = report["steps"][0]["observations"]
+    assert caption["order"] == "unchanged"
+    assert project["order"] == "different"
+    assert project["sequences"]["c"][-1]["value"] == {"href": "/next"}
+    assert project["sequences"]["c"][2]["ms"] == 140
+
+
+def test_same_order_preserves_delay_and_reference_variation(tmp_path: Path) -> None:
+    plan, rows = observed_plan(tmp_path)
+    rows["c"]["steps"][0]["frames"][4]["signals"][1]["href"] = "/home"
+    result = trace.summarize(plan, rows)["steps"][0]["observations"][1]
+    assert result["order"] == "same-order"
+    assert [result["sequences"][s][1]["ms"] for s in trace.SIDES] == [100, 100, 120]
+    rows["b"]["steps"][0]["frames"][8]["signals"][1]["href"] = "/alternate"
+    assert trace.summarize(plan, rows)["steps"][0]["observations"][1]["order"] == "reference-varies"
+
+
+@pytest.mark.parametrize("bad", ["missed-wheel", "gapped", "missing", "ambiguous", "late-png"])
+def test_observation_requires_trusted_evidence(tmp_path: Path, bad: str) -> None:
+    plan, rows = observed_plan(tmp_path)
+    step = rows["c"]["steps"][0]
+    if bad == "missed-wheel":
+        step["events"][0]["hit"] = False
+    elif bad == "gapped":
+        del step["frames"][2:12]
+    elif bad == "missing":
+        del step["frames"][9]["signals"]
+    elif bad == "ambiguous":
+        step["frames"][10]["signals"][0] = None
+    else:
+        step["shots"]["end"][1] += 500
+    report = trace.summarize(plan, rows)
+    assert report["status"] == "incomplete"
+    if bad == "late-png":
+        assert report["steps"][0]["observations"][1]["order"] == "same-order"
+    else:
+        assert "observations" not in report["steps"][0]
+
+
+def test_reviewed_wheel_target_and_observer_bounds() -> None:
+    base = ["https://ref.test", "http://impl.test", "--selector", "canvas", "--out", "never"]
+    flags = ["--wheel=200", "--wheel-target", ".deck", "--observe", ".name"]
+    assert trace.parse_plan(base + flags)["observe"] == [".name"]
+    for extra in (["--hover", "a", "--wheel-target", "b"], flags + ["--observe", " "],
+                  flags + ["--observe", ".name"], flags + ["--observe", "b", "--observe", "c", "--observe", "d"]):
+        with pytest.raises(SystemExit):
+            trace.parse_plan(base + extra)
+
+
+def test_observation_keeps_immediate_post_input_state_on_coarse_clock(tmp_path: Path) -> None:
+    plan, rows = observed_plan(tmp_path)
+    step = rows["c"]["steps"][0]
+    step["events"][0]["framesBefore"] = 1
+    step["frames"][:0] = [
+        {**step["before"], "t": 10, "signals": [{"text": text}, {"href": "/home"}]}
+        for text in ("Play tape", "Wrong tape")
+    ]
+    caption = trace.summarize(plan, rows)["steps"][0]["observations"][0]
+    assert caption["order"] == "different"
+    assert caption["sequences"]["c"][1] == {"ms": 0, "value": {"text": "Wrong tape"}}
+
+
+def test_faster_png_is_opt_in_and_keeps_the_capture_deadline(tmp_path: Path) -> None:
+    plan, rows = fixture(tmp_path)
+    assert plan["fastPng"] is False
+    args = [plan["reference"], plan["candidate"], "--selector", "#box", "--wheel=200",
+            "--fast-png", "--out", str(tmp_path)]
+    plan["fastPng"] = trace.parse_plan(args)["fastPng"]
+    result = trace.summarize(plan, rows)
+    assert result["pngEncoding"] == "cdp-optimize-for-speed"
+    assert result["status"] == "recorded"
+    rows["a"]["steps"][0]["shots"]["active"][1] = 271
+    result = trace.summarize(plan, rows)
+    assert result["status"] == "incomplete"
+    assert result["steps"][0]["active"]["timingValid"] is False
+    assert not result["acceptanceEligible"]

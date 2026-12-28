@@ -27,10 +27,18 @@ for missed intros and `UI_CLONE_OBSERVED_SCROLL=1` for observed uncaptured scrol
 Missing/malformed `motion.json` or unclassified IO/WAAPI remains incomplete.
 Scroll compares settled/pin intervals; splash uses timed video. Distribution cannot
 rescue temporal SSIM. Random physics requires repeated references; structure alone
-cannot establish random trajectory parity.
+cannot establish random trajectory parity. For a suspected delay, use
+`held --same-random` with five to eight evenly spaced `--intro` times.
+Compare `randomActivity` with `phaseAlignment`. Equal call counts cannot
+prove equal draws. Keep the original timestamps and scores.
 
 For fixed scrollY or a transparent canvas control, trace a reviewed input first:
 `python -m ui_clone.fast native-trace <url> <impl-url> --selector <moving-css> --wheel=450,-450 --out <new-dir>`.
+For canvas reels, add `--wheel-target <receiver-css>` and
+`--observe <active-link-css>`. Inspect the intermediate link order even
+when the final titles agree. This does not verify the rendered canvas.
+For late PNGs, retry with `--fast-png` in a fresh directory and check
+the same timing window.
 Use `--hover <control-css>` instead of wheel for entry and return. Compare
 reference repeats, intermediate timing and unmasked pixels. This diagnostic
 cannot close a recording.

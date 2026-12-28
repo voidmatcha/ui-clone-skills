@@ -24,6 +24,8 @@ import numpy as np
 from PIL import Image
 
 from ui_clone.fast import scroll_driver
+from ui_clone.fast.held_phase import diagnose as diagnose_phase
+from ui_clone.fast.held_phase import random_activity
 from ui_clone.fast.qa_compare import (
     DEFAULT_SLICE_THRESHOLD,
     DEFAULT_SSIM_THRESHOLD,
@@ -313,6 +315,18 @@ def markdown(report: dict[str, Any]) -> str:
         lines.append(f"| {row['moment']} | {row['cause']}: {row['explanation']} | {pair['ssim']}, {pair['changedPixels']}{place} "
                      f"| reference {own['reference']['ssim']}, implementation {own['implementation']['ssim']} |")
         lines.extend(f"| | {problem} | | |" for problem in row["problems"])
+    phase = report.get("phaseAlignment")
+    if phase:
+        lines += ["", f"Sampled intro phase: {phase['status']}. {phase['reason']}."]
+        if phase.get("implementationOffsetMs") is not None:
+            lines.append(f"Implementation time minus reference time: {phase['implementationOffsetMs']} ms, "
+                         f"{phase['matchedSamples']}/{phase['totalSamples']} moments. Diagnostic only.")
+    activity = report.get("randomActivity")
+    if activity:
+        lines += ["", f"Random calls — {activity['status']}. Counts do not identify the values drawn."]
+        for side, count in activity.get("firstCounts", {}).items():
+            lines.append(f"- {side} started at {count} calls at {activity['timesMs'][0]} ms, "
+                         f"then added {activity['deltas'][side]} between samples.")
     boxes = Counter(tuple(row["heldPair"]["box"]) for row in report["slices"] if row["cause"].startswith("clone") and row["heldPair"]["box"])
     box, places = boxes.most_common(1)[0] if boxes else ((), 0)
     if places >= SAME_PLACE_ROWS:
@@ -421,6 +435,9 @@ def main(argv: list[str] | None = None, *, quiet: bool = False) -> int:
     report = {"schemaVersion": 1, "diagnosticOnly": True, "acceptanceEligible": False, "refUrl": args.ref_url, "implUrl": args.impl_url,
               "scrollContainer": args.scroll_container, "axis": args.axis,
               "width": args.width, "height": args.height, "sameRandom": args.same_random, "movingMs": moving_ms, "slices": rows}
+    if args.same_random and args.intro:
+        report["phaseAlignment"] = diagnose_phase(rows, args.same_random, compare)
+        report["randomActivity"] = random_activity(rows)
     (out / "held.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     text = markdown(report)
     (out / "held.md").write_text(text, encoding="utf-8")

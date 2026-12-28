@@ -11,7 +11,7 @@ const { chromium, playwrightVersion } = loadMotionRuntime();
 const browser = await chromium.launch({ executablePath: process.env.UI_CLONE_CHROMIUM_PATH ||
   undefined, ...(process.env.UI_CLONE_CHROMIUM_PATH ? {} : { channel: process.env.UI_CLONE_BROWSER_CHANNEL || 'chrome' }) });
 
-function install({selector, hover, key, pointer}) {
+function install({selector, hover, wheelTarget, observe = [], key, pointer}) {
   const one = css => {
     const nodes = document.querySelectorAll(css);
     if (nodes.length !== 1) throw Error('Expected exactly one match for ' + css);
@@ -19,6 +19,20 @@ function install({selector, hover, key, pointer}) {
   };
   const watched = one(selector);
   const subject = hover ? one(hover) : null;
+  const receiver = wheelTarget ? one(wheelTarget) : subject;
+  // A carousel may replace a caption node at each step. Re-resolve its selector
+  // and reject ambiguous or oversized values instead of comparing prefixes.
+  const signal = selector => {
+    const matches = document.querySelectorAll(selector);
+    if (matches.length !== 1) return null;
+    const el = matches[0];
+    const values = {text: (el.innerText ?? el.textContent ?? '').trim()};
+    for (const name of ['href','aria-label','aria-current','aria-selected','aria-pressed','aria-expanded','data-state']) {
+      if (el.hasAttribute(name)) values[name] = el.getAttribute(name);
+    }
+    return Object.values(values).some(value => value.length > 512) ? null : values;
+  };
+  observe.forEach(one);
   // Observe both the sampled box and the actual input owner's composed ancestor chain.
   // Reading computed state does not replace native wheel delivery or assign scroll offsets.
   const drivers = [], seen = new Set();
@@ -57,6 +71,7 @@ function install({selector, hover, key, pointer}) {
     return { t: performance.now(), top: r.top, left: r.left, width: r.width, height: r.height,
       scroll: scrollY, opacity: Number(css.opacity), transform: css.transform, color: css.color,
       drivers: drivers.map(driverRead), driversTruncated,
+      ...(observe.length ? {signals: observe.map(signal)} : {}),
       visibleBox: watched.isConnected && r.width > 0 && r.height > 0 &&
         r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth };
   };
@@ -77,7 +92,7 @@ function install({selector, hover, key, pointer}) {
     if (state.events.length >= 8) { issue('extra input events'); return; }
     state.events.push({t: performance.now(), framesBefore: state.frames.length, eventTime: event.timeStamp, trusted: event.isTrusted,
       type: event.type, x: event.clientX, y: event.clientY,
-      delta: event.deltaY, mode: event.deltaMode, hit: subject ? event.composedPath().includes(subject) : null});
+      delta: event.deltaY, mode: event.deltaMode, hit: receiver ? event.composedPath().includes(receiver) : null});
   }, {capture:true, passive:true});
   const identity = el => ({tag: el.tagName, id: el.id, role: el.getAttribute('role')});
   state.start = entering => {
@@ -91,6 +106,7 @@ function install({selector, hover, key, pointer}) {
     state.active = false;
     cancelAnimationFrame(state.raf);
     if (watched !== one(selector) || (subject && subject !== one(hover))) issue('target changed');
+    if (wheelTarget && receiver !== one(wheelTarget)) issue('wheel receiver changed');
     if (document.fonts.status !== 'loaded') issue('fonts pending');
     return { frames: state.frames, events: state.events, problems: state.problems };
   };
@@ -109,6 +125,7 @@ function install({selector, hover, key, pointer}) {
     if (parent.scrollLeft || parent.scrollTop) offsets.push([parent.scrollLeft,parent.scrollTop]);
   }
   return { point, offsets, identity: identity(watched),
+    ...(wheelTarget ? {wheelIdentity: identity(receiver)} : {}),
     hoverIdentity: subject && {...identity(subject), name:(subject.getAttribute('aria-label') ||
       subject.textContent || '').replace(/\s+/g,' ').trim().slice(0,256), opacity:getComputedStyle(subject).opacity},
     start:read(), fonts:document.fonts.status, visibility:document.visibilityState };
@@ -134,11 +151,31 @@ async function visit(side,url) {
     }
     await page.waitForTimeout(300);
     row.destination = page.url();
-    row.initial = await page.evaluate(install,{selector:plan.selector, hover:plan.hover, key, pointer:plan.pointer});
+    row.initial = await page.evaluate(install,{selector:plan.selector, hover:plan.hover,
+      wheelTarget:plan.wheelTarget, observe:plan.observe, key, pointer:plan.pointer});
     const now = () => page.evaluate(() => performance.now());
+    const cdp = plan.fastPng ? await context.newCDPSession(page) : null;
     const picture = async name => {
       const start = await now();
-      await page.screenshot({path:path.join(plan.out,side+'-'+name+'.png'), timeout:15000});
+      const file = path.join(plan.out,side+'-'+name+'.png');
+      if (cdp) {
+        // Keep the entire encode, transfer and write inside the measured window.
+        let timer;
+        try {
+          const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(Error('PNG capture timed out')), 15000);
+          });
+          const {data} = await Promise.race([
+            cdp.send('Page.captureScreenshot', {format:'png', optimizeForSpeed:true}),
+            timeout,
+          ]);
+          fs.writeFileSync(file, Buffer.from(data, 'base64'), {flag:'wx'});
+        } finally {
+          clearTimeout(timer);
+        }
+      } else {
+        await page.screenshot({path:file, timeout:15000});
+      }
       return [start,await now()];
     };
     row.idle = await picture('idle');

@@ -601,12 +601,39 @@ pages first, such as a consent button. The exit code is 0 for `conditions`, 3 fo
 2 for `not-held`, and 1 when the pages could not be read. The command explains a slice. It
 changes no QA score, verdict or completion.
 
+To investigate a timing shift, use `held` with
+`--same-random --intro 100,300,500,700,900,1100`. In `held.json`,
+`randomActivity` compares the first call counts and subsequent increments.
+Matching counts cannot establish identical draws. With five to eight stable
+intro samples, `phaseAlignment` looks for one constant offset across all
+repeat pairings. At least 60% of samples and three visibly distinct states
+must overlap. Positive offsets mean the implementation reaches the sampled
+states later. Ambiguous or unresolved results do not identify a delay.
+These diagnostics leave original timestamps and slice scores intact.
+
 ### Trace real input and intermediate motion
 
 ```bash
 python -m ui_clone.fast native-trace <ref-url> <impl-url> --selector '#work' --wheel=450,900,-450 --pointer 820,610 --out <new-dir>
 python -m ui_clone.fast native-trace <ref-url> <impl-url> --selector canvas --hover '#about' --ready-ms 8000 --out <new-dir>
 ```
+
+For a canvas reel, add `--wheel-target '#deck'` to require delivery through
+that element and `--observe '.active-title'` to record the associated text,
+link and state attributes. Choose up to three unique observation selectors.
+In `trace.json`, inspect each step's `observations` for changes between the
+initial and final state. Each sequence records time from input delivery.
+`reference-varies` means the two originals disagreed on state order.
+`same-order` cannot establish matching timing, visibility or canvas pixels.
+A missing or ambiguous element or a value over 512 characters makes the
+observation incomplete.
+
+If PNG encoding exceeds the timing window, retry with `--fast-png` in a
+new directory. This requests Chromium's experimental
+[`optimizeForSpeed`](https://chromedevtools.github.io/devtools-protocol/tot/Page/#method-captureScreenshot)
+for lossless viewport PNGs. Files may be larger. The same deadline covers
+capture, encoding, transfer and disk writes. Check `timingValid` and the
+recorded intervals even with this option.
 
 Use this supplemental diagnostic when a page transforms content at fixed
 `scrollY`, when a transparent control drives canvas pixels, or when two

@@ -93,6 +93,41 @@ def trajectories(steps: dict[str, Row], duration: int) -> Row:
     return fields
 
 
+def _sequences(steps: dict[str, Row], selectors: list[str], duration: int) -> list[Row]:
+    """Compress discrete DOM states on the validated input clock, without interpolation."""
+    result: list[Row] = []
+    for index, selector in enumerate(selectors):
+        sequences: dict[str, list[Row]] = {}
+        for side, step in steps.items():
+            onset = step["events"][0]["t"]
+            count = step["events"][0].get("framesBefore")
+            samples = [pre_input_frame(step)]
+            for i, frame in enumerate(step["frames"]):
+                delivered = frame["t"] == onset and type(count) is int and 0 <= count <= i
+                if delivered or onset < frame["t"] <= onset + duration:
+                    samples.append(frame)
+            changes: list[Row] = []
+            for frame in samples:
+                values = frame.get("signals")
+                if not isinstance(values, list) or len(values) != len(selectors):
+                    raise ValueError(f"{side}: missing observation sample")
+                value = values[index]
+                if not isinstance(value, dict) or not value or not all(isinstance(v, str) for v in value.values()):
+                    raise ValueError(f"{side}: unavailable, ambiguous or oversized observation for {selector}")
+                if not changes or changes[-1]["value"] != value:
+                    changes.append({"ms": max(0, frame["t"] - onset), "value": value})
+            sequences[side] = changes
+        a, b, c = ([entry["value"] for entry in sequences[side]] for side in SIDES)
+        if a != b:
+            order = "reference-varies"
+        elif a != c:
+            order = "different"
+        else:
+            order = "unchanged" if len(a) == 1 else "same-order"
+        result.append({"selector": selector, "order": order, "sequences": sequences})
+    return result
+
+
 def _validate_step(plan: Row, index: int, rows: dict[str, Row]) -> list[str]:
     issues: list[str] = []
     intervals = []
@@ -118,6 +153,8 @@ def _validate_step(plan: Row, index: int, rows: dict[str, Row]) -> list[str]:
                 or event["delta"] != plan["wheel"][index]
             ):
                 issues.append(f"{side}: wheel delivery differs")
+            if plan.get("wheelTarget") and event.get("hit") is not True:
+                issues.append(f"{side}: wheel missed the declared target")
         if [event["x"], event["y"]] != point:
             issues.append(f"{side}: pointer moved away from planned point")
         if index and len(row["steps"][index - 1]["events"]) == 1:
@@ -242,6 +279,7 @@ def summarize(plan: Row, rows: dict[str, Row]) -> Row:
     steps: list[Row] = []
     report: Row = {
         "schemaVersion": 1,
+        "pngEncoding": "cdp-optimize-for-speed" if plan.get("fastPng") else "playwright",
         "diagnosticOnly": True,
         "acceptanceEligible": False,
         "status": "incomplete",
@@ -260,8 +298,13 @@ def summarize(plan: Row, rows: dict[str, Row]) -> Row:
         initial = rows[s]["initial"]
         if initial["visibility"] != "visible" or initial["fonts"] != "loaded":
             problems.append(f"{s}: foreground or font readiness not established")
-        for key in ("identity", "hoverIdentity"):
-            if initial[key] != rows["a"]["initial"][key]:
+        for key in ("identity", "hoverIdentity", "wheelIdentity"):
+            if key == "wheelIdentity" and not plan.get("wheelTarget"):
+                continue
+            if key == "wheelIdentity" and not initial.get(key):
+                problems.append(f"{s}: missing wheel target identity")
+                continue
+            if initial[key] != rows["a"]["initial"].get(key):
                 if s == "c":
                     warnings.append(
                         f"c: different {key}. Confirm the intended counterpart before interpreting the trace."
@@ -298,6 +341,8 @@ def summarize(plan: Row, rows: dict[str, Row]) -> Row:
             continue
         try:
             step["trajectory"] = trajectories(group, plan["durationMs"])
+            if plan.get("observe"):
+                step["observations"] = _sequences(group, plan["observe"], plan["durationMs"])
         except ValueError as exc:
             reasons.append(str(exc))
         for label, ms in (("active", plan["activeMs"]), ("end", plan["durationMs"])):
@@ -355,6 +400,11 @@ def parse_plan(argv: list[str] | None) -> Row:
     parser.add_argument(
         "--pointer", help="Initial viewport x,y, default center for wheel or 0,0 for hover"
     )
+    parser.add_argument("--fast-png", action="store_true", dest="fastPng",
+                        help="Request faster lossless PNG encoding in Chromium without changing capture deadlines")
+    parser.add_argument("--wheel-target", dest="wheelTarget", help="Unique CSS receiver required in the wheel event path")
+    parser.add_argument("--observe", action="append", default=[],
+                        help="Observe ordered text, link and state changes at a unique CSS selector (up to three)")
     parser.add_argument(
         "--align-hover",
         dest="alignHover",
@@ -368,6 +418,10 @@ def parse_plan(argv: list[str] | None) -> Row:
     parser.add_argument("--duration-ms", dest="durationMs", type=int, default=1600)
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
+    if args.wheelTarget is not None and args.wheel is None:
+        parser.error("--wheel-target requires --wheel")
+    if len(args.observe) > 3 or len(set(map(str.strip, args.observe))) != len(args.observe):
+        parser.error("Use at most three distinct observation selectors")
     if args.alignHover and not args.hover:
         parser.error("--align-hover requires --hover")
     for url in (args.reference, args.candidate):
@@ -384,7 +438,7 @@ def parse_plan(argv: list[str] | None) -> Row:
             parser.error("Use HTTP(S) URLs without credentials")
     if any(
         not value.strip() or len(value) > 4096
-        for value in (args.selector, args.hover)
+        for value in (args.selector, args.hover, args.wheelTarget, *args.observe)
         if value is not None
     ):
         parser.error("Expected a nonempty selector up to 4096 characters")

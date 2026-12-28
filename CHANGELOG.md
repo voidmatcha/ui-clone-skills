@@ -2,6 +2,11 @@
 
 ## [0.9.3] - 2026-12-26
 
+- Diagnose constant intro delays separately from random call counts across
+  repeat visits. Trace wheel delivery and intermediate text, link and state
+  changes on canvas controls. Offer faster lossless PNG encoding for late
+  screenshots. Keep the timing window and QA verdicts unchanged.
+
 - Retain the visible canvas comparison for diagnosis when hiding the canvas
   leaves a flat reference. Keep that slice unmeasurable. Show the weakest
   screen beside its DOM and reference repeat scores. Require the visual
